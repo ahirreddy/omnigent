@@ -29,17 +29,14 @@
     private var insertedText = ""
     private var insertedReplacement = NSRange(location: NSNotFound, length: 0)
     private var unmarkCalled = false
-
     /// Creates a composer forwarding events to `sink`.
     public init(sink: (any TextInputSink)? = nil) { self.sink = sink }
-
     /// Processes a key-down through `context` and dispatches resulting actions to ``sink``.
     public func keyDown(_ event: NSEvent, context: NSTextInputContext?) {
       let hadMarkedText = hasMarkedText
-      handlingKeyDown = true
-      insertedText = ""
-      insertedReplacement = NSRange(location: NSNotFound, length: 0)
-      unmarkCalled = false
+      (handlingKeyDown, insertedText, insertedReplacement, unmarkCalled) = (
+        true, "", NSRange(location: NSNotFound, length: 0), false
+      )
       _ = context?.handleEvent(event)
       handlingKeyDown = false
       guard let sink else { return }
@@ -58,26 +55,21 @@
         sink.setComposition(
           markedText, selectedRange: markedSelection, replacementRange: markedReplacement)
       } else if hadMarkedText, !hasMarkedText, insertedText.isEmpty {
-        if unmarkCalled {
-          sink.finishComposing(keepSelection: false)
-        } else {
+        if unmarkCalled { sink.finishComposing(keepSelection: false) } else {
           sink.cancelComposition()
         }
       }
     }
-
     /// Handles `NSTextInputClient.insertText(_:replacementRange:)`.
     public func insertText(_ string: Any, replacementRange: NSRange) {
       let text = Self.plainText(string)
       (hasMarkedText, markedText) = (false, "")
       if handlingKeyDown {
-        insertedText += text
-        insertedReplacement = replacementRange
+        (insertedText, insertedReplacement) = (insertedText + text, replacementRange)
       } else {
         sink?.commitText(text, replacementRange: replacementRange)
       }
     }
-
     /// Handles `NSTextInputClient.setMarkedText(_:selectedRange:replacementRange:)`.
     public func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
       let text = Self.plainText(string)
@@ -91,25 +83,21 @@
         sink?.setComposition(text, selectedRange: selectedRange, replacementRange: replacementRange)
       }
     }
-
     /// Handles `NSTextInputClient.unmarkText()`.
     public func unmarkText() {
       (hasMarkedText, markedText, unmarkCalled) = (false, "", true)
       if !handlingKeyDown { sink?.finishComposing(keepSelection: false) }
     }
-
     /// Current marked text range for `NSTextInputClient.markedRange()`.
     public var markedRange: NSRange {
       hasMarkedText
         ? NSRange(location: 0, length: markedText.utf16.count)
         : NSRange(location: NSNotFound, length: 0)
     }
-
     /// Supported marked-text attributes for `NSTextInputClient.validAttributesForMarkedText()`.
     public static let validAttributesForMarkedText: [NSAttributedString.Key] = [
       .underlineStyle, .underlineColor, .backgroundColor,
     ]
-
     private static func plainText(_ string: Any) -> String {
       (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
     }

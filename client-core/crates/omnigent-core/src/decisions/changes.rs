@@ -7,21 +7,11 @@ use super::partial_json::{self, Json};
 use crate::macros::{pub_enums, pub_structs};
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "EditKind"))] #[serde(rename_all = "lowercase")] pub enum FileChangeKind => "What happens to a file." {
-        Create => "The file is created.",
-        Modify => "Parts of the file change.",
-        Delete => "The file is deleted.",
-        Write => "The whole file is written: created, or replaced without its old content being known.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "EditKind"))] #[serde(rename_all = "lowercase")] pub enum FileChangeKind { Create, Modify, Delete, Write }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "EditedFile"))] pub struct FileChange => "One file an edit approval would change." {
-        pub path: String => "The path as the agent reported it.",
-        pub kind: Option<FileChangeKind> => "What happens to it; `None` when the request does not say.",
-        pub lines_added: Option<u32> => "Lines added; `None` when unknown.",
-        pub lines_removed: Option<u32> => "Lines removed; `None` when unknown.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "EditedFile"))] pub struct FileChange { pub path: String, pub kind: Option<FileChangeKind>, pub lines_added: Option<u32>, pub lines_removed: Option<u32> }
 }
 
 const CODEX_APPLY_PATCH_PHASE: &str = "codex_apply_patch_approval";
@@ -86,17 +76,12 @@ fn legacy_edit_files(value: &Value) -> Option<Vec<FileChange>> {
 }
 
 fn tool_changes(name: &str, input: &Json) -> Vec<FileChange> {
-    let tool = name.strip_prefix(OMNIGENT_TOOL_PREFIX).unwrap_or(name);
-    if EDIT_PAIR_TOOLS.contains(&tool) {
-        edit_change(input).into_iter().collect()
-    } else if WRITE_TOOLS.contains(&tool) {
-        write_change(input).into_iter().collect()
-    } else if tool == "NotebookEdit" {
-        notebook_change(input).into_iter().collect()
-    } else if tool == "apply_patch" {
-        input.get("changes").map(patch_changes).unwrap_or_default()
-    } else {
-        Vec::new()
+    match name.strip_prefix(OMNIGENT_TOOL_PREFIX).unwrap_or(name) {
+        t if EDIT_PAIR_TOOLS.contains(&t) => edit_change(input).into_iter().collect(),
+        t if WRITE_TOOLS.contains(&t) => write_change(input).into_iter().collect(),
+        "NotebookEdit" => notebook_change(input).into_iter().collect(),
+        "apply_patch" => input.get("changes").map(patch_changes).unwrap_or_default(),
+        _ => Vec::new(),
     }
 }
 
@@ -141,15 +126,9 @@ fn path_of(input: &Json, keys: &[&str]) -> Option<String> {
         .map(str::to_owned)
 }
 
-struct Budget {
-    cells: usize,
-}
-
 fn edit_change(input: &Json) -> Option<FileChange> {
     let path = path_of(input, &PATH_KEYS)?;
-    let mut budget = Budget {
-        cells: MAX_LINE_DIFF_CELLS,
-    };
+    let mut budget = MAX_LINE_DIFF_CELLS;
     let counts = match input.get("edits") {
         Some(Json::Array(edits, cut)) => {
             let mut totals = (0_usize, 0_usize);
@@ -375,7 +354,7 @@ fn split_lines(text: &str) -> Vec<&str> {
     lines
 }
 
-fn pair_counts(old: &str, new: &str, budget: &mut Budget) -> (usize, usize) {
+fn pair_counts(old: &str, new: &str, budget: &mut usize) -> (usize, usize) {
     let mut old_lines = split_lines(old);
     let mut new_lines = split_lines(new);
     // Only a final newline changed: an added or removed blank line.
@@ -401,10 +380,10 @@ fn pair_counts(old: &str, new: &str, budget: &mut Budget) -> (usize, usize) {
     let old_middle = middle(&old_lines, prefix, suffix);
     let new_middle = middle(&new_lines, prefix, suffix);
     let cells = old_middle.len().saturating_mul(new_middle.len());
-    if cells > budget.cells {
+    if cells > *budget {
         return (new_middle.len(), old_middle.len());
     }
-    budget.cells -= cells;
+    *budget -= cells;
     let common = common_lines(&old_middle, &new_middle);
     (new_middle.len() - common, old_middle.len() - common)
 }
@@ -478,13 +457,11 @@ fn reindent(text: &str) -> String {
     while let Some(c) = chars.next() {
         if in_string {
             out.push(c);
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == '"' {
-                in_string = false;
-            }
+            (escaped, in_string) = if escaped {
+                (false, true)
+            } else {
+                (c == '\\', c != '"')
+            };
             continue;
         }
         match c {

@@ -14,7 +14,7 @@ public final class NativeObservation {
   ) {
     var previous: Value?
     start(read) { value in
-      if let previous, previous == value { return }
+      guard previous != value else { return }
       previous = value
       update(value)
     }
@@ -37,13 +37,9 @@ public final class NativeObservation {
         read()
       } onChange: { [weak self] in
         // Observation fires once before mutation; reading on the next turn coalesces bursts.
-        Task { @MainActor in
-          guard let self, self.generation == revision else { return }
-          self.refresh?()
-        }
+        Task { @MainActor in if let self, self.generation == revision { self.refresh?() } }
       }
-      guard self?.generation == revision else { return }
-      deliver(value)
+      if self?.generation == revision { deliver(value) }
     }
     refresh?()
   }
@@ -67,9 +63,7 @@ public final class NativeDefaultsObservation {
       }
     }
   }
-  isolated deinit {
-    if let token { NotificationCenter.default.removeObserver(token) }
-  }
+  isolated deinit { if let token { NotificationCenter.default.removeObserver(token) } }
 }
 
 /// Observable wrapper around a single `UserDefaults` key.

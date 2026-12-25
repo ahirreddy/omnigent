@@ -4,7 +4,6 @@
   import OmnigentPlatform
   import Speech
   import UIKit
-
   struct TouchComposerTextEditor: NativeControlConfiguration {
     @NativeValue var text: String
     let source: ComposerTokenSource
@@ -15,10 +14,8 @@
     @NativeValue var focus: Bool
     let shortcut: (ShortcutKey, ShortcutModifiers, Bool, UndoManager?) -> ShortcutResult
     var accent = NativeColor.systemAccent
-
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     typealias Control = Input
-
     func makeControl(context: Context) -> Input {
       let input = Input()
       (input.backgroundColor, input.allowsEditingTextAttributes) = (.clear, false)
@@ -31,10 +28,7 @@
       (input.delegate, input.owner) = (context.coordinator, context.coordinator)
       return input
     }
-
-    func measure(_ proposal: ControlSizeLimit, control input: Input, context: Context)
-      -> CGSize?
-    {
+    func measure(_ proposal: ControlSizeLimit, control input: Input, context: Context) -> CGSize? {
       let size = input.measurement.size(
         of: input.composing ? input.text ?? text : text, proposedWidth: proposal.width,
         style: style, minLines: minLines, maxLines: maxLines)
@@ -42,7 +36,6 @@
         width: size.width,
         height: size.height + input.textContainerInset.top + input.textContainerInset.bottom)
     }
-
     func refresh(_ input: Input, context: Context) {
       let size = context.environment.dynamicTypeSize.category
       if input.traitCollection.preferredContentSizeCategory != size {
@@ -52,27 +45,21 @@
       context.coordinator.parent.accent = context.environment.controlAccent
       context.coordinator.update(input, enabled: context.environment.isEnabled)
     }
-
     static func releaseControl(_ input: Input, coordinator: Coordinator) {
       (input.delegate, input.owner) = (nil, nil)
     }
-
     final class Coordinator: NSObject, UITextViewDelegate {
       var parent: TouchComposerTextEditor
       private var lastModel: String?
-      private var updating = false
-      private var focusScheduled = false
+      private var (updating, focusScheduled) = (false, false)
       private let styler = ComposerTextStyler()
-
       init(_ parent: TouchComposerTextEditor) { self.parent = parent }
-
       func update(_ input: Input, enabled: Bool) {
         if input.isEditable != enabled { input.isEditable = enabled }
         syncDraft(input)
         input.setPlaceholder(parent.placeholder, style: parent.style)
         syncFocus(input)
       }
-
       private func syncDraft(_ input: Input) {
         let draft = parent.text
         defer { applyStyle(input, draft: draft) }
@@ -87,7 +74,6 @@
         styler.invalidateAll()
         updating = false
       }
-
       func textViewDidChange(_ textView: UITextView) {
         guard let input = textView as? Input else { return }
         input.updatePlaceholderVisibility()
@@ -103,27 +89,26 @@
         }
         applyStyle(input, draft: draft)
       }
-
-      func textViewDidBeginEditing(_ textView: UITextView) { if !parent.focus { parent.focus = true } }
-      func textViewDidEndEditing(_ textView: UITextView) { if parent.focus { parent.focus = false } }
-
+      func textViewDidBeginEditing(_ textView: UITextView) {
+        if !parent.focus { parent.focus = true }
+      }
+      func textViewDidEndEditing(_ textView: UITextView) {
+        if parent.focus { parent.focus = false }
+      }
       func syncFocus(_ input: Input) {
         guard !focusScheduled, input.isFirstResponder != parent.focus else { return }
         focusScheduled = true
-        MainRunLoop.perform { [weak self, weak input] in
-          MainActor.assumeIsolated {
-            guard let self else { return }
-            focusScheduled = false
-            guard let input, input.owner === self, input.window != nil else { return }
-            if parent.focus, input.isEditable {
-              input.becomeFirstResponder()
-            } else if input.isFirstResponder {
-              input.resignFirstResponder()
-            }
+        MainRunLoop.onMain { [weak self, weak input] in
+          guard let self else { return }
+          focusScheduled = false
+          guard let input, input.owner === self, input.window != nil else { return }
+          if parent.focus, input.isEditable {
+            input.becomeFirstResponder()
+          } else if input.isFirstResponder {
+            input.resignFirstResponder()
           }
         }
       }
-
       private func applyStyle(_ input: Input, draft: String) {
         guard !input.composing, !updating else { return }
         updating = true
@@ -142,7 +127,6 @@
         }
       }
     }
-
     final class Input: UITextView {
       weak var owner: Coordinator?
       let measurement = ComposerDraftMeasurement()
@@ -151,7 +135,6 @@
       private var marking = false
       private var handled: Set<UIKeyboardHIDUsage> = []
       var composing: Bool { marking || markedTextRange != nil }
-
       func installPlaceholder() {
         (
           placeholderLabel.numberOfLines, placeholderLabel.isAccessibilityElement,
@@ -159,7 +142,6 @@
         ) = (0, false, false)
         addSubview(placeholderLabel)
       }
-
       func setPlaceholder(_ text: String, style: ComposerDraftStyle) {
         if placeholderLabel.text != text || placeholderStyle != style {
           placeholderStyle = style
@@ -169,14 +151,12 @@
         }
         updatePlaceholderVisibility()
       }
-
       func updatePlaceholderVisibility() {
         let hidden = textStorage.length > 0
         guard placeholderLabel.isHidden != hidden else { return }
         placeholderLabel.isHidden = hidden
         if !hidden { setNeedsLayout() }
       }
-
       override func layoutSubviews() {
         super.layoutSubviews()
         guard !placeholderLabel.isHidden else { return }
@@ -184,25 +164,23 @@
         let width = max(0, bounds.width - inset.left - inset.right - 2 * margin)
         let alignment: NSTextAlignment =
           effectiveUserInterfaceLayoutDirection == .rightToLeft ? .right : .left
-        if placeholderLabel.textAlignment != alignment { placeholderLabel.textAlignment = alignment }
+        if placeholderLabel.textAlignment != alignment {
+          placeholderLabel.textAlignment = alignment
+        }
         let size = placeholderLabel.sizeThatFits(
           CGSize(width: width, height: .greatestFiniteMagnitude))
         placeholderLabel.frame = CGRect(
           x: inset.left + margin, y: inset.top, width: width, height: size.height)
       }
-
       override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil { owner?.syncFocus(self) }
       }
-
-      @discardableResult
-      override func resignFirstResponder() -> Bool {
+      @discardableResult override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
         if resigned { handled.removeAll() }
         return resigned
       }
-
       override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
         marking = true
         super.setMarkedText(markedText, selectedRange: selectedRange)
@@ -211,12 +189,10 @@
         invalidateIntrinsicContentSize()
         if !composing { owner?.textViewDidChange(self) }
       }
-
       override func unmarkText() {
         super.unmarkText()
         owner?.textViewDidChange(self)
       }
-
       func handle(_ code: UIKeyboardHIDUsage, flags: UIKeyModifierFlags) -> Bool {
         guard isEditable, !composing, let owner, let key = Self.keys[code] else { return false }
         var modifiers: ShortcutModifiers = []
@@ -229,13 +205,11 @@
           && selectedRange.location == (key == .upArrow ? 0 : textStorage.length)
         return owner.parent.shortcut(key, modifiers, atBoundary, undoManager) == .handled
       }
-
       private static let keys: [UIKeyboardHIDUsage: ShortcutKey] = [
         .keyboardReturnOrEnter: .return, .keypadEnter: .return, .keyboardTab: .tab,
         .keyboardUpArrow: .upArrow, .keyboardDownArrow: .downArrow,
         .keyboardDeleteOrBackspace: .delete, .keyboardEscape: .escape,
       ]
-
       override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         let unhandled = presses.filter { press in
           guard let key = press.key else { return true }
@@ -246,32 +220,25 @@
         }
         if !unhandled.isEmpty { super.pressesBegan(unhandled, with: event) }
       }
-
       override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         let unhandled = finish(presses)
         if !unhandled.isEmpty { super.pressesEnded(unhandled, with: event) }
       }
-
       override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         let unhandled = finish(presses)
         if !unhandled.isEmpty { super.pressesCancelled(unhandled, with: event) }
       }
-
       private func finish(_ presses: Set<UIPress>) -> Set<UIPress> {
         presses.filter { $0.key.map { handled.remove($0.keyCode) == nil } ?? true }
       }
     }
   }
-
-  /// Dictation into the composer on iPhone and iPad using on-device speech recognition.
-  @Observable
-  final class SpeechDictation {
+  @Observable final class SpeechDictation {
     static let shared = SpeechDictation()
     private(set) var isListening = false
     @ObservationIgnored private var engine: AVAudioEngine?
     @ObservationIgnored private var request: SFSpeechAudioBufferRecognitionRequest?
     @ObservationIgnored private var task: SFSpeechRecognitionTask?
-
     // coverage:off the microphone and speech recognizer, by consent; iOS flow backlog: dictate
     func toggle(update: @escaping @MainActor (String) -> Void) async -> String? {
       if isListening {
@@ -292,7 +259,6 @@
         return "Dictation could not start: \(error.localizedDescription)"
       }
     }
-
     private func start(
       _ recognizer: SFSpeechRecognizer, update: @escaping @MainActor (String) -> Void
     ) throws {
@@ -318,7 +284,6 @@
       }
     }
     // coverage:on
-
     func stop() {
       engine?.stop()
       engine?.inputNode.removeTap(onBus: 0)
@@ -330,23 +295,17 @@
         try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
       } catch {
         // coverage:off another app holding the audio session, on a device that is playing
-        return
-        // coverage:on
+        return  // coverage:on
       }
     }
-
     static func appending(_ words: String, to base: String) -> String {
       guard !base.isEmpty, base.last?.isWhitespace == false else { return base + words }
       return base + " " + words
     }
-
     // coverage:off the audio thread's tap and consent prompts; iOS flow backlog: dictate
-    nonisolated private static func tap(
-      _ request: SFSpeechAudioBufferRecognitionRequest
-    ) -> AVAudioNodeTapBlock {
-      { buffer, _ in request.append(buffer) }
-    }
-
+    nonisolated private static func tap(_ request: SFSpeechAudioBufferRecognitionRequest)
+      -> AVAudioNodeTapBlock
+    { { buffer, _ in request.append(buffer) } }
     private static func authorized() async -> Bool {
       let speech = await withCheckedContinuation { continuation in
         SFSpeechRecognizer.requestAuthorization { @Sendable status in
@@ -355,7 +314,6 @@
       }
       guard speech == .authorized else { return false }
       return await AVAudioApplication.requestRecordPermission()
-    }
-    // coverage:on
+    }  // coverage:on
   }
 #endif

@@ -26,10 +26,7 @@ pub const WORKSPACE_LENGTH_MESSAGE: &str =
     "Repository URL and branch must be at most 256 characters together.";
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxRepo => "One repository a new sandbox clones." {
-        pub url: String => "`https://<host>/<path>` or `git@<host>:<path>`.",
-        pub branch: String => "The branch; empty for the repository's default.",
-    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxRepo { pub url: String, pub branch: String }
 }
 
 /// Whether `url` is a repository URL the server clones: `https://<host>/<path>` or `git@<host>:<path>`, without `user@` credentials, ending in a usable directory name.
@@ -187,17 +184,11 @@ pub fn sandbox_url_problem(url: &str, selected: &[SandboxRepo]) -> Option<String
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SandboxRepoField => "The input a sandbox repository problem shows under." {
-        Repository => "The repository URL.",
-        Branch => "The branch.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SandboxRepoField { Repository, Branch }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxRepoProblem => "Why a sandbox's repository and branch can't be sent, and the input it belongs under." {
-        pub field: SandboxRepoField => "The input.",
-        pub message: String => "What to show.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxRepoProblem { pub field: SandboxRepoField, pub message: String }
 }
 
 /// Why Switch Host's sandbox repository and branch can't be sent (the web's `sandboxRepoProblem`).
@@ -295,13 +286,7 @@ pub fn sandbox_option_label(provider: Option<&str>) -> String {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SandboxModelStatus => "How a new sandbox's model catalog for a harness stands (the preview's `status`)." {
-        #[default] Ready => "Models are listed.",
-        Empty => "The provider lists none.",
-        Unavailable => "The catalog could not be read; the preview's error says why.",
-        Unconfigured => "The sandbox configures no inference for the harness.",
-        Unsupported => "No model can serve the harness in this sandbox.",
-    }
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SandboxModelStatus { #[default] Ready, Empty, Unavailable, Unconfigured, Unsupported }
 }
 
 impl SandboxModelStatus {
@@ -320,26 +305,9 @@ impl SandboxModelStatus {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct SandboxModelPreview => "A new sandbox's models for a harness, previewed before one is provisioned (`GET /v1/sandbox-providers/{provider}/harnesses/{harness}/model-options`)." {
-        pub models: Vec<crate::config::session::ModelChoice> => "The usable rows, de-duplicated by value; empty unless `status` is `Ready`.",
-        pub configured: bool => "The sandbox configures inference for the harness, so it takes a model.",
-        pub status: SandboxModelStatus => "How the catalog stands.",
-        pub error: Option<String> => "The server's explanation for an unavailable or unsupported catalog.",
-        pub configuration_revision: Option<String> => "The harness configuration the models come from; a launch pins it so the server refuses one whose configuration changed since.",
-    }
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxProfile => "A server-defined sandbox profile (`GET /v1/sandbox-profiles`)." {
-        pub id: String => "Id.",
-        pub name: String => "Name.",
-        pub description: String => "Description; may be empty.",
-        pub provider: String => "The provider it belongs to.",
-        pub revision: String => "The revision a launch pins.",
-    }
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxProfilePage => "One page of sandbox profiles." {
-        pub profiles: Vec<SandboxProfile> => "The profiles of the asked provider.",
-        pub managed_providers: Vec<String> => "Providers whose sandboxes must launch with a profile.",
-        pub has_more: bool => "More profiles match than were returned.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub default_profile_id: Option<String> => "The profile the server starts the asked provider on when the user picked none (`default_profile_ids[provider]`).",
-    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct SandboxModelPreview { pub models: Vec<crate::config::session::ModelChoice>, pub configured: bool, pub status: SandboxModelStatus, pub error: Option<String>, pub configuration_revision: Option<String> }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxProfile { pub id: String, pub name: String, pub description: String, pub provider: String, pub revision: String }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxProfilePage { pub profiles: Vec<SandboxProfile>, pub managed_providers: Vec<String>, pub has_more: bool, #[cfg_attr(feature = "uniffi", uniffi(default))] pub default_profile_id: Option<String> }
 }
 
 impl SandboxProfilePage {
@@ -404,17 +372,8 @@ pub fn sandbox_profile_problem(
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct GithubRepo => "A repository the caller's GitHub connection can see." {
-        pub full_name: String => "`owner/name`.",
-        pub clone_url: String => "The URL a sandbox clones.",
-        pub default_branch: Option<String> => "Default branch, when known.",
-        #[cfg_attr(feature = "uniffi", uniffi(name = "is_private"))] pub private: bool => "Private.",
-    }
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct GithubRepoList => "`GET /v1/connections/github/repos`." {
-        pub connected: bool => "GitHub is connected; otherwise `repos` is empty.",
-        pub repos: Vec<GithubRepo> => "Newest push first.",
-        pub truncated: bool => "More exist than were returned.",
-    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct GithubRepo { pub full_name: String, pub clone_url: String, pub default_branch: Option<String>, #[cfg_attr(feature = "uniffi", uniffi(name = "is_private"))] pub private: bool }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct GithubRepoList { pub connected: bool, pub repos: Vec<GithubRepo>, pub truncated: bool }
 }
 
 impl GithubRepoList {
@@ -456,11 +415,7 @@ pub fn github_branches(value: &Value) -> Result<Vec<String>, String> {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct RepositoryBranch => "One managed repository's current branch in a session's sandbox." {
-        pub url: String => "Clone URL, as launched.",
-        pub branch: Option<String> => "The checked-out branch; `None` when detached or unknown.",
-        pub pushed: Option<bool> => "The branch exists at the clone URL; `None` when unknown.",
-    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct RepositoryBranch { pub url: String, pub branch: Option<String>, pub pushed: Option<bool> }
 }
 
 /// Decodes `GET /v1/sessions/{id}/resources/repository-branches`.
@@ -483,15 +438,8 @@ pub fn repository_branches(value: &Value) -> Result<Vec<RepositoryBranch>, Strin
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ForkSandboxRepos => "A fork's sandbox repositories, from the source's and their current branches." {
-        pub repos: Vec<SandboxRepo> => "The repositories, each on its pushed current branch when there is one.",
-        pub notes: Vec<(String, String)> => "Notes by URL for branches that could not be used.",
-    }
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ForkSandboxDefaults => "What a fork onto a new sandbox starts from: the source's repositories (on their current pushed branches) and profile." {
-        pub repos: ForkSandboxRepos => "The repositories and notes for branches that could not be used.",
-        pub profile: Option<SandboxProfile> => "The source's sandbox profile, when it launched with one.",
-        pub branch_check_error: Option<String> => "Why the current branches could not be read; the original branches are kept.",
-    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ForkSandboxRepos { pub repos: Vec<SandboxRepo>, pub notes: Vec<(String, String)> }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ForkSandboxDefaults { pub repos: ForkSandboxRepos, pub profile: Option<SandboxProfile>, pub branch_check_error: Option<String> }
 }
 
 /// The source's repositories, each moved to its current branch when that branch is pushed and usable (the web's fork branch discovery).

@@ -148,9 +148,9 @@ fn in_ranges(index: usize, ranges: &[(usize, usize)]) -> bool {
 }
 
 fn non_rendered_ranges(source: &[char]) -> Vec<(usize, usize)> {
-    let mut ranges = comment_ranges(source);
+    let mut ranges = delimited_ranges(source, "<!--", "-->");
     ranges.extend(hidden_element_ranges(source));
-    ranges.extend(tag_ranges(source));
+    ranges.extend(delimited_ranges(source, "<", ">"));
     ranges.sort_unstable();
     ranges
 }
@@ -164,29 +164,16 @@ fn find(source: &[char], from: usize, needle: &str) -> Option<usize> {
     })
 }
 
-fn comment_ranges(source: &[char]) -> Vec<(usize, usize)> {
+fn delimited_ranges(source: &[char], open: &str, close: &str) -> Vec<(usize, usize)> {
+    let (open_len, close_len) = (open.len(), close.len());
     let mut ranges = Vec::new();
     let mut from = 0;
-    while let Some(start) = find(source, from, "<!--") {
-        let Some(close) = find(source, start + 4, "-->") else {
+    while let Some(start) = find(source, from, open) {
+        let Some(end) = find(source, start + open_len, close) else {
             break;
         };
-        ranges.push((start, close + 3));
-        from = close + 3;
-    }
-    ranges
-}
-
-fn tag_ranges(source: &[char]) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
-    let mut from = 0;
-    while let Some(start) = (from..source.len()).find(|index| source.get(*index) == Some(&'<')) {
-        let Some(close) = (start + 1..source.len()).find(|index| source.get(*index) == Some(&'>'))
-        else {
-            break;
-        };
-        ranges.push((start, close + 1));
-        from = close + 1;
+        ranges.push((start, end + close_len));
+        from = end + close_len;
     }
     ranges
 }

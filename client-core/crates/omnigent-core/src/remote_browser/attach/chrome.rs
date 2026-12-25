@@ -17,64 +17,25 @@ mod input;
 pub(super) use input::send_input;
 
 pub_structs! {
-    #[derive(Debug, Clone, Deserialize, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ChromeBrowserPage"))] pub struct ChromePage => "A page advertised by the current runner." {
-        pub id: String => "Opaque page identifier.",
-        #[serde(default)] pub title: String => "Document title.",
-        #[serde(default)] pub url: String => "Page address.",
-    }
-    #[derive(Debug, Default, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ChromeBrowserState"))] pub struct ChromeState => "The host's page list and capabilities for this connection." {
-        pub tab_controls: bool => "Whether this runner understands new and close.",
-        pub selected: Option<String> => "Currently shown page.",
-        pub pages: Vec<ChromePage> => "Pages belonging to the session.",
-    }
+    #[derive(Debug, Clone, Deserialize, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ChromeBrowserPage"))] pub struct ChromePage { pub id: String, #[serde(default)] pub title: String, #[serde(default)] pub url: String }
+    #[derive(Debug, Default, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ChromeBrowserState"))] pub struct ChromeState { pub tab_controls: bool, pub selected: Option<String>, pub pages: Vec<ChromePage> }
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "ChromeBrowserAction"))] pub enum ChromeTabAction => "A user action on the host's pages." {
-        New => "Create and show a blank page.",
-        Select(#[cfg_attr(feature = "uniffi", uniffi(name = "id"))] String) => "Show a page from the latest state.",
-        Close(#[cfg_attr(feature = "uniffi", uniffi(name = "id"))] String) => "Close a page from the latest state.",
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "ChromeBrowserAction"))] pub enum ChromeTabAction {
+        New,
+        Select(#[cfg_attr(feature = "uniffi", uniffi(name = "id"))] String),
+        Close(#[cfg_attr(feature = "uniffi", uniffi(name = "id"))] String),
+    }
+    #[derive(Deserialize)] #[serde(tag = "type", rename_all = "snake_case")] enum RunnerMessage {
+        Ready { read_only: bool, #[serde(default)] tab_controls: bool },
+        State { #[serde(default)] url: String, #[serde(default)] title: String, #[serde(default)] loading: bool, #[serde(default)] can_go_back: bool, #[serde(default)] can_go_forward: bool, tab_id: Option<String>, #[serde(default)] tabs: Vec<ChromePage> },
+        Notice { message: String }, Profile, DesignResult, #[serde(other)] Other,
     }
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum RunnerMessage {
-    Ready {
-        read_only: bool,
-        #[serde(default)]
-        tab_controls: bool,
-    },
-    State {
-        #[serde(default)]
-        url: String,
-        #[serde(default)]
-        title: String,
-        #[serde(default)]
-        loading: bool,
-        #[serde(default)]
-        can_go_back: bool,
-        #[serde(default)]
-        can_go_forward: bool,
-        tab_id: Option<String>,
-        #[serde(default)]
-        tabs: Vec<ChromePage>,
-    },
-    Notice {
-        message: String,
-    },
-    // Profile export and design requests have no native viewer controls.
-    Profile,
-    DesignResult,
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Deserialize)]
-struct FrameHeader {
-    seq: u64,
-    width: u32,
-    height: u32,
+pub_structs! {
+    #[derive(Deserialize)] struct FrameHeader { seq: u64, width: u32, height: u32 }
 }
 
 fn header(bytes: &[u8]) -> Result<(FrameHeader, usize), &'static str> {

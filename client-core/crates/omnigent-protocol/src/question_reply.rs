@@ -1,14 +1,11 @@
-//! A reply to a Codex async question, as the web client shows it.
+//! Replies to Codex async questions.
 
 use serde_json::{Map, Value};
 
-/// One answered question of a reply.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct QuestionReply {
-    /// The question answered, when the entry names a non-empty one.
     pub question: Option<String>,
-    /// The answer; never empty.
     pub answer: String,
 }
 
@@ -17,20 +14,22 @@ const CLOSE: &str = "</send_user_message_question_reply>";
 const ASYNC_QUESTION_TOOL: &str = "request_user_input_async";
 const QUOTE_PREFIX: &str = "\u{21AA} Re: ";
 
-const fn is_js_whitespace(character: char) -> bool {
-    let line_terminator = matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}');
-    let space = matches!(
-        character,
-        '\t' | '\u{B}' | '\u{C}' | ' ' | '\u{A0}' | '\u{1680}'
-    );
-    let wide = matches!(
-        character,
-        '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
-    );
-    line_terminator || space || wide || character == '\u{FEFF}'
+const fn is_js_whitespace(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\t'
+            | '\u{B}'
+            | '\u{C}'
+            | ' '
+            | '\u{A0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
+    )
 }
 
-/// The answered questions of a user message that is only a well-formed reply (`codexAsyncQuestionReplyText`), in order; `None` for any other text.
 #[must_use]
 pub fn parse_question_replies(text: &str) -> Option<Vec<QuestionReply>> {
     let inner = text
@@ -38,16 +37,12 @@ pub fn parse_question_replies(text: &str) -> Option<Vec<QuestionReply>> {
         .strip_prefix(OPEN)?
         .strip_suffix(CLOSE)?
         .trim_matches(is_js_whitespace);
-    // Malformed JSON is ordinary text, as on the web.
     let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(inner) else {
         return None;
     };
     let mut replies = Vec::new();
     for entry in &entries {
-        let Value::Object(entry) = entry else {
-            return None;
-        };
-        let reply = entry_reply(entry)?;
+        let reply = entry_reply(entry.as_object()?)?;
         if !reply.answer.is_empty() {
             replies.push(reply);
         }
@@ -62,55 +57,42 @@ fn entry_reply(entry: &Map<String, Value>) -> Option<QuestionReply> {
     {
         return None;
     }
-    let Some(Value::String(answer)) = entry.get("answer") else {
-        return None;
-    };
+    let answer = entry.get("answer")?.as_str()?.to_owned();
     let question = match entry.get("question") {
         None => None,
-        Some(Value::String(question)) => (!question.is_empty()).then(|| question.clone()),
+        Some(Value::String(q)) => (!q.is_empty()).then(|| q.clone()),
         Some(_) => return None,
     };
-    Some(QuestionReply {
-        question,
-        answer: answer.clone(),
-    })
+    Some(QuestionReply { question, answer })
 }
 
 fn is_async_question_item_id(id: &Value) -> bool {
-    let Value::String(id) = id else {
+    let Ok(Value::Array(parts)) = serde_json::from_str::<Value>(id.as_str().unwrap_or_default())
+    else {
         return false;
     };
-    // An id that isn't JSON names no async question.
-    let Ok(Value::Array(parts)) = serde_json::from_str::<Value>(id) else {
-        return false;
-    };
-    match parts.as_slice() {
-        [
-            Value::String(tool),
-            Value::String(call_id),
-            Value::Number(index),
-        ] => tool == ASYNC_QUESTION_TOOL && !call_id.is_empty() && is_integer(index),
-        _ => false,
-    }
+    matches!(
+        parts.as_slice(),
+        [Value::String(tool), Value::String(call_id), Value::Number(idx)]
+            if tool == ASYNC_QUESTION_TOOL && !call_id.is_empty() && is_integer(idx)
+    )
 }
 
-fn is_integer(number: &serde_json::Number) -> bool {
-    number.is_i64()
-        || number.is_u64()
-        || number
-            .as_f64()
-            .is_some_and(|value| value.is_finite() && value.fract() == 0.0)
+fn is_integer(n: &serde_json::Number) -> bool {
+    n.is_i64()
+        || n.is_u64()
+        || n.as_f64()
+            .is_some_and(|v| v.is_finite() && v.fract() == 0.0)
 }
 
-/// The replies as the web shows them: `↪ Re: <question>` over each answer, or the answer alone when it names no question, a blank line apart.
 #[must_use]
 pub fn question_reply_text(replies: &[QuestionReply]) -> String {
     replies
         .iter()
-        .map(|reply| {
-            reply.question.as_ref().map_or_else(
-                || reply.answer.clone(),
-                |question| format!("{QUOTE_PREFIX}{question}\n{}", reply.answer),
+        .map(|r| {
+            r.question.as_ref().map_or_else(
+                || r.answer.clone(),
+                |q| format!("{QUOTE_PREFIX}{q}\n{}", r.answer),
             )
         })
         .collect::<Vec<_>>()

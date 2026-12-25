@@ -1,7 +1,4 @@
-// window.open, target=_blank and modified link clicks open new windowless views that the client
-// adopts (PopupCreated), so a popup keeps its JavaScript opener. The popup policy and the
-// navigation rules are enforced here, synchronously, in the CEF callbacks. See DESIGN.md,
-// "Popups and window.open" and "Agent browser actions".
+// Popups, target=_blank, modified link clicks, popup policies, and navigation rules.
 #include "OWLBrowserClient.hpp"
 
 #include "OWLHost.hpp"
@@ -12,46 +9,27 @@ namespace {
 
 OWLDisposition DispositionFor(cef_window_open_disposition_t disposition) {
   switch (disposition) {
-    case CEF_WOD_CURRENT_TAB:
-      return OWLDispositionCurrentTab;
-    case CEF_WOD_NEW_BACKGROUND_TAB:
-      return OWLDispositionBackgroundTab;
-    case CEF_WOD_NEW_POPUP:
-      return OWLDispositionPopup;
-    case CEF_WOD_NEW_WINDOW:
-      return OWLDispositionWindow;
-    default:
-      return OWLDispositionForegroundTab;
+    case CEF_WOD_CURRENT_TAB: return OWLDispositionCurrentTab;
+    case CEF_WOD_NEW_BACKGROUND_TAB: return OWLDispositionBackgroundTab;
+    case CEF_WOD_NEW_POPUP: return OWLDispositionPopup;
+    case CEF_WOD_NEW_WINDOW: return OWLDispositionWindow;
+    default: return OWLDispositionForegroundTab;
   }
-}
-
-void ConfigureWindowless(CefWindowInfo* window_info, CefBrowserSettings* settings) {
-  window_info->SetAsWindowless(nullptr);
-  window_info->shared_texture_enabled = true;
-  window_info->external_begin_frame_enabled = true;
-  window_info->runtime_style = CEF_RUNTIME_STYLE_ALLOY;
-  settings->windowless_frame_rate = DisplayFrameRate();
-  settings->background_color = CefColorSetARGB(255, 255, 255, 255);
 }
 
 }  // namespace
 
 void BrowserClient::ApplyInitialPolicies(const Decoder& fields) {
-  if (fields.U64(OWLFieldPopupPolicy)) {
-    HandlePolicyCommand(OWLMessageKindSetPopupPolicy, fields);
-  }
-  if (fields.String(OWLFieldRules)) {
-    HandlePolicyCommand(OWLMessageKindSetNavigationRules, fields);
-  }
+  if (fields.U64(OWLFieldPopupPolicy)) HandlePolicyCommand(OWLMessageKindSetPopupPolicy, fields);
+  if (fields.String(OWLFieldRules)) HandlePolicyCommand(OWLMessageKindSetNavigationRules, fields);
 }
 
 void BrowserClient::HandlePolicyCommand(uint16_t kind, const Decoder& fields) {
   if (kind == OWLMessageKindSetPopupPolicy) {
     const uint64_t policy = fields.U64(OWLFieldPopupPolicy).value_or(0);
     if (policy < OWLPopupPolicyAllow || policy > OWLPopupPolicyBlock) {
-      Host::Get().ReportError(view_id_, OWLHostErrorMalformedMessage,
-                              "SetPopupPolicy needs a valid PopupPolicy.");
-      return;
+      return Host::Get().ReportError(view_id_, OWLHostErrorMalformedMessage,
+                                     "SetPopupPolicy needs a valid PopupPolicy.");
     }
     popup_policy_ = static_cast<OWLPopupPolicy>(policy);
     return;
@@ -59,9 +37,8 @@ void BrowserClient::HandlePolicyCommand(uint16_t kind, const Decoder& fields) {
   NavigationRules rules;
   std::string error;
   if (!NavigationRules::Parse(fields.String(OWLFieldRules).value_or(""), &rules, &error)) {
-    Host::Get().ReportError(view_id_, OWLHostErrorMalformedMessage,
-                            "SetNavigationRules: " + error);
-    return;
+    return Host::Get().ReportError(view_id_, OWLHostErrorMalformedMessage,
+                                   "SetNavigationRules: " + error);
   }
   rules_ = rules;
 }
@@ -75,14 +52,10 @@ bool BrowserClient::OnBeforePopup(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFr
                                   bool*) {
   const std::string url = target_url.ToString();
   if (!ClientHandlesPrompts()) {
-    // 1.0 clients cannot adopt views: open in the same view, as before.
-    if (!url.empty()) {
-      browser->GetMainFrame()->LoadURL(url);
-    }
+    if (!url.empty()) browser->GetMainFrame()->LoadURL(url);
     return true;
   }
-  const std::string blocked = rules_.Check(url);
-  if (!blocked.empty()) {
+  if (const std::string blocked = rules_.Check(url); !blocked.empty()) {
     Emit(OWLMessageKindNavigationBlocked,
          Encoder().String(OWLFieldURL, url).String(OWLFieldReason, blocked));
     return true;
@@ -103,9 +76,7 @@ bool BrowserClient::OnBeforePopup(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFr
   const uint64_t popup_view =
       OpenPopup(url, target_disposition, user_gesture, target_frame_name.ToString(),
                 &popup_features, &window_info, &client, &settings);
-  if (popup_view == 0) {
-    return true;
-  }
+  if (popup_view == 0) return true;
   pending_popups_[popup_id] = popup_view;
   return false;
 }
@@ -115,20 +86,13 @@ uint64_t BrowserClient::OpenPopup(const std::string& url,
                                   const std::string& frame_name, const CefPopupFeatures* features,
                                   CefWindowInfo* window_info, CefRefPtr<CefClient>* client,
                                   CefBrowserSettings* settings) {
-  double width = width_;
-  double height = height_;
-  if (features != nullptr && features->widthSet && features->width > 0) {
-    width = features->width;
-  }
-  if (features != nullptr && features->heightSet && features->height > 0) {
-    height = features->height;
-  }
+  const double w = (features && features->widthSet && features->width > 0) ? features->width : width_;
+  const double h = (features && features->heightSet && features->height > 0) ? features->height : height_;
   const uint64_t popup_view = Host::Get().AllocateHostViewID();
-  CefRefPtr<BrowserClient> popup(new BrowserClient(popup_view, width, height, scale_, true));
+  CefRefPtr<BrowserClient> popup(new BrowserClient(popup_view, w, h, scale_, true));
   popup->SetOpener(view_id_);
   popup->popup_policy_ = popup_policy_;
   popup->rules_ = rules_;
-  // The client must know the view before its first message (LayerContext).
   Host::Get().Send(OWLMessageKindPopupCreated, 0, popup_view,
                    Encoder()
                        .U64(OWLFieldOpenerID, view_id_)
@@ -136,8 +100,8 @@ uint64_t BrowserClient::OpenPopup(const std::string& url,
                        .U64(OWLFieldDisposition, DispositionFor(disposition))
                        .Bool(OWLFieldUserGesture, user_gesture)
                        .String(OWLFieldFrameName, frame_name)
-                       .Double(OWLFieldWidth, width)
-                       .Double(OWLFieldHeight, height));
+                       .Double(OWLFieldWidth, w)
+                       .Double(OWLFieldHeight, h));
   std::string error;
   if (!popup->StartPresenter(&error)) {
     Host::Get().ReportError(view_id_, OWLHostErrorPopupFailed, error);
@@ -153,14 +117,12 @@ uint64_t BrowserClient::OpenPopup(const std::string& url,
 
 void BrowserClient::OnBeforePopupAborted(CefRefPtr<CefBrowser>, int popup_id) {
   auto found = pending_popups_.find(popup_id);
-  if (found == pending_popups_.end()) {
-    return;
-  }
+  if (found == pending_popups_.end()) return;
   const uint64_t popup_view = found->second;
   pending_popups_.erase(found);
-  Host::Get().ReportError(view_id_, OWLHostErrorPopupFailed,
-                          "Chromium aborted creating popup view " + std::to_string(popup_view) +
-                              ".");
+  Host::Get().ReportError(
+      view_id_, OWLHostErrorPopupFailed,
+      "Chromium aborted creating popup view " + std::to_string(popup_view) + ".");
   Host::Get().AbandonView(popup_view);
 }
 
@@ -171,15 +133,12 @@ bool BrowserClient::OnOpenURLFromTab(CefRefPtr<CefBrowser> browser, CefRefPtr<Ce
       Host::Get().IsShuttingDown()) {
     return false;
   }
-  // Command- or middle-click on a link: a new view without a JavaScript opener.
   CefWindowInfo window_info;
   CefBrowserSettings settings;
   CefRefPtr<CefClient> client;
-  const uint64_t popup_view = OpenPopup(target_url.ToString(), target_disposition, user_gesture,
-                                        "", nullptr, &window_info, &client, &settings);
-  if (popup_view == 0) {
-    return true;
-  }
+  const uint64_t popup_view = OpenPopup(target_url.ToString(), target_disposition, user_gesture, "",
+                                        nullptr, &window_info, &client, &settings);
+  if (popup_view == 0) return true;
   if (!CefBrowserHost::CreateBrowser(window_info, client, target_url, settings, nullptr,
                                      browser->GetHost()->GetRequestContext())) {
     Host::Get().ReportError(view_id_, OWLHostErrorPopupFailed,
@@ -193,9 +152,7 @@ bool BrowserClient::OnBeforeBrowse(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame> fr
                                    CefRefPtr<CefRequest> request, bool, bool is_redirect) {
   const std::string url = request->GetURL().ToString();
   const std::string reason = rules_.enabled ? rules_.Check(url) : "";
-  if (reason.empty()) {
-    return HandOffExternalNavigation(frame, url);
-  }
+  if (reason.empty()) return HandOffExternalNavigation(frame, url);
   Emit(OWLMessageKindNavigationBlocked,
        Encoder()
            .String(OWLFieldURL, url)

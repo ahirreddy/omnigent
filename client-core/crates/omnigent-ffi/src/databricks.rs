@@ -187,10 +187,11 @@ impl Inner {
         };
         let mut next = lookup(auth);
         loop {
-            next = match next {
+            let answer = match next {
                 Next::Write(write) => {
                     self.persist(auth, &write).await?;
-                    lookup(auth)
+                    next = lookup(auth);
+                    continue;
                 }
                 Next::Load(ticket) => {
                     let loaded = match self.store().map_err(store_unavailable) {
@@ -199,20 +200,19 @@ impl Inner {
                     };
                     let mut s = lock(&auth.state);
                     let step = s.tokens.loaded(ticket, loaded, self.host.unix_ms())?;
-                    s.settle(step)
+                    next = s.settle(step);
+                    continue;
                 }
                 Next::Ready(tokens) => return Ok(tokens),
                 Next::Refresh(refresh, answer) => {
                     let (inner, auth) = (Arc::clone(self), Arc::clone(auth));
-                    self.host.spawn(async move {
-                        inner.run_refresh(&auth, refresh).await;
-                    });
-                    return answer.await.unwrap_or(Err(DatabricksError::Cancelled));
+                    self.host
+                        .spawn(async move { inner.run_refresh(&auth, refresh).await });
+                    answer
                 }
-                Next::Wait(answer) => {
-                    return answer.await.unwrap_or(Err(DatabricksError::Cancelled));
-                }
+                Next::Wait(answer) => answer,
             };
+            return answer.await.unwrap_or(Err(DatabricksError::Cancelled));
         }
     }
 

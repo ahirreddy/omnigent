@@ -1,13 +1,9 @@
 public import Foundation
 public import Observation
 internal import Security
-
 /// Where a download stands.
 nonisolated public enum BrowserDownloadState: Sendable, Hashable {
-  case inProgress
-  case paused
-  case complete
-  case cancelled
+  case inProgress, paused, complete, cancelled
   case failed(String)
   /// Whether the download stopped for good.
   public var isFinal: Bool { self != .inProgress && self != .paused }
@@ -33,10 +29,8 @@ nonisolated public enum BrowserDownloadState: Sendable, Hashable {
   /// The storage identifier of the profile whose tab started it.
   public package(set) var profileIdentifier: String?
   @ObservationIgnored private let cancelAction: () throws(BrowserError) -> Void
-  package init(url: URL?, suggestedName: String, destination: URL, engine: BrowserEngineKind,
-    totalBytes: Int64?, cancel: @escaping () throws(BrowserError) -> Void) {
-    (self.url, self.suggestedName, self.destination, self.engine, self.totalBytes, cancelAction) = (
-      url, suggestedName, destination, engine, totalBytes, cancel)
+  package init(url: URL?, suggestedName: String, destination: URL, engine: BrowserEngineKind, totalBytes: Int64?, cancel: @escaping () throws(BrowserError) -> Void) {
+    (self.url, self.suggestedName, self.destination, self.engine, self.totalBytes, cancelAction) = (url, suggestedName, destination, engine, totalBytes, cancel)
   }
   /// Progress in `0...1`, when the size is known.
   public var fractionCompleted: Double? {
@@ -59,19 +53,13 @@ nonisolated public enum BrowserDownloadState: Sendable, Hashable {
   /// Creates an empty list; tests make their own.
   public init() {}
   /// Adds a download at the top.
-  public func add(_ download: BrowserDownload) {
-    if !items.contains(where: { $0 === download }) { items.insert(download, at: 0) }
-  }
+  public func add(_ download: BrowserDownload) { if !items.contains(where: { $0 === download }) { items.insert(download, at: 0) } }
   /// Removes finished downloads. Files stay on disk.
   public func clearFinished() { items.removeAll { $0.state.isFinal } }
   /// Removes one profile's finished downloads.
-  public func clearFinished(profileIdentifier: String) {
-    items.removeAll { $0.state.isFinal && $0.profileIdentifier == profileIdentifier }
-  }
+  public func clearFinished(profileIdentifier: String) { items.removeAll { $0.state.isFinal && $0.profileIdentifier == profileIdentifier } }
   /// One profile's downloads, newest first.
-  public func items(profileIdentifier: String) -> [BrowserDownload] {
-    items.filter { $0.profileIdentifier == profileIdentifier }
-  }
+  public func items(profileIdentifier: String) -> [BrowserDownload] { items.filter { $0.profileIdentifier == profileIdentifier } }
   /// Whether anything is still downloading.
   public var hasActiveDownloads: Bool { items.contains { !$0.state.isFinal } }
 }
@@ -85,36 +73,28 @@ nonisolated public enum BrowserDownloadState: Sendable, Hashable {
   /// Where downloads go unless the user is asked. Defaults to ~/Downloads.
   public var directory: URL { didSet { defaults.set(directory.path, forKey: Self.directoryKey) } }
   /// Whether to ask for a location for each download.
-  public var askBeforeDownload: Bool {
-    didSet { defaults.set(askBeforeDownload, forKey: Self.askKey) }
-  }
+  public var askBeforeDownload: Bool { didSet { defaults.set(askBeforeDownload, forKey: Self.askKey) } }
   /// Reads the settings from `defaults`.
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
-    if let path = defaults.string(forKey: Self.directoryKey), !path.isEmpty {
-      directory = URL(fileURLWithPath: path, isDirectory: true)
-    } else { directory = URL.downloadsDirectory }
+    directory = defaults.string(forKey: Self.directoryKey).flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) } ?? .downloadsDirectory
     askBeforeDownload = defaults.bool(forKey: Self.askKey)
   }
   /// A destination in `directory` that does not exist yet: "name.ext", then "name 2.ext", ...
-  public func uniqueDestination(for suggestedName: String, fileManager: FileManager = .default)
-    -> URL {
+  public func uniqueDestination(for suggestedName: String, fileManager: FileManager = .default) -> URL {
     let cleaned = Self.safeFileName(suggestedName)
     let file = URL(fileURLWithPath: cleaned)
     let (base, ext) = (file.deletingPathExtension().lastPathComponent, file.pathExtension)
-    var candidate = directory.appending(path: cleaned, directoryHint: .notDirectory)
-    var counter = 2
+    var (candidate, counter) = (directory.appending(path: cleaned, directoryHint: .notDirectory), 2)
     while fileManager.fileExists(atPath: candidate.path) {
-      let name = ext.isEmpty ? "\(base) \(counter)" : "\(base) \(counter).\(ext)"
-      candidate = directory.appending(path: name, directoryHint: .notDirectory)
+      candidate = directory.appending(path: ext.isEmpty ? "\(base) \(counter)" : "\(base) \(counter).\(ext)", directoryHint: .notDirectory)
       counter += 1
     }
     return candidate
   }
   /// A name with no path separators and no leading dots, so a server cannot pick the folder.
   public static func safeFileName(_ name: String) -> String {
-    var cleaned = (name.split(separator: "/").last.map(String.init) ?? "")
-      .replacingOccurrences(of: ":", with: "-")
+    var cleaned = (name.split(separator: "/").last.map(String.init) ?? "").replacingOccurrences(of: ":", with: "-")
     while cleaned.hasPrefix(".") { cleaned.removeFirst() }
     return cleaned.isEmpty ? "download" : cleaned
   }
@@ -130,7 +110,8 @@ struct KeychainItemCalls {
   var add: ([String: Any]) -> OSStatus
   var delete: ([String: Any]) -> OSStatus
   // coverage:off the login Keychain; KeychainCredentialStoreTests, run only in the VM
-  static let system = Self(copyMatching: { query in
+  static let system = Self(
+    copyMatching: { query in
       var item: CFTypeRef?
       return (SecItemCopyMatching(query as CFDictionary, &item), item)
     }, add: { SecItemAdd($0 as CFDictionary, nil) }, delete: { SecItemDelete($0 as CFDictionary) })
@@ -144,56 +125,36 @@ public final class KeychainBrowserCredentialStore: BrowserCredentialStore {
   public let itemDescription: String
   private let calls: KeychainItemCalls
   /// Creates a store; tests pass their own description to stay apart from real items.
-  public convenience init(itemDescription: String = "Omnigent Browser Password") {
-    self.init(itemDescription: itemDescription, calls: .system)
-  }
-  init(itemDescription: String, calls: KeychainItemCalls) {
-    (self.itemDescription, self.calls) = (itemDescription, calls)
-  }
+  public convenience init(itemDescription: String = "Omnigent Browser Password") { self.init(itemDescription: itemDescription, calls: .system) }
+  init(itemDescription: String, calls: KeychainItemCalls) { (self.itemDescription, self.calls) = (itemDescription, calls) }
   private func query(for space: BrowserProtectionSpace) -> [String: Any] {
-    [kSecClass as String: kSecClassInternetPassword, kSecAttrServer as String: space.host,
-      kSecAttrPort as String: space.port, kSecAttrSecurityDomain as String: space.realm,
-      kSecAttrProtocol as String: space.isSecure ? kSecAttrProtocolHTTPS : kSecAttrProtocolHTTP,
-      kSecAttrDescription as String: itemDescription]
+    [kSecClass as String: kSecClassInternetPassword, kSecAttrServer as String: space.host, kSecAttrPort as String: space.port, kSecAttrSecurityDomain as String: space.realm, kSecAttrProtocol as String: space.isSecure ? kSecAttrProtocolHTTPS : kSecAttrProtocolHTTP, kSecAttrDescription as String: itemDescription]
   }
   /// Reads the stored credential for `space`, or `nil` when none exists.
-  public func credential(for space: BrowserProtectionSpace) throws(BrowserError)
-    -> BrowserCredential? {
+  public func credential(for space: BrowserProtectionSpace) throws(BrowserError) -> BrowserCredential? {
     var request = query(for: space)
-    request[kSecReturnAttributes as String] = true
-    request[kSecReturnData as String] = true
-    request[kSecMatchLimit as String] = kSecMatchLimitOne
+    (request[kSecReturnAttributes as String], request[kSecReturnData as String], request[kSecMatchLimit as String]) = (true, true, kSecMatchLimitOne)
     let (status, result) = calls.copyMatching(request)
     if status == errSecItemNotFound { return nil }
     guard status == errSecSuccess else { throw Self.failure("reading", status) }
-    guard let item = result as? [String: Any],
-      let account = item[kSecAttrAccount as String] as? String,
-      let data = item[kSecValueData as String] as? Data,
-      let password = String(bytes: data, encoding: .utf8)
-    else { throw .credentialStoreFailed("The Keychain item for \(space.host) is malformed.") }
+    guard let item = result as? [String: Any], let account = item[kSecAttrAccount as String] as? String, let data = item[kSecValueData as String] as? Data, let password = String(bytes: data, encoding: .utf8) else { throw .credentialStoreFailed("The Keychain item for \(space.host) is malformed.") }
     return BrowserCredential(username: account, password: password)
   }
   /// Stores or replaces `credential` for `space` in the Keychain.
-  public func save(_ credential: BrowserCredential, for space: BrowserProtectionSpace)
-    throws(BrowserError) {
+  public func save(_ credential: BrowserCredential, for space: BrowserProtectionSpace) throws(BrowserError) {
     try removeCredential(for: space)
     var item = query(for: space)
-    item[kSecAttrAccount as String] = credential.username
-    item[kSecValueData as String] = Data(credential.password.utf8)
-    item[kSecAttrLabel as String] = "\(space.host) (\(itemDescription))"
+    (item[kSecAttrAccount as String], item[kSecValueData as String], item[kSecAttrLabel as String]) = (credential.username, Data(credential.password.utf8), "\(space.host) (\(itemDescription))")
     let status = calls.add(item)
     guard status == errSecSuccess else { throw Self.failure("saving", status) }
   }
   /// Removes any stored credential for `space` from the Keychain.
   public func removeCredential(for space: BrowserProtectionSpace) throws(BrowserError) {
     let status = calls.delete(query(for: space))
-    guard status == errSecSuccess || status == errSecItemNotFound else {
-      throw Self.failure("removing", status)
-    }
+    guard status == errSecSuccess || status == errSecItemNotFound else { throw Self.failure("removing", status) }
   }
   private static func failure(_ operation: String, _ status: OSStatus) -> BrowserError {
-    let message = SecCopyErrorMessageString(status, nil) as String? ?? "OSStatus \(status)"
-    return .credentialStoreFailed("Keychain \(operation) failed: \(message) (\(status)).")
+    .credentialStoreFailed("Keychain \(operation) failed: \(SecCopyErrorMessageString(status, nil) as String? ?? "OSStatus \(status)") (\(status)).")
   }
 }
 /// Keeps credentials in memory; for tests and previews.
@@ -204,17 +165,12 @@ public final class InMemoryBrowserCredentialStore: BrowserCredentialStore {
   /// Returns the in-memory credential for `space`, if any.
   public func credential(for space: BrowserProtectionSpace) -> BrowserCredential? { items[space] }
   /// Stores `credential` for `space` in memory.
-  public func save(_ credential: BrowserCredential, for space: BrowserProtectionSpace) {
-    items[space] = credential
-  }
+  public func save(_ credential: BrowserCredential, for space: BrowserProtectionSpace) { items[space] = credential }
   /// Removes any in-memory credential for `space`.
   public func removeCredential(for space: BrowserProtectionSpace) { items[space] = nil }
 }
 /// A remembered permission decision.
-nonisolated public enum BrowserPermissionDecision: String, Sendable, Hashable, Codable {
-  case allow
-  case deny
-}
+nonisolated public enum BrowserPermissionDecision: String, Sendable, Hashable, Codable { case allow, deny }
 /// Permission decisions per profile and origin.
 public final class BrowserPermissionStore {
   /// Prefix of the per-profile `UserDefaults` keys.
@@ -226,37 +182,24 @@ public final class BrowserPermissionStore {
   /// Creates a store over `defaults`.
   public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
   /// Remembered decision covering all bits in `permissions`, or `nil` if any is unset.
-  public func decision(for permissions: BrowserPermissions, origin: String, profile: BrowserProfile
-  ) -> BrowserPermissionDecision? {
+  public func decision(for permissions: BrowserPermissions, origin: String, profile: BrowserProfile) -> BrowserPermissionDecision? {
     let stored = decisions(for: profile)
     var allAllowed = true
     for (permission, _) in BrowserPermissions.named where permissions.contains(permission) {
-      switch stored["\(origin)|\(permission.rawValue)"] {
-      case .deny: return .deny
-      case .allow: continue
-      case nil: allAllowed = false
-      }
+      if let value = stored["\(origin)|\(permission.rawValue)"] { if value == .deny { return .deny } } else { allAllowed = false }
     }
     return allAllowed && !permissions.isEmpty ? .allow : nil
   }
   /// Remembers `decision` for each permission in `permissions`.
-  public func record(
-    _ decision: BrowserPermissionDecision, for permissions: BrowserPermissions, origin: String,
-    profile: BrowserProfile) {
+  public func record(_ decision: BrowserPermissionDecision, for permissions: BrowserPermissions, origin: String, profile: BrowserProfile) {
     var stored = decisions(for: profile)
-    for (permission, _) in BrowserPermissions.named where permissions.contains(permission) {
-      stored["\(origin)|\(permission.rawValue)"] = decision
-    }
+    for (permission, _) in BrowserPermissions.named where permissions.contains(permission) { stored["\(origin)|\(permission.rawValue)"] = decision }
     save(stored, for: profile)
   }
   /// Every remembered decision for a profile, keyed "origin|permission bit".
   public func decisions(for profile: BrowserProfile) -> [String: BrowserPermissionDecision] {
-    switch profile.persistence {
-    case .ephemeral: return ephemeral[profile.identifier] ?? [:]
-    case .persistent:
-      let raw = defaults.dictionary(forKey: Self.defaultsKey(profile)) as? [String: String] ?? [:]
-      return raw.compactMapValues(BrowserPermissionDecision.init(rawValue:))
-    }
+    profile.persistence == .ephemeral ? (ephemeral[profile.identifier] ?? [:])
+      : (defaults.dictionary(forKey: Self.defaultsKey(profile)) as? [String: String] ?? [:]).compactMapValues(BrowserPermissionDecision.init(rawValue:))
   }
   /// Forgets one remembered decision ("origin|permission bit" key from `decisions(for:)`).
   public func forget(key: String, profile: BrowserProfile) {
@@ -266,24 +209,15 @@ public final class BrowserPermissionStore {
   }
   /// Forgets a profile's decisions.
   public func reset(profile: BrowserProfile) {
-    switch profile.persistence {
-    case .ephemeral: ephemeral[profile.identifier] = nil
-    case .persistent: defaults.removeObject(forKey: Self.defaultsKey(profile))
-    }
+    if profile.persistence == .ephemeral { ephemeral[profile.identifier] = nil } else { defaults.removeObject(forKey: Self.defaultsKey(profile)) }
   }
   /// `scheme://host[:port]` of `url`, lowercase; the unit decisions are kept for.
   public static func origin(of url: URL?) -> String {
     guard let url, let scheme = url.scheme?.lowercased() else { return "" }
-    return
-      "\(scheme)://\(url.host(percentEncoded: false)?.lowercased() ?? "")\(url.port.map { ":\($0)" } ?? "")"
+    return "\(scheme)://\(url.cleanHost?.lowercased() ?? "")\(url.port.map { ":\($0)" } ?? "")"
   }
   private func save(_ stored: [String: BrowserPermissionDecision], for profile: BrowserProfile) {
-    switch profile.persistence {
-    case .ephemeral: ephemeral[profile.identifier] = stored
-    case .persistent: defaults.set(stored.mapValues(\.rawValue), forKey: Self.defaultsKey(profile))
-    }
+    if profile.persistence == .ephemeral { ephemeral[profile.identifier] = stored } else { defaults.set(stored.mapValues(\.rawValue), forKey: Self.defaultsKey(profile)) }
   }
-  private static func defaultsKey(_ profile: BrowserProfile) -> String {
-    defaultsKeyPrefix + profile.storageKey
-  }
+  private static func defaultsKey(_ profile: BrowserProfile) -> String { defaultsKeyPrefix + profile.storageKey }
 }

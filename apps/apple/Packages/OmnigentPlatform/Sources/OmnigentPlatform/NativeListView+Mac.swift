@@ -1,6 +1,5 @@
 #if os(macOS)
   public import AppKit
-
   @MainActor
   protocol MacListBridgeOwner: AnyObject {
     var rowCount: Int { get }
@@ -21,36 +20,31 @@
     func rowActions(at row: Int, edge: NSTableView.RowActionEdge) -> [NSTableViewRowAction]
     func contextMenu(at row: Int) -> NSMenu?
   }
-
   extension NativeListView: MacListBridgeOwner {
     var currentColumnWidth: CGFloat { column.width > 0 ? column.width : bounds.width }
     var platformViewportHeight: CGFloat { scrollView?.contentSize.height ?? bounds.height }
     var activeMacBridge: MacTableBridge {
-      if case .automatic = rowHeight { return automaticBridge }
-      return explicitHeightBridge
+      if case .automatic = rowHeight { automaticBridge } else { explicitHeightBridge }
     }
     var rowCount: Int { entries.count }
     func finishPlatformSetup() {
       (automaticBridge.owner, explicitHeightBridge.owner, listTable.owner) = (self, self, self)
-      (tableView.dataSource, tableView.delegate, tableView.target) = (
-        automaticBridge, activeMacBridge, automaticBridge
+      (tableView.dataSource, tableView.delegate, tableView.target, tableView.action, tableView.doubleAction) = (
+        automaticBridge, activeMacBridge, automaticBridge,
+        #selector(MacTableBridge.handleSingleClick), #selector(MacTableBridge.handleDoubleClick)
       )
-      tableView.action = #selector(MacTableBridge.handleSingleClick)
-      tableView.doubleAction = #selector(MacTableBridge.handleDoubleClick)
       addSubview(scrollView ?? tableView)
     }
     func syncMacTableFlags() {
-      tableView.floatsGroupRows = floatsGroupRows
-      listTable.allowsInnerControlFocus = allowsInnerControlFocus
-      tableView.usesAlternatingRowBackgroundColors = usesAlternatingRowBackgrounds
-      tableView.intercellSpacing = intercellSpacing
+      (
+        tableView.floatsGroupRows, listTable.allowsInnerControlFocus,
+        tableView.usesAlternatingRowBackgroundColors, tableView.intercellSpacing
+      ) = (floatsGroupRows, allowsInnerControlFocus, usesAlternatingRowBackgrounds, intercellSpacing)
     }
     func syncActivationPolicy() {}
     func syncEnabledState() { tableView.isEnabled = isEnabled }
     /// Frame of `id` in table coordinates, or `nil` when absent.
-    public func rowRect(for id: RowID) -> CGRect? {
-      rowToFlatIndex[id].map { tableView.rect(ofRow: $0) }
-    }
+    public func rowRect(for id: RowID) -> CGRect? { rowToFlatIndex[id].map { tableView.rect(ofRow: $0) } }
     /// Currently mounted row view for `id`, if visible.
     public func visibleRowView(for id: RowID) -> NativeView? {
       rowToFlatIndex[id].flatMap { tableView.view(atColumn: 0, row: $0, makeIfNecessary: false) }
@@ -59,21 +53,16 @@
     public func reconfigureVisible() {
       let width = currentColumnWidth
       tableView.enumerateAvailableRowViews { [self] rowView, index in
-        guard entries.indices.contains(index),
-          let view = rowView.view(atColumn: 0) as? NSView
-        else { return }
+        guard entries.indices.contains(index), let view = rowView.view(atColumn: 0) as? NSView else { return }
         switch entries[index] {
         case .row(_, let id): configureRow(view, id, rowState(for: id, width: width))
         case .header(let sectionID, .custom): configureHeader?(view, sectionID)
-        case .header(_, .title(let text)), .footer(_, let text):
-          (view as? NSTextField)?.stringValue = text
+        case .header(_, .title(let text)), .footer(_, let text): (view as? NSTextField)?.stringValue = text
         }
       }
     }
     /// Recalculates heights for all rows.
-    public func invalidateRowHeights() {
-      noteMacRowHeightsChanged(IndexSet(integersIn: 0..<tableView.numberOfRows))
-    }
+    public func invalidateRowHeights() { noteMacRowHeightsChanged(IndexSet(integersIn: 0..<tableView.numberOfRows)) }
     /// Recalculates heights for the specified row identifiers.
     public func invalidateRowHeights(_ ids: Set<RowID>) {
       noteMacRowHeightsChanged(IndexSet(ids.compactMap { rowToFlatIndex[$0] }))
@@ -86,11 +75,10 @@
         return
       }
       pendingReveal = nil
-      if position == .nearest || scrollView == nil {
+      guard position != .nearest, let scrollView else {
         tableView.scrollRowToVisible(index)
         return
       }
-      guard let scrollView else { return }
       let (height, rowRect) = (scrollView.contentView.bounds.height, tableView.rect(ofRow: index))
       let targetY: CGFloat =
         switch position {
@@ -102,21 +90,14 @@
       scrollMac(toY: targetY)
     }
     /// Scrolls immediately to the top of the list.
-    public func scrollToTop() {
-      if let scrollView { scrollMac(toY: -scrollView.contentInsets.top) }
-    }
+    public func scrollToTop() { if let scrollView { scrollMac(toY: -scrollView.contentInsets.top) } }
     /// Scrolls immediately to the bottom of the list.
     public func scrollToBottom() {
       guard let scrollView else { return }
-      let maxY =
-        tableView.bounds.height - scrollView.contentView.bounds.height
-        + scrollView.contentInsets.bottom
-      scrollMac(toY: max(0, maxY))
+      scrollMac(toY: max(0, tableView.bounds.height - scrollView.contentView.bounds.height + scrollView.contentInsets.bottom))
     }
     func arrangePlatform(in rect: CGRect) {
-      if let scrollView {
-        scrollView.place(in: rect)
-      } else {
+      if let scrollView { scrollView.place(in: rect) } else {
         let area = contentInsets.inset(rect, rtl: isLayoutRightToLeft)
         tableView.place(in: area)
         if area.width > 0 && column.width != area.width { column.width = area.width }
@@ -125,44 +106,34 @@
     func reconfigureRows(_ ids: Set<RowID>) {
       let width = currentColumnWidth
       for id in ids {
-        guard let index = rowToFlatIndex[id],
+        if let index = rowToFlatIndex[id],
           let view = tableView.view(atColumn: 0, row: index, makeIfNecessary: false)
-        else { continue }
-        configureRow(view, id, rowState(for: id, width: width))
+        {
+          configureRow(view, id, rowState(for: id, width: width))
+        }
       }
     }
     func applySelectionPolicy() {
       tableView.allowsMultipleSelection = selectionMode == .multiple
-      if case .single(let allowsEmpty) = selectionMode {
-        tableView.allowsEmptySelection = allowsEmpty
-      } else {
-        tableView.allowsEmptySelection = true
-      }
+      tableView.allowsEmptySelection =
+        if case .single(let allowsEmpty) = selectionMode { allowsEmpty } else { true }
     }
     func applyRowHeightMode() {
-      switch rowHeight {
-      case .fixed(let height):
-        (tableView.usesAutomaticRowHeights, tableView.rowHeight) = (false, height)
-      case .measured(let estimated, _):
-        (tableView.usesAutomaticRowHeights, tableView.rowHeight) = (false, estimated)
-      case .automatic(let estimated):
-        (tableView.usesAutomaticRowHeights, tableView.rowHeight) = (true, estimated)
-      }
+      (tableView.usesAutomaticRowHeights, tableView.rowHeight) =
+        switch rowHeight {
+        case .fixed(let height): (false, height)
+        case .measured(let estimated, _): (false, estimated)
+        case .automatic(let estimated): (true, estimated)
+        }
       tableView.delegate = activeMacBridge
     }
-    func applyHighlightStyle() {
-      tableView.selectionHighlightStyle = highlightStyle == .system ? .regular : .none
-    }
-    func applySeparators() {
-      tableView.gridStyleMask = showsSeparators ? .solidHorizontalGridLineMask : []
-    }
+    func applyHighlightStyle() { tableView.selectionHighlightStyle = highlightStyle == .system ? .regular : .none }
+    func applySeparators() { tableView.gridStyleMask = showsSeparators ? .solidHorizontalGridLineMask : [] }
     func applyContentInsets() {
       guard let scrollView else { return }
-      let rtl = isLayoutRightToLeft
+      let edges = resolvedEdgeInsets()
       scrollView.automaticallyAdjustsContentInsets = false
-      scrollView.contentInsets = NSEdgeInsets(
-        top: contentInsets.top, left: rtl ? contentInsets.trailing : contentInsets.leading,
-        bottom: contentInsets.bottom, right: rtl ? contentInsets.leading : contentInsets.trailing)
+      scrollView.contentInsets = NSEdgeInsets(top: edges.top, left: edges.left, bottom: edges.bottom, right: edges.right)
     }
     func measureTotalHeight(for width: CGFloat) -> CGFloat {
       let effectiveWidth = max(0, width - contentInsets.horizontal)
@@ -185,21 +156,18 @@
         return
       }
       let indexes = IndexSet(selection.compactMap { rowToFlatIndex[$0] })
-      if tableView.selectedRowIndexes != indexes {
-        tableView.selectRowIndexes(indexes, byExtendingSelection: false)
-      }
+      if tableView.selectedRowIndexes != indexes { tableView.selectRowIndexes(indexes, byExtendingSelection: false) }
     }
-    private func scrollMac(toY y: CGFloat) {
+    private func scrollMac(toY targetY: CGFloat) {
       guard let scrollView else { return }
       let clip = scrollView.contentView
       var target = clip.bounds
-      target.origin.y = y
+      target.origin.y = targetY
       clip.scroll(to: clip.constrainBoundsRect(target).origin)
       scrollView.reflectScrolledClipView(clip)
     }
     private func macRowID(at row: Int) -> RowID? {
-      guard entries.indices.contains(row), case .row(_, let id) = entries[row] else { return nil }
-      return id
+      if entries.indices.contains(row), case .row(_, let id) = entries[row] { id } else { nil }
     }
     private func noteMacRowHeightsChanged(_ indexes: IndexSet) {
       guard !indexes.isEmpty else { return }
@@ -212,17 +180,16 @@
     private func flatten(
       _ sections: [NativeListSection<SectionID, RowID>]
     ) -> ([FlatEntry], [FlatKey], [RowID: Int]) {
-      var nextEntries: [FlatEntry] = []
-      var nextKeys: [FlatKey] = []
-      var nextMap: [RowID: Int] = [:]
+      var (nextEntries, nextKeys, nextMap) = ([FlatEntry](), [FlatKey](), [RowID: Int]())
       for section in sections {
         if let header = section.header {
           nextEntries.append(.header(section.id, header))
-          switch header {
-          case .title: nextKeys.append(.titleHeader(section.id))
-          case .custom(let customReuseID, _):
-            nextKeys.append(.customHeader(section.id, customReuseID))
-          }
+          let key: FlatKey =
+            switch header {
+            case .title: .titleHeader(section.id)
+            case .custom(let customReuseID, _): .customHeader(section.id, customReuseID)
+            }
+          nextKeys.append(key)
         }
         for rowID in section.rows {
           if nextMap[rowID] == nil { nextMap[rowID] = nextEntries.count }
@@ -252,24 +219,22 @@
         return
       }
       let diff = NativeTableRowDiff(from: oldKeys, to: nextKeys)
-      let anchor =
-        preserveScrollAnchor
-        ? findMacScrollAnchor(in: oldEntries, diff: diff, nextMap: nextMap) : nil
+      let anchor = preserveScrollAnchor ? findMacScrollAnchor(in: oldEntries, diff: diff, nextMap: nextMap) : nil
       (entries, entryKeys, rowToFlatIndex) = (nextEntries, nextKeys, nextMap)
-      if let anchor, let targetIndex = nextMap[anchor.id], let scrollView {
-        let clip = scrollView.contentView
-        func targetBounds() -> NSRect {
-          var rect = clip.bounds
-          rect.origin.y = tableView.rect(ofRow: targetIndex).minY + anchor.offset
-          return rect
-        }
-        diff.apply(to: tableView) { clip.scroll(to: targetBounds().origin) }
-        let constrained = clip.constrainBoundsRect(targetBounds()).origin
-        if constrained != clip.bounds.origin { clip.scroll(to: constrained) }
-        scrollView.reflectScrolledClipView(clip)
-      } else {
+      guard let anchor, let targetIndex = nextMap[anchor.id], let scrollView else {
         diff.apply(to: tableView)
+        return
       }
+      let clip = scrollView.contentView
+      func targetBounds() -> NSRect {
+        var rect = clip.bounds
+        rect.origin.y = tableView.rect(ofRow: targetIndex).minY + anchor.offset
+        return rect
+      }
+      diff.apply(to: tableView) { clip.scroll(to: targetBounds().origin) }
+      let constrained = clip.constrainBoundsRect(targetBounds()).origin
+      if constrained != clip.bounds.origin { clip.scroll(to: constrained) }
+      scrollView.reflectScrolledClipView(clip)
     }
     private func findMacScrollAnchor(
       in oldEntries: [FlatEntry], diff: NativeTableRowDiff, nextMap: [RowID: Int]
@@ -277,48 +242,31 @@
       let visible = tableView.visibleRect
       guard visible.minY > tableView.bounds.minY + 0.5, visible.height > 0 else { return nil }
       let shown = tableView.rows(in: visible)
-      guard shown.length > 0, oldEntries.indices.contains(shown.location) else { return nil }
       let first = shown.location
-      guard (diff.removed.first ?? .max) <= first || (diff.inserted.first ?? .max) <= first else {
-        return nil
-      }
-      let end = min(oldEntries.count, NSMaxRange(shown))
-      for index in first..<end where !diff.removed.contains(index) {
-        if case .row(_, let id) = oldEntries[index], nextMap[id] != nil,
-          isAnchorCandidate?(id) ?? true
-        {
+      guard shown.length > 0, oldEntries.indices.contains(first),
+        (diff.removed.first ?? .max) <= first || (diff.inserted.first ?? .max) <= first
+      else { return nil }
+      for index in first..<min(oldEntries.count, NSMaxRange(shown)) where !diff.removed.contains(index) {
+        if case .row(_, let id) = oldEntries[index], nextMap[id] != nil, isAnchorCandidate?(id) ?? true {
           return (id, visible.minY - tableView.rect(ofRow: index).minY)
         }
       }
-      guard let range = diff.removed.rangeView.first(where: { $0.contains(first) }) else {
-        return nil
-      }
+      guard let range = diff.removed.rangeView.first(where: { $0.contains(first) }) else { return nil }
       let neighbor = range.lowerBound > 0 ? range.lowerBound - 1 : range.upperBound
       if oldEntries.indices.contains(neighbor), case .row(_, let id) = oldEntries[neighbor],
-        nextMap[id] != nil, isAnchorCandidate?(id) ?? true
-      {
-        return (id, 0)
-      }
+        nextMap[id] != nil, isAnchorCandidate?(id) ?? true { return (id, 0) }
       return nil
     }
     func heightForEntry(at row: Int, width: CGFloat) -> CGFloat {
       guard entries.indices.contains(row) else { return tableView.rowHeight }
-      switch entries[row] {
-      case .header(_, .title): return headerHeight ?? 24
-      case .header(_, .custom(_, let height)): return height ?? headerHeight ?? 24
-      case .footer: return 22
-      case .row(_, let id):
-        switch rowHeight {
-        case .fixed(let height): return height
-        case .measured(let estimated, let measure):
-          return width > 0 ? max(1, measure(id, width)) : estimated
-        case .automatic(let estimated): return estimated
-        }
+      return switch entries[row] {
+      case .header(_, let header): resolvedHeaderHeight(header, fallback: 24)
+      case .footer: 22
+      case .row(_, let id): resolvedRowHeight(for: id, width: width)
       }
     }
     func isGroupRow(at row: Int) -> Bool {
-      if entries.indices.contains(row), case .header = entries[row] { return true }
-      return false
+      if entries.indices.contains(row), case .header = entries[row] { true } else { false }
     }
     func heightOfRow(at row: Int) -> CGFloat { heightForEntry(at: row, width: currentColumnWidth) }
     func shouldSelectRow(at row: Int) -> Bool {
@@ -357,11 +305,8 @@
       let label =
         tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField
         ?? {
-          let field =
-            heading ? NSTextField(labelWithString: "") : NSTextField(wrappingLabelWithString: "")
-          (field.font, field.textColor, field.identifier) = (
-            .preferredFont(forTextStyle: .caption1), .secondaryLabelColor, id
-          )
+          let field = heading ? NSTextField(labelWithString: "") : NSTextField(wrappingLabelWithString: "")
+          (field.font, field.textColor, field.identifier) = (.preferredFont(forTextStyle: .caption1), .secondaryLabelColor, id)
           if heading { field.setAccessibilityRole(.init(rawValue: "AXHeading")) }
           return field
         }()
@@ -372,8 +317,7 @@
     func typeSelect(at row: Int) -> String? { macRowID(at: row).flatMap { typeSelectString?($0) } }
     func selectionDidChange() {
       guard !isUpdatingSelection else { return }
-      let next = Set(tableView.selectedRowIndexes.compactMap(macRowID(at:)))
-      let previous = selection
+      let (next, previous) = (Set(tableView.selectedRowIndexes.compactMap(macRowID(at:))), selection)
       selection = next
       reconfigureRows(previous.symmetricDifference(next))
       if previous != next { onSelectionChanged?(next) }
@@ -383,32 +327,19 @@
       guard width > 0 else { return }
       if let onWidthChanged {
         tableView.enumerateAvailableRowViews { [self] rowView, index in
-          guard macRowID(at: index) != nil, let view = rowView.view(atColumn: 0) as? NSView else {
-            return
-          }
-          onWidthChanged(view, width)
+          if macRowID(at: index) != nil, let view = rowView.view(atColumn: 0) as? NSView { onWidthChanged(view, width) }
         }
       }
       if case .measured = rowHeight { invalidateRowHeights() }
     }
     func handleSingleClick() { handleClick(policy: .singleClick, trigger: .click) }
     func handleDoubleClick() { handleClick(policy: .doubleClick, trigger: .doubleClick) }
-    private func handleClick(
-      policy: NativeListActivationPolicy, trigger: NativeListActivationTrigger
-    ) {
-      guard isEnabled, activationPolicy == policy, let id = macRowID(at: tableView.clickedRow)
-      else { return }
-      let command = NSApp.currentEvent?.modifierFlags.contains(.command) == true
-      onActivate?(id, NativeListActivation(trigger: trigger, commandModifier: command))
-    }
-    func handleKeyDown(_ key: NativeListKey) -> Bool {
-      isEnabled ? (onKeyDown?(key) ?? false) : false
+    private func handleClick(policy: NativeListActivationPolicy, trigger: NativeListActivationTrigger) {
+      guard isEnabled, activationPolicy == policy, let id = macRowID(at: tableView.clickedRow) else { return }
+      onActivate?(id, NativeListActivation(trigger: trigger, commandModifier: NSApp.currentEvent?.modifierFlags.contains(.command) == true))
     }
     func handleKeyboardActivation(trigger: NativeListActivationTrigger, command: Bool) -> Bool {
-      guard isEnabled,
-        let target = macRowID(at: tableView.selectedRow)
-          ?? sections.flatMap(\.rows).first(where: { selection.contains($0) })
-      else { return false }
+      guard isEnabled, let target = macRowID(at: tableView.selectedRow) ?? firstSelectedRow() else { return false }
       onActivate?(target, NativeListActivation(trigger: trigger, commandModifier: command))
       return true
     }
@@ -421,100 +352,65 @@
         @unknown default: []
         }
       return actions.filter(\.isEnabled).map { action in
-        NSTableViewRowAction(
-          style: action.isDestructive ? .destructive : .regular, title: action.title
-        ) { _, _ in action.perform() }
+        NSTableViewRowAction(style: action.isDestructive ? .destructive : .regular, title: action.title) { _, _ in action.perform() }
       }
     }
     func contextMenu(at row: Int) -> NSMenu? {
       guard isEnabled, entries.indices.contains(row) else { return nil }
-      let actions: [NativeListAction]
-      switch entries[row] {
-      case .row(_, let id): actions = contextMenu?(id) ?? []
-      case .header(let sectionID, _): actions = sectionContextMenu?(sectionID) ?? []
-      case .footer: return nil
-      }
+      let actions =
+        switch entries[row] {
+        case .row(_, let id): contextMenu?(id) ?? []
+        case .header(let sectionID, _): sectionContextMenu?(sectionID) ?? []
+        case .footer: [NativeListAction]()
+        }
       return actions.isEmpty ? nil : NativeMenu.makeNSMenu(actions.map(\.menuItem))
     }
   }
-
   @MainActor
   class MacTableBridge: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     weak var owner: (any MacListBridgeOwner)?
     func numberOfRows(in tableView: NSTableView) -> Int { owner?.rowCount ?? 0 }
-    func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
-      owner?.isGroupRow(at: row) ?? false
-    }
-    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-      owner?.shouldSelectRow(at: row) ?? false
-    }
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int)
-      -> NSView?
-    { owner?.viewForRow(at: row) }
-    func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
-      owner?.didAddRow(at: row)
-    }
-    func tableView(
-      _ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int
-    ) -> String? { owner?.typeSelect(at: row) }
+    func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool { owner?.isGroupRow(at: row) ?? false }
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { owner?.shouldSelectRow(at: row) ?? false }
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? { owner?.viewForRow(at: row) }
+    func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) { owner?.didAddRow(at: row) }
+    func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? { owner?.typeSelect(at: row) }
     func tableViewSelectionDidChange(_ notification: Notification) { owner?.selectionDidChange() }
     func tableViewColumnDidResize(_ notification: Notification) { owner?.columnDidResize() }
-    func tableView(
-      _ tableView: NSTableView, rowActionsForRow row: Int, edge: NSTableView.RowActionEdge
-    ) -> [NSTableViewRowAction] { owner?.rowActions(at: row, edge: edge) ?? [] }
+    func tableView(_ tableView: NSTableView, rowActionsForRow row: Int, edge: NSTableView.RowActionEdge) -> [NSTableViewRowAction] {
+      owner?.rowActions(at: row, edge: edge) ?? []
+    }
     @objc func handleSingleClick() { owner?.handleSingleClick() }
     @objc func handleDoubleClick() { owner?.handleDoubleClick() }
   }
-
   @MainActor
   final class MacExplicitHeightTableBridge: MacTableBridge {
-    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-      owner?.heightOfRow(at: row) ?? tableView.rowHeight
-    }
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { owner?.heightOfRow(at: row) ?? tableView.rowHeight }
   }
-
   @MainActor
   final class NativeListNSTableView: NSTableView {
     weak var owner: (any MacListBridgeOwner)?
-    var canAcceptFirstResponder = true
-    var allowsInnerControlFocus = false
+    var (canAcceptFirstResponder, allowsInnerControlFocus) = (true, false)
     override var acceptsFirstResponder: Bool { canAcceptFirstResponder }
-    override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?)
-      -> Bool
-    {
+    override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool {
       if allowsInnerControlFocus, let view = responder as? NSView, view.isDescendant(of: self),
-        view is NSControl || view is NSTextView
-      {
-        return true
-      }
+        view is NSControl || view is NSTextView { return true }
       return super.validateProposedFirstResponder(responder, for: event)
     }
     override func menu(for event: NSEvent) -> NSMenu? {
       let point = convert(event.locationInWindow, from: nil)
       let hitRow = hitTest(point).map(row(for:)).flatMap { $0 >= 0 ? $0 : nil } ?? row(at: point)
-      if hitRow >= 0, let menu = owner?.contextMenu(at: hitRow) { return menu }
-      return super.menu(for: event)
+      return (hitRow >= 0 ? owner?.contextMenu(at: hitRow) : nil) ?? super.menu(for: event)
     }
     override func keyDown(with event: NSEvent) {
       let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
       if flags.intersection([.command, .control, .option]).isEmpty,
-        let mapped = Self.mapKey(event), owner?.handleKeyDown(mapped) == true
-      {
-        return
-      }
-      if event.keyCode == 36 || event.keyCode == 76, owner?.activatesOnReturn == true,
-        flags.isSubset(of: [.command])
-      {
-        let activated =
-          owner?.handleKeyboardActivation(trigger: .keyboard, command: flags.contains(.command))
-          ?? false
-        if activated { return }
-      }
+        let mapped = Self.mapKey(event), owner?.handleKeyDown(mapped) == true { return }
+      if (event.keyCode == 36 || event.keyCode == 76) && owner?.activatesOnReturn == true
+        && flags.isSubset(of: [.command])
+        && owner?.handleKeyboardActivation(trigger: .keyboard, command: flags.contains(.command)) == true { return }
       if event.keyCode == 49, owner?.activatesOnSpace == true, flags.isEmpty,
-        owner?.handleKeyboardActivation(trigger: .keyboard, command: false) == true
-      {
-        return
-      }
+        owner?.handleKeyboardActivation(trigger: .keyboard, command: false) == true { return }
       super.keyDown(with: event)
     }
     private static func mapKey(_ event: NSEvent) -> NativeListKey? {
@@ -528,8 +424,7 @@
       default:
         event.characters.flatMap { chars in
           guard let first = chars.unicodeScalars.first?.value,
-            first >= 0x20 && first != 0x7F && !(0xF700...0xF8FF).contains(first)
-          else { return nil }
+            first >= 0x20 && first != 0x7F && !(0xF700...0xF8FF).contains(first) else { return nil }
           return .character(chars)
         }
       }

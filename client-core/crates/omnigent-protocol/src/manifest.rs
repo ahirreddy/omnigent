@@ -1,90 +1,65 @@
-//! `GET /.well-known/omnigent.json` (see `well_known_manifest` in `omnigent/server/app.py`).
+//! `GET /.well-known/omnigent.json` manifest model and redirect checks.
 
 use crate::wire_enum::{pub_structs, wire_enum};
 use serde::de::{self, DeserializeOwned, Deserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Fixed path at the server's origin; a mount path is not prepended.
 pub const MANIFEST_PATH: &str = "/.well-known/omnigent.json";
-
+pub const IOS_NATIVE_REDIRECT_URI: &str = "ai.omnigent.ios:/oauth/callback";
 const SESSION_COOKIE_NAMES: [&str; 2] = ["__Host-ap_session", "ap_session"];
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct ServerManifest => "A decoded `/.well-known/omnigent.json`." {
-        #[serde(deserialize_with = "finite_number")] pub manifest_version: f64 => "Envelope version. Required; a finite JSON number.",
-        #[serde(default, deserialize_with = "lenient")] pub server_version: Option<String> => "Installed server package version. Informational, not for gating.",
-        #[serde(default, deserialize_with = "lenient")] pub min_desktop_version: Option<String> => "Oldest desktop build the server supports; null means no floor.",
-        #[serde(default, deserialize_with = "lenient")] pub server_name: Option<String> => "Operator display name. Self-asserted: display only, never for trust decisions.",
-        #[serde(default, deserialize_with = "lenient")] pub ui: Option<ManifestUi> => "Where server-driven chrome lives.",
-        #[serde(default, deserialize_with = "lenient")] pub auth: Option<ManifestAuth> => "Absent on servers that predate the block (\"sign in as before\"), or without a string `mode`.",
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ServerManifest {
+        #[serde(deserialize_with = "finite_number")] manifest_version: f64,
+        #[serde(default, deserialize_with = "lenient")] server_version: Option<String>,
+        #[serde(default, deserialize_with = "lenient")] min_desktop_version: Option<String>,
+        #[serde(default, deserialize_with = "lenient")] server_name: Option<String>,
+        #[serde(default, deserialize_with = "lenient")] ui: Option<ManifestUi>,
+        #[serde(default, deserialize_with = "lenient")] auth: Option<ManifestAuth>,
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ManifestUi {
+        #[serde(default, deserialize_with = "lenient")] server_picker: Option<String>,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ManifestAuth {
+        mode: AuthMode,
+        #[serde(default, deserialize_with = "lenient")] session_cookie: Option<String>,
+        #[serde(default, deserialize_with = "string_list")] native_redirect_uris: Vec<String>,
     }
 }
 
 impl ServerManifest {
-    /// Decodes a manifest response body.
-    /// # Errors
-    /// The body is not JSON, is not an object, or lacks a numeric `manifest_version`.
     pub fn from_json(bytes: &[u8]) -> Result<Self, serde_json::Error> {
         serde_json::from_slice(bytes)
     }
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)] pub struct ManifestUi => "The manifest's `ui` block." {
-        #[serde(default, deserialize_with = "lenient")] pub server_picker: Option<String> => "`\"sidebar\"` or (older servers) `\"titlebar\"`.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] pub struct ManifestAuth => "The manifest's `auth` block." {
-        pub mode: AuthMode => "How the server signs users in.",
-        #[serde(default, deserialize_with = "lenient")] pub session_cookie: Option<String> => "As sent; use [`ManifestAuth::trusted_session_cookie`] before relying on it.",
-        #[serde(default, deserialize_with = "string_list")] pub native_redirect_uris: Vec<String> => "Non-string entries are dropped; null or absent is empty.",
-    }
-}
-
 impl ManifestAuth {
-    /// The session cookie name only if it is one the server really uses, and the `__Host-` variant only for an https server.
     #[must_use]
     pub fn trusted_session_cookie(&self, server_is_https: bool) -> Option<&str> {
         let name = self.session_cookie.as_deref()?;
-        if !SESSION_COOKIE_NAMES.contains(&name) {
-            return None;
-        }
-        if name.starts_with("__Host-") && !server_is_https {
-            return None;
-        }
-        Some(name)
+        (SESSION_COOKIE_NAMES.contains(&name) && (server_is_https || !name.starts_with("__Host-")))
+            .then_some(name)
     }
 
-    /// Whether the server's native sign-in accepts `redirect_uri`: an OIDC server, and either a listed private-use-scheme redirect or an RFC 8252 loopback redirect (which `"oidc"` always promises).
     #[must_use]
     pub fn accepts_native_redirect(&self, redirect_uri: &str) -> bool {
         self.mode == AuthMode::Oidc
-            && (self
-                .native_redirect_uris
-                .iter()
-                .any(|uri| uri == redirect_uri)
+            && (self.native_redirect_uris.iter().any(|u| u == redirect_uri)
                 || is_loopback_redirect_uri(redirect_uri))
     }
 
-    /// The session cookie to install when the server offers this app's native sign-in with a listed `redirect_uri`; `None` keeps the legacy in-web-view flow.
     #[must_use]
     pub fn native_sign_in_cookie(&self, redirect_uri: &str, server_is_https: bool) -> Option<&str> {
-        if self.mode != AuthMode::Oidc
-            || !self
-                .native_redirect_uris
-                .iter()
-                .any(|uri| uri == redirect_uri)
-        {
-            return None;
-        }
-        self.trusted_session_cookie(server_is_https)
+        (self.mode == AuthMode::Oidc && self.native_redirect_uris.iter().any(|u| u == redirect_uri))
+            .then(|| self.trusted_session_cookie(server_is_https))
+            .flatten()
     }
 }
 
-/// The redirect URI the iOS app registers (`NATIVE_APP_REDIRECT_URIS` in `omnigent/server/routes/auth.py`).
-pub const IOS_NATIVE_REDIRECT_URI: &str = "ai.omnigent.ios:/oauth/callback";
-
-/// Whether `raw` is an RFC 8252 loopback redirect the server accepts.
 #[must_use]
 pub fn is_loopback_redirect_uri(raw: &str) -> bool {
     if raw.is_empty() || raw.contains(['?', '#', '\\']) || raw.chars().any(char::is_whitespace) {
@@ -105,48 +80,40 @@ pub fn is_loopback_redirect_uri(raw: &str) -> bool {
     let port = after_host.split('/').next().unwrap_or_default();
     !port.is_empty()
         && port.len() <= 5
-        && port.bytes().all(|byte| byte.is_ascii_digit())
-        && port
-            .parse::<u32>()
-            .is_ok_and(|port| (1..=65_535).contains(&port))
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u32>().is_ok_and(|p| (1..=65_535).contains(&p))
 }
 
 wire_enum! {
-    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AuthMode => "`auth.mode`. A mode this client does not know is kept verbatim, never mapped to a known one." {
-        Oidc = "oidc" => "OIDC, including the native loopback sign-in.",
-        Accounts = "accounts" => "Built-in username/password accounts.",
-        Header = "header" => "Identity from a trusted reverse-proxy header.",
-        Custom = "custom" => "An embedding app's own provider.",
-        #[cfg_attr(feature = "uniffi", uniffi(name = "Unauthenticated"))] None = "none" => "The server's `\"none\"`: no sign-in.",
-
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum AuthMode {
+        Oidc = "oidc", Accounts = "accounts", Header = "header", Custom = "custom",
+        #[cfg_attr(feature = "uniffi", uniffi(name = "Unauthenticated"))] None = "none",
     }
 }
 
 fn finite_number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
     match Value::deserialize(deserializer)? {
-        Value::Number(number) => number
+        Value::Number(n) => n
             .as_f64()
-            .filter(|value| value.is_finite())
-            .ok_or_else(|| de::Error::custom(format!("{number} is not a finite number"))),
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| de::Error::custom(format!("{n} is not a finite number"))),
         other => Err(de::Error::invalid_type(unexpected(&other), &"a number")),
     }
 }
 
-fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: DeserializeOwned,
-{
-    let value = Value::deserialize(deserializer)?;
-    Ok(T::deserialize(value).ok())
+fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    Ok(T::deserialize(Value::deserialize(deserializer)?).ok())
 }
 
 fn string_list<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
     Ok(match Value::deserialize(deserializer)? {
         Value::Array(items) => items
             .into_iter()
-            .filter_map(|item| match item {
-                Value::String(value) => Some(value),
+            .filter_map(|i| match i {
+                Value::String(v) => Some(v),
                 _ => None,
             })
             .collect(),
@@ -157,9 +124,9 @@ fn string_list<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>
 fn unexpected(value: &Value) -> de::Unexpected<'_> {
     match value {
         Value::Null => de::Unexpected::Unit,
-        Value::Bool(value) => de::Unexpected::Bool(*value),
+        Value::Bool(v) => de::Unexpected::Bool(*v),
         Value::Number(_) => de::Unexpected::Other("number"),
-        Value::String(value) => de::Unexpected::Str(value),
+        Value::String(v) => de::Unexpected::Str(v),
         Value::Array(_) => de::Unexpected::Seq,
         Value::Object(_) => de::Unexpected::Map,
     }

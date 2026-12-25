@@ -118,21 +118,17 @@ impl SessionDriver {
 }
 
 fn hydration_failure(error: &SessionError) -> HydrationFailure {
-    use core::http::TransportError;
+    use {HydrationFailure as H, SessionError as E, core::http::TransportError as T};
     match error {
-        SessionError::Unauthorized { .. } => HydrationFailure::HttpStatus { status: 401 },
-        SessionError::Forbidden => HydrationFailure::HttpStatus { status: 403 },
-        SessionError::SessionNotFound { .. } => HydrationFailure::HttpStatus { status: 404 },
-        SessionError::HttpStatus { status } | SessionError::RedirectNotAllowed { status } => {
-            HydrationFailure::HttpStatus { status: *status }
+        E::Unauthorized { .. } => H::HttpStatus { status: 401 },
+        E::Forbidden => H::HttpStatus { status: 403 },
+        E::SessionNotFound { .. } => H::HttpStatus { status: 404 },
+        E::HttpStatus { status } | E::RedirectNotAllowed { status } => {
+            H::HttpStatus { status: *status }
         }
-        SessionError::Transport(e) => {
-            HydrationFailure::Connection(ConnectionFailure::Transport(e.clone()))
-        }
-        SessionError::Cancelled | SessionError::NotConnected => {
-            HydrationFailure::Connection(ConnectionFailure::Transport(TransportError::Cancelled))
-        }
-        other => HydrationFailure::Malformed {
+        E::Transport(e) => H::Connection(ConnectionFailure::Transport(e.clone())),
+        E::Cancelled | E::NotConnected => H::Connection(ConnectionFailure::Transport(T::Cancelled)),
+        other => H::Malformed {
             message: other.to_string(),
         },
     }
@@ -190,14 +186,14 @@ impl Engine {
                 .map(|d| d.sync.open_stream())
             {
                 self.spawn_hydration(session_id, None, request);
-                self.demo_link(session_id, ConnectionState::Live);
+                self.emit_session_link(session_id, ConnectionState::Live);
             }
         } else {
             self.stream_input(session_id, StreamInput::Start);
         }
     }
 
-    pub(crate) fn demo_link(&self, session_id: &str, state: ConnectionState) {
+    pub(crate) fn emit_session_link(&self, session_id: &str, state: ConnectionState) {
         self.emit(CoreEvent::SessionLinkChanged {
             session_id: session_id.to_owned(),
             state: state.into(),
@@ -447,17 +443,9 @@ impl Engine {
             }
             self.sessions.set_live_session(session_id, false);
         }
-        let sign_in = match &state {
-            ConnectionState::Failed { error } if error.requires_sign_in() => {
-                Some(CoreError::from(error.clone()))
-            }
-            _ => None,
-        };
+        let sign_in = Self::failed_sign_in(&state);
         self.saved_link(session_id, &state);
-        self.emit(CoreEvent::SessionLinkChanged {
-            session_id: session_id.to_owned(),
-            state: state.into(),
-        });
+        self.emit_session_link(session_id, state);
         if let Some(reason) = sign_in {
             self.sign_in_lost(reason);
         }

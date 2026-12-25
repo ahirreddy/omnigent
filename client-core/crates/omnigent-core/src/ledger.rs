@@ -15,13 +15,9 @@ impl OperationId {
     }
 }
 
-/// One send the ledger has admitted. Only [`SubmissionLedger::begin`] creates these.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubmissionOperation {
-    id: OperationId,
-    scope: String,
-    session_id: String,
-    draft: String,
+pub_structs! {
+    /// One send the ledger has admitted. Only [`SubmissionLedger::begin`] creates these.
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SubmissionOperation { id: OperationId, scope: String, session_id: String, draft: String }
 }
 
 impl SubmissionOperation {
@@ -51,27 +47,17 @@ impl SubmissionOperation {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum SubmissionOutcome => "How a send ended." {
-        Accepted => "The server acknowledged the send.",
-        Rejected => "The server definitely did not take the send (for example a denied acknowledgement or a 4xx).",
-        Uncertain => "The outcome is unknown (connection lost, cancelled, malformed acknowledgement).",
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum SubmissionOutcome { Accepted, Rejected, Uncertain }
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum LedgerError {
+        #[error("a message to session {session_id} is already being sent")] SendInFlight { session_id: String },
+        #[error("the last message to session {session_id} may already have been delivered; review it before sending again")] DeliveryUncertain { session_id: String },
+        #[error("operation {} is not the send in flight", operation.get())] StaleOperation { operation: OperationId },
+        #[error("submission ledger operation ids are exhausted")] IdsExhausted,
     }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SubmissionResolution => "What the composer should show after [`SubmissionLedger::complete`]." {
-        pub draft: String => "The draft to keep in the composer: cleared after an accepted send of an unedited draft, otherwise the current draft unchanged.",
-        pub is_uncertain: bool => "The session is blocked by an uncertain send until the user acknowledges it.",
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum LedgerError => "Why the ledger refused a request." {
-        #[error("a message to session {session_id} is already being sent")] SendInFlight { session_id: String => "The blocked session." } => "A send for this scope and session is already in flight.",
-        #[error("the last message to session {session_id} may already have been delivered; review it before sending again")] DeliveryUncertain { session_id: String => "The blocked session." } => "A previous send's outcome is uncertain and has not been reviewed.",
-        #[error("operation {} is not the send in flight", operation.get())] StaleOperation { operation: OperationId => "The operation that was completed." } => "The completion is for an operation that is no longer the one in flight (a duplicate or late completion).",
-        #[error("submission ledger operation ids are exhausted")] IdsExhausted => "The ledger has issued every possible operation id.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SubmissionResolution { pub draft: String, pub is_uncertain: bool }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -205,33 +191,25 @@ impl SubmissionLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{asserts, chk, eqs};
     const SCOPE: &str = "http://127.0.0.1:6767|local";
     const OTHER: &str = "http://127.0.0.1:7777|other";
 
     #[test]
     fn ledger_enforces_inflight_stale_uncertain_and_scope_isolation() {
-        use LedgerError as E;
-        use SubmissionOutcome as O;
+        use {LedgerError as E, SubmissionOutcome as O};
         let mut l = SubmissionLedger::new();
         let first = l.begin(SCOPE, "s", "Hello").unwrap();
         assert!(l.is_blocked(SCOPE, "s"));
         assert_eq!(l.pending_session_ids(OTHER), BTreeSet::new());
-        assert!(matches!(
-            l.begin(SCOPE, "s", "Dup"),
-            Err(E::SendInFlight { .. })
-        ));
+        chk! { l.begin(SCOPE, "s", "Dup") => Err(E::SendInFlight { .. }); }
         let ok = l.complete(&first, O::Accepted, "Hello").unwrap();
-        assert_eq!(ok.draft, "");
-        assert!(!ok.is_uncertain);
         let edited = l.begin(SCOPE, "s", "Hello").unwrap();
-        assert!(matches!(
-            l.complete(&first, O::Uncertain, "X"),
-            Err(E::StaleOperation { .. })
-        ));
-        assert_eq!(
-            l.complete(&edited, O::Accepted, "New").unwrap().draft,
-            "New"
-        );
+        chk! { l.complete(&first, O::Uncertain, "X") => Err(E::StaleOperation { .. }); }
+        eqs! {
+            (ok.draft.as_str(), ok.is_uncertain) => ("", false);
+            l.complete(&edited, O::Accepted, "New").unwrap().draft.as_str() => "New";
+        }
         let rej = l.begin(SCOPE, "s", "R").unwrap();
         assert_eq!(l.complete(&rej, O::Rejected, "R").unwrap().draft, "R");
         assert!(!l.is_blocked(SCOPE, "s"));
@@ -239,14 +217,8 @@ mod tests {
             l.begin(SCOPE, "s", "U").unwrap(),
             l.begin(OTHER, "s", "O").unwrap(),
         );
-        assert!(l.complete(&op, O::Uncertain, "U").unwrap().is_uncertain);
-        assert_eq!(l.uncertain_session_ids(OTHER), BTreeSet::new());
-        assert_eq!(l.complete(&other, O::Accepted, "O").unwrap().draft, "");
-        assert!(matches!(
-            l.begin(SCOPE, "s", "X"),
-            Err(E::DeliveryUncertain { .. })
-        ));
-        assert!(!l.acknowledge_uncertainty(OTHER, "s") && l.acknowledge_uncertainty(SCOPE, "s"));
-        assert!(l.begin(SCOPE, "s", "Retry").is_ok());
+        asserts! { l.complete(&op, O::Uncertain, "U").unwrap().is_uncertain; l.uncertain_session_ids(OTHER).is_empty(); l.complete(&other, O::Accepted, "O").unwrap().draft.is_empty(); }
+        chk! { l.begin(SCOPE, "s", "X") => Err(E::DeliveryUncertain { .. }); }
+        asserts! { !l.acknowledge_uncertainty(OTHER, "s"); l.acknowledge_uncertainty(SCOPE, "s"); l.begin(SCOPE, "s", "Retry").is_ok(); }
     }
 }

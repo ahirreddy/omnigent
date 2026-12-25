@@ -498,8 +498,7 @@ nonisolated public enum ProjectMove: String, Hashable, Sendable, CaseIterable, I
   /// Menu display title.
   public var title: String {
     self == .upOne
-      ? "Move up"
-      : self == .downOne ? "Move down" : self == .top ? "Move to top" : "Move to bottom"
+      ? "Move up" : self == .downOne ? "Move down" : self == .top ? "Move to top" : "Move to bottom"
   }
 }
 extension SessionProject {

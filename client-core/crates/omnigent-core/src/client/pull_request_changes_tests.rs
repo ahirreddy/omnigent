@@ -4,12 +4,9 @@ use super::PullRequestInfo;
 use super::changes::{
     COMPARE_UNSUPPORTED, ChangedFileStatus as St, Revision, decode_changes, decode_commits,
 };
-use crate::client::SessionError as E;
-use crate::client::test_support::{
-    RouteTransport, connected, core_ok, json_str, path_of, query_value, run,
-};
+use crate::client::test_support::prelude::*;
 use crate::http::HttpRequest;
-use serde_json::json;
+use SessionError as E;
 const GITHUB: &str = "/v1/sessions/conv_a/resources/github";
 const PR: &str = "https://github.com/o/r/pull/7";
 const HEAD: &str = "1111111111111111111111111111111111111111";
@@ -31,55 +28,36 @@ fn assert_qs(req: &HttpRequest, spec: &str) {
 fn decodes_changes_commits_and_pins_revisions() {
     let ch = decode_changes(&json_str(CHANGES)).unwrap();
     let sts: Vec<_> = ch.files.iter().map(|f| f.status).collect();
-    assert_eq!(sts, [St::Renamed, St::Created, St::Deleted, St::Modified]);
-    assert!(
-        ch.files[0].previous_path.as_deref() == Some("src/old.rs") && ch.total_count == Some(5)
-    );
-    assert!(decode_changes(&json_str(r#"{"data":[{"status":"modified"}]}"#)).is_err());
     let cm = decode_commits(&json_str(COMMITS)).unwrap();
-    assert!(cm.has_more && cm.commits[0].head_of[0].number == 41);
     let mut base = json_str(
         r#"{"available":true,"auth":{"authenticated":true},"repo":{"name_with_owner":"o/r"},"pr":{"number":7,"url":"https://github.com/o/r/pull/7","state":"OPEN","head_repository_url":"https://github.com/fork/r"}}"#,
     );
     let leg = PullRequestInfo::from_value(&base).unwrap();
-    assert_eq!(leg.provider.as_deref(), Some("github"));
     base["provider"] = json!("gitlab");
-    assert_eq!(
-        PullRequestInfo::from_value(&base)
-            .unwrap()
-            .provider
-            .as_deref(),
-        Some("gitlab")
-    );
-    let t = RouteTransport::local();
-    let diff =
-        format!(r#"{{"patch":"diff --git a/x b/x\n","head_sha":"{HEAD}","base_sha":"{BASE}"}}"#);
-    t.queue(
+    let gl = PullRequestInfo::from_value(&base).unwrap();
+    let c = core_queue(
         "GET",
         &format!("{GITHUB}/changes"),
         [(200, CHANGES), (404, r#"{"detail":"no fs"}"#)],
     );
-    t.ok(&format!("{GITHUB}/diff"), diff);
-    let c = connected(t);
-    assert_eq!(
-        run(c.pull_request_changes("conv_a", Some(PR), Some(REV)))
-            .unwrap()
-            .files
-            .len(),
-        4
+    c.transport().ok(
+        &format!("{GITHUB}/diff"),
+        format!(r#"{{"patch":"diff --git a/x b/x\n","head_sha":"{HEAD}","base_sha":"{BASE}"}}"#),
     );
-    assert!(
-        !run(c.pull_request_changes("conv_a", Some(PR), Some(REV)))
-            .unwrap()
-            .available
+    let (r1, r2) = (
+        run(c.pull_request_changes("conv_a", Some(PR), Some(REV))).unwrap(),
+        run(c.pull_request_changes("conv_a", Some(PR), Some(REV))).unwrap(),
     );
     let p = run(c.pull_request_patch("conv_a", Some(PR), Some(REV))).unwrap();
-    assert!(p.head_sha.as_deref() == Some(HEAD) && p.base_sha.as_deref() == Some(BASE));
-    let unpinned = Revision {
-        base_sha: "",
-        head_sha: HEAD,
-    };
-    run(c.pull_request_patch("conv_a", Some(PR), Some(unpinned))).unwrap();
+    run(c.pull_request_patch(
+        "conv_a",
+        Some(PR),
+        Some(Revision {
+            base_sha: "",
+            head_sha: HEAD,
+        }),
+    ))
+    .unwrap();
     let reqs = c.transport().taken();
     let reads: Vec<_> = reqs
         .iter()
@@ -89,14 +67,21 @@ fn decodes_changes_commits_and_pins_revisions() {
         reads[0],
         &format!("pr_url={PR} head_sha={HEAD} base_sha={BASE}"),
     );
-    assert_eq!(query_value(reads[3], "head_sha"), None);
+    asserts! {
+        ch.files[0].previous_path.as_deref() == Some("src/old.rs") && ch.total_count == Some(5);
+        decode_changes(&json_str(r#"{"data":[{"status":"modified"}]}"#)).is_err();
+        cm.has_more && cm.commits[0].head_of[0].number == 41;
+        !r2.available && p.head_sha.as_deref() == Some(HEAD) && p.base_sha.as_deref() == Some(BASE);
+    }
+    eqs! {
+        (sts, leg.provider.as_deref(), gl.provider.as_deref(), r1.files.len(), query_value(reads[3], "head_sha")) => (vec![St::Renamed, St::Created, St::Deleted, St::Modified], Some("github"), Some("gitlab"), 4, None);
+    }
 }
 
 #[test]
 fn file_contents_commits_and_compare_routes() {
-    let path = format!("{GITHUB}/diff/src/a%20b/c%23d.rs");
     let core = core_ok(
-        &path,
+        &format!("{GITHUB}/diff/src/a%20b/c%23d.rs"),
         r#"{"path":"src/a b/c#d.rs","before":"one\n","after":null}"#,
     );
     let file = run(core.pull_request_file_contents(
@@ -108,64 +93,55 @@ fn file_contents_commits_and_compare_routes() {
         Some(REV),
     ))
     .unwrap();
-    assert!(file.before.as_deref() == Some("one\n") && file.after.is_none());
-    let req = core.transport().taken().pop().unwrap();
     assert_qs(
-        &req,
+        &core.transport().taken().pop().unwrap(),
         &format!("base=main previous_path=src/old.rs head_sha={HEAD} base_sha={BASE}"),
     );
     for bad in ["", "a/../b", "a//b"] {
-        let res = run(core.pull_request_file_contents("conv_a", bad, None, None, None, None));
-        assert!(matches!(res, Err(E::InvalidInput { .. })));
+        assert!(matches!(
+            run(core.pull_request_file_contents("conv_a", bad, None, None, None, None)),
+            Err(E::InvalidInput { .. })
+        ));
     }
     let nf = r#"{"detail":"Not Found"}"#;
     let route = |s: &str| format!("{GITHUB}/{s}");
-    let tr = RouteTransport::local();
-    tr.queue(
-        "GET",
-        &route("commits"),
-        [(200, COMMITS), (404, nf), (400, r#"{"detail":"full SHA"}"#)],
-    );
-    tr.queue(
-        "GET",
-        &route("commit-diff"),
-        [(200, r#"{"patch":"diff --git a/x b/x\n"}"#), (404, nf)],
-    );
-    tr.queue(
-        "GET",
-        &route("compare-diff"),
-        [(200, r#"{"patch":"","head_sha":"h"}"#), (404, nf)],
-    );
-    let core = connected(tr);
-    assert_eq!(
-        run(core.pull_request_commits("conv_a", PR, HEAD))
+    let c2 = core_local();
+    c2.transport()
+        .queue(
+            "GET",
+            &route("commits"),
+            [(200, COMMITS), (404, nf), (400, r#"{"detail":"full SHA"}"#)],
+        )
+        .queue(
+            "GET",
+            &route("commit-diff"),
+            [(200, r#"{"patch":"diff --git a/x b/x\n"}"#), (404, nf)],
+        )
+        .queue(
+            "GET",
+            &route("compare-diff"),
+            [(200, r#"{"patch":"","head_sha":"h"}"#), (404, nf)],
+        );
+    let (cm1, cm2, cm3) = (
+        run(c2.pull_request_commits("conv_a", PR, HEAD))
             .unwrap()
             .unwrap()
             .commits
             .len(),
-        2
+        run(c2.pull_request_commits("conv_a", PR, HEAD)),
+        run(c2.pull_request_commits("conv_a", PR, "short")),
     );
-    assert_eq!(run(core.pull_request_commits("conv_a", PR, HEAD)), Ok(None));
-    assert!(matches!(
-        run(core.pull_request_commits("conv_a", PR, "short")),
-        Err(E::Rejected { status: 400, .. })
-    ));
-    assert!(
-        run(core.pull_request_commit_diff("conv_a", PR, BASE))
+    let (d1, d2) = (
+        run(c2.pull_request_commit_diff("conv_a", PR, BASE)).unwrap(),
+        run(c2.pull_request_commit_diff("conv_a", PR, BASE)),
+    );
+    let (cp1, cp2) = (
+        run(c2.pull_request_compare_diff("conv_a", PR, BASE, HEAD))
             .unwrap()
-            .is_some()
+            .head_sha,
+        run(c2.pull_request_compare_diff("conv_a", PR, BASE, HEAD)).unwrap_err(),
     );
-    assert_eq!(
-        run(core.pull_request_commit_diff("conv_a", PR, BASE)),
-        Ok(None)
-    );
-    assert_eq!(
-        run(core.pull_request_compare_diff("conv_a", PR, BASE, HEAD))
-            .unwrap()
-            .head_sha
-            .as_deref(),
-        Some("h")
-    );
-    let err = run(core.pull_request_compare_diff("conv_a", PR, BASE, HEAD)).unwrap_err();
-    assert!(matches!(err, E::Rejected { status: 404, message } if message == COMPARE_UNSUPPORTED));
+    asserts! { file.before.as_deref() == Some("one\n") && file.after.is_none(); d1.is_some(); }
+    chk! { cm3 => Err(E::Rejected { status: 400, .. }); cp2 => E::Rejected { status: 404, message } if message == COMPARE_UNSUPPORTED; }
+    eqs! { (cm1, cm2, d2, cp1.as_deref()) => (2, Ok(None), Ok(None), Some("h")); }
 }

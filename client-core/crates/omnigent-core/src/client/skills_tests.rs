@@ -1,49 +1,38 @@
 //! Skill discovery and composer command/mention/clear/message sends.
 
 use super::events::SendPayload;
-use super::test_support::{
-    RouteTransport, body_json, cache_row, connected, header, json_str, live, query_value, record,
-    run,
-};
-use super::{ClientEvent, SessionError as E};
-use serde_json::json;
+use super::test_support::prelude::*;
+use SessionError as E;
 const EVENTS: &str = "/v1/sessions/conv_a/events";
 
 #[test]
 fn skill_catalogs_commands_and_mentions() {
-    let transport = RouteTransport::local();
-    let s1 = r#"{"skills":[{"name":"review","description":"Review diff"}],"warnings":["x"]}"#;
-    let s2 = r#"{"skills":[{"name":"triage","description":"Triage"}]}"#;
-    transport.queue(
+    let core = core_queue(
         "GET",
         "/v1/skills",
         [
-            (200, s1),
-            (200, s2),
+            (
+                200,
+                r#"{"skills":[{"name":"review","description":"Review diff"}],"warnings":["x"]}"#,
+            ),
+            (
+                200,
+                r#"{"skills":[{"name":"triage","description":"Triage"}]}"#,
+            ),
             (409, r#"{"detail":"not ready"}"#),
             (200, r#"{"warnings":[]}"#),
         ],
     );
-    let core = connected(transport);
     let sk = run(core.session_skills("conv_a")).unwrap();
-    assert!(sk.skills[0].name == "review" && sk.warnings == ["x"]);
-    let last = core.transport().taken().pop().unwrap();
-    assert_eq!(query_value(&last, "session_id").as_deref(), Some("conv_a"));
+    let r1 = core.transport().taken().pop().unwrap();
     let hsk = run(core.host_skills("host_a", "claude-native", "/work/repo", Some("ag_1"))).unwrap();
-    assert_eq!(hsk.skills[0].name, "triage");
-    let req = core.transport().taken().pop().unwrap();
-    assert_eq!(query_value(&req, "host_id").as_deref(), Some("host_a"));
-    assert_eq!(query_value(&req, "agent_id").as_deref(), Some("ag_1"));
-    assert!(matches!(
+    let r2 = core.transport().taken().pop().unwrap();
+    let (e409, e_mal) = (
         run(core.session_skills("conv_a")),
-        Err(E::HttpStatus { status: 409 })
-    ));
-    assert!(matches!(
         run(core.host_skills("host_a", "claude", "/w", None)),
-        Err(E::MalformedResponse { .. })
-    ));
-    let transport = RouteTransport::local();
-    transport.queue_ok(
+    );
+    let t2 = RouteTransport::local();
+    t2.queue_ok(
         "POST",
         EVENTS,
         [
@@ -52,100 +41,82 @@ fn skill_catalogs_commands_and_mentions() {
             r#"{"queued":true}"#,
         ],
     );
-    let core = live(transport);
-    let rec = record(&core);
+    let c2 = live(t2);
+    let rec = record(&c2);
     let skill = SendPayload::Skill {
         name: "review".into(),
         arguments: "the diff".into(),
     };
-    let sent = run(core.send_command("conv_a", "/review the diff", skill)).unwrap();
-    assert!(sent.submission.item_id.as_deref() == Some("item_9") && sent.draft.is_empty());
-    assert!(
-        !run(core.send_command("conv_a", "/compact", SendPayload::Compact))
-            .unwrap()
-            .submission
-            .queued
-    );
-    assert!(
-        rec.take()
-            .iter()
-            .any(|e| matches!(e, ClientEvent::TurnExpected { expectation: 1, .. }))
-    );
-    core.update_composer("conv_a", "explain it").unwrap();
-    let paths = ["src/lib.rs".to_owned()];
-    let reply =
-        run(core.send_message_mentioning("conv_a", "explain it", Some("claude-native"), &paths))
-            .unwrap();
-    assert_eq!(reply.draft, "");
-    let writes = core.transport().writes();
-    let sk_j = r#"{"type":"slash_command","data":{"kind":"skill","name":"review","arguments":"the diff"}}"#;
-    assert_eq!(body_json(&writes[0]), json_str(sk_j));
-    assert_eq!(
-        body_json(&writes[1]),
-        json!({"type": "compact", "data": {}})
-    );
-    assert_eq!(
-        body_json(&writes[2])["data"]["content"][0]["text"],
-        "[Attached: src/lib.rs]\n\nexplain it"
-    );
+    let sent = run(c2.send_command("conv_a", "/review the diff", skill)).unwrap();
+    let cmp_q = run(c2.send_command("conv_a", "/compact", SendPayload::Compact))
+        .unwrap()
+        .submission
+        .queued;
+    c2.update_composer("conv_a", "explain it").unwrap();
+    let reply = run(c2.send_message_mentioning(
+        "conv_a",
+        "explain it",
+        Some("claude-native"),
+        &["src/lib.rs".into()],
+    ))
+    .unwrap();
+    let w = c2.transport().writes();
+    asserts! {
+        sk.skills[0].name == "review" && sk.warnings == ["x"];
+        sent.submission.item_id.as_deref() == Some("item_9") && sent.draft.is_empty() && !cmp_q;
+        rec.take().iter().any(|e| matches!(e, ClientEvent::TurnExpected { expectation: 1, .. }));
+    }
+    chk! { e409 => Err(E::HttpStatus { status: 409 }); e_mal => Err(E::MalformedResponse { .. }); }
+    eqs! {
+        (query_value(&r1, "session_id").as_deref(), hsk.skills[0].name.as_str(), query_value(&r2, "host_id").as_deref(), query_value(&r2, "agent_id").as_deref()) => (Some("conv_a"), "triage", Some("host_a"), Some("ag_1"));
+        (reply.draft.as_str(), body_json(&w[0]), body_json(&w[1]), body_json(&w[2])["data"]["content"][0]["text"].clone()) => ("", json!({"type": "slash_command", "data": {"kind": "skill", "name": "review", "arguments": "the diff"}}), json!({"type": "compact", "data": {}}), json!("[Attached: src/lib.rs]\n\nexplain it"));
+    }
 }
 
 #[test]
 fn clear_context_offline_hold_and_background_titles() {
-    let transport = RouteTransport::local();
-    let info = r#"{"single_user":true,"accounts_enabled":false,"session_event_types":["message","clear"]}"#;
-    transport.ok("/v1/info", info);
-    transport.queue_ok(
-        "POST",
-        EVENTS,
-        [
-            r#"{"queued":false}"#,
-            r#"{"queued":false,"session_id":"conv_b"}"#,
-        ],
-    );
-    let core = live(transport);
-    assert!(run(core.slash_options()).unwrap().server_clears);
-    assert_eq!(run(core.clear_context("conv_a")), Ok(None));
-    assert_eq!(
-        core.transport().last_body(),
-        json!({"type": "clear", "data": {}})
-    );
-    assert_eq!(run(core.clear_context("conv_a")), Ok(Some("conv_b".into())));
+    let t = RouteTransport::local();
+    t.ok("/v1/info", r#"{"single_user":true,"accounts_enabled":false,"session_event_types":["message","clear"]}"#)
+        .queue_ok("POST", EVENTS, [r#"{"queued":false}"#, r#"{"queued":false,"session_id":"conv_b"}"#]);
+    let core = live(t);
+    let clears = run(core.slash_options()).unwrap().server_clears;
+    let c1 = run(core.clear_context("conv_a"));
+    let clear_body = core.transport().last_body();
+    let c2 = run(core.clear_context("conv_a"));
     cache_row(
         &core,
         r#"{"id":"conv_a","status":"idle","created_at":1,"permission_level":1}"#,
     );
-    assert_eq!(run(core.clear_context("conv_a")), Err(E::ReadOnly));
-    let transport = RouteTransport::local();
-    let off = r#"{"error":{"code":"host_offline","message":"The host is offline."}}"#;
-    let down = r#"{"error":{"code":"runner_unavailable","message":"x"}}"#;
-    let ok = r#"{"queued":true}"#;
-    transport.queue(
+    let ro = run(core.clear_context("conv_a"));
+    let t2 = RouteTransport::local();
+    let (off, down, ok) = (
+        r#"{"error":{"code":"host_offline","message":"The host is offline."}}"#,
+        r#"{"error":{"code":"runner_unavailable","message":"x"}}"#,
+        r#"{"queued":true}"#,
+    );
+    t2.queue(
         "POST",
         EVENTS,
         [(503, off), (503, off), (503, down), (200, ok), (200, ok)],
     );
-    let core = live(transport);
-    let err = run(core.send_message("conv_a", "hello")).unwrap_err();
-    assert!(matches!(err, E::HostOffline { message } if message == "The host is offline."));
-    assert!(!core.is_send_blocked("conv_a").unwrap());
-    let last = core.transport().writes().pop().unwrap();
-    assert_eq!(
-        header(&last, "x-omnigent-hold-when-host-offline"),
-        Some("on")
+    let c_off = live(t2);
+    let err = run(c_off.send_message("conv_a", "hello")).unwrap_err();
+    let blocked = c_off.is_send_blocked("conv_a").unwrap();
+    let hold_hdr = header(
+        &c_off.transport().writes().pop().unwrap(),
+        "x-omnigent-hold-when-host-offline",
+    )
+    .map(str::to_owned);
+    let (rep_off, unc) = (
+        run(c_off.send_reply("conv_a", "hi")),
+        run(c_off.send_message("conv_a", "hi")),
     );
-    assert!(matches!(
-        run(core.send_reply("conv_a", "hi")),
-        Err(E::HostOffline { .. })
-    ));
-    assert!(matches!(
-        run(core.send_message("conv_a", "hi")),
-        Err(E::DeliveryUncertain { .. })
-    ));
-    run(core.send_message("conv_a", "first")).unwrap();
-    core.set_background_session_titles(false);
-    run(core.send_message("conv_a", "second")).unwrap();
-    let writes = core.transport().writes();
+    run(c_off.send_message("conv_a", "first")).unwrap();
+    c_off.set_background_session_titles(false);
+    run(c_off.send_message("conv_a", "second")).unwrap();
+    let w = c_off.transport().writes();
     let hdr = "X-Omnigent-Background-Session-Titles";
-    assert!(header(&writes[3], hdr).is_none() && header(&writes[4], hdr) == Some("off"));
+    asserts! { clears; !blocked; header(&w[3], hdr).is_none() && header(&w[4], hdr) == Some("off"); }
+    chk! { err => E::HostOffline { message } if message == "The host is offline."; rep_off => Err(E::HostOffline { .. }); unc => Err(E::DeliveryUncertain { .. }); }
+    eqs! { (c1, clear_body, c2, ro, hold_hdr.as_deref()) => (Ok(None), json!({"type": "clear", "data": {}}), Ok(Some("conv_b".into())), Err(E::ReadOnly), Some("on")); }
 }

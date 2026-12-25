@@ -10,7 +10,6 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 final class TaskHeaderCell: InspectorAutoRow {
   private let name = NativeLabel(lines: 2)
   private let (updated, summary, stopping) = (NativeLabel(), NativeLabel(), NativeLabel())
@@ -179,9 +178,9 @@ final class TaskHeaderCell: InspectorAutoRow {
     }
     return ceil(top + Theme.Spacing.large)
   }
-  private func placeHeading(
-    top startTop: CGFloat, inset: CGFloat, width: CGFloat, placing: Bool
-  ) -> CGFloat {
+  private func placeHeading(top startTop: CGFloat, inset: CGFloat, width: CGFloat, placing: Bool)
+    -> CGFloat
+  {
     var top = startTop
     let gap = Theme.Spacing.extraSmall
     let buttons = ([run, graph, actions] as [NativeView]).filter { !$0.isHidden }
@@ -233,21 +232,15 @@ final class TaskHeaderCell: InspectorAutoRow {
   }
 }
 final class TaskRowCell: InspectorAutoRow {
-  private let card = NativeView(frame: .zero)
-  private let glyph = NativeIcon()
-  private let number = NativeLabel(lines: 1)
-  private let busy = NativeSpinner(size: .mini, spinning: false)
-  private let title = NativeLabel()
-  private let detail = NativeLabel(lines: 3)
-  private let timestamp = NativeLabel(lines: 1)
-  private let showChat = TaskMarkerButton(frame: .zero)
-  private let history = NativeButton("", iconOnly: true)
-  private let actions = NativeMenuButton()
+  private let (card, glyph) = (NativeView(frame: .zero), NativeIcon())
+  private let (number, busy) = (NativeLabel(lines: 1), NativeSpinner(size: .mini, spinning: false))
+  private let (title, detail) = (NativeLabel(), NativeLabel(lines: 3))
+  private let (timestamp, showChat) = (NativeLabel(lines: 1), TaskMarkerButton(frame: .zero))
+  private let (history, actions) = (NativeButton("", iconOnly: true), NativeMenuButton())
   private var (rowAppearance, row): (InspectorTaskAppearance?, TaskRowState?) = (nil, nil)
   private var showsMarker = false
   private var (runningSince, lastDetailRefresh): (Date?, Date?) = (nil, nil)
-  private var timestampWidth: CGFloat = 0
-  private var measuredWidth: CGFloat?
+  private var (timestampWidth, measuredWidth): (CGFloat, CGFloat?) = (0, nil)
   var open: (String) -> Void = { _ in }
   var toggle: (String) -> Void = { _ in }
   var perform: (String, TaskMenuAction) -> Void = { _, _ in }
@@ -578,8 +571,7 @@ final class TaskProgressButton: ContentButton {
     configurePlainPress(target: self, action: #selector(openSegment))
     configureAccessibility(role: .button)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
   func show(
     _ segment: TaskProgressSegment, prefix: String, count: Int, color: NativeColor, enabled: Bool
   ) {
@@ -606,9 +598,8 @@ final class TaskProgressButton: ContentButton {
     return NativeMenuItem(
       title: action.title, symbol: TaskStyle.symbol(action.kind), identifier: action.kind.rawValue
     ) { [weak self] in
-      guard let self, self.isEnabled, self.strip?.canPerform == true,
-        let current = self.segment, "\(self.prefix)-\(current.id)" == expectedID,
-        current.action == expectedAction
+      guard let self, self.isEnabled, self.strip?.canPerform == true, let current = self.segment,
+        "\(self.prefix)-\(current.id)" == expectedID, current.action == expectedAction
       else { return }
       self.strip?.perform(expectedAction.kind, for: current.id)
     }

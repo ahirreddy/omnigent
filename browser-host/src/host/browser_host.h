@@ -1,5 +1,4 @@
-// The omnigent-browser-host process: one CEF instance for one profile, its host.sock server,
-// the tab registry and the runner control API (design doc section 5.7).
+// The omnigent-browser-host process: CEF instance, host.sock server, tab registry, and control API.
 #pragma once
 
 #include <sys/types.h>
@@ -27,32 +26,23 @@ class BrowserHost {
  public:
   static BrowserHost& Get();
 
-  /// The browser process lifecycle; returns the exit code.
   int Run(int argc, char* argv[]);
-
-  // Called from CEF callbacks on the UI thread.
   void OnContextInitialized();
-  /// A client for a browser Chromium creates on its own (DevTools Target.createTarget).
   CefRefPtr<CefClient> DefaultClientForNewBrowser();
 
-  // Used by tabs.
   const HostOptions& options() const { return options_; }
   std::unique_ptr<EncoderBackend> MakeEncoder() const;
   StreamConfig stream_config() const;
   void SendText(uint64_t connection, const Json& message);
   void SendBytes(uint64_t connection, std::vector<uint8_t> bytes);
   void CloseConnection(uint64_t connection, uint16_t code, const std::string& reason);
-  /// Creates and registers a tab (also for popups). Its browser is created by the caller.
   CefRefPtr<Tab> NewTab(const std::string& session_id, const std::string& created_by,
                         const protocol::Viewport& viewport);
   void OnTabClosed(const std::string& tab_id);
   CefRefPtr<CefRequestContext> request_context() const { return context_; }
   bool shutting_down() const { return shutting_down_; }
-  /// Host process tree CPU in cores over the last stats interval.
   double host_cpu_cores() const { return host_cpu_cores_; }
   int cdp_port() const { return cdp_port_; }
-
-  /// Begins an orderly shutdown (closes tabs, then quits the loop).
   void BeginShutdown(const std::string& reason);
 
  private:

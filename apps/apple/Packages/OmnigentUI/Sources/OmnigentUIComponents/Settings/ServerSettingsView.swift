@@ -8,7 +8,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Server settings appear in a split view on Mac and a navigation stack on iOS.
 public struct ServerSettingsView: SettingsContent {
   fileprivate let state: ServerSettingsViewState
@@ -167,9 +166,7 @@ private final class ServerSettingsList: NativeSlot {
               col.choice(
                 "Server", identifier: "server-settings-picker", selection: source.selectedServer,
                 choices: servers.map { Optional($0.id) }
-              ) {
-                id in servers.first { $0.id == id }?.name ?? "Server"
-              }
+              ) { id in servers.first { $0.id == id }?.name ?? "Server" }
             ]))
         }
         if let error = source.state.errorMessage { sections.append(ctx.errorView(error)) }
@@ -215,8 +212,7 @@ private final class ServerSettingsDetail: NativeSlot {
   private var hosted = false
   private var reveal: NativeSettingsReveal?
   private let (page, error) = (NativeSlot(), NativeSlot())
-  private let loading = LoadingCaptionView(title: "Loading…")
-  private let shield = NativeView(frame: .zero)
+  private let (loading, shield) = (LoadingCaptionView(title: "Loading…"), NativeView(frame: .zero))
   deinit { load?.cancel() }
   func apply(_ source: ServerSettingsView, pane: ServerSettingsPane?, in ctx: NativeViewContext) {
     let next = Key(
@@ -476,8 +472,8 @@ struct AdvisorAdminSections: SettingsPane {
       [vStack(8, [editor, promptError])])
   }
   private static func promptEditor(
-    _ prompt: String, overridden: Bool, draft: NativeValue<String?>,
-    input: NativeValue<Self>, in ctx: NativeViewContext
+    _ prompt: String, overridden: Bool, draft: NativeValue<String?>, input: NativeValue<Self>,
+    in ctx: NativeViewContext
   ) -> NativeView {
     settingsForm(in: ctx) { col in
       let field = ContentField(

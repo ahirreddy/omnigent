@@ -19,7 +19,7 @@ use super::state::{
     SessionEventState, SessionHeader, TurnStatus,
 };
 use crate::config::session::canonical_harness;
-use crate::macros::pub_structs;
+use crate::macros::{pub_enums, pub_structs};
 use crate::sandbox_state::SandboxLaunch;
 
 fn launch_of(state: &SessionEventState) -> Option<SandboxLaunch> {
@@ -30,78 +30,57 @@ pub(super) const UNIDENTIFIED: &str = "unidentified";
 const LIVE_RESPONSE_PREFIX: &str = "live:response:";
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct Effects => "What one event asks of the host besides re-rendering." {
-        pub changed: bool => "The conversation changed.",
-        pub reconcile: bool => "Authoritative state should be re-read (re-hydrate).",
-        pub consumed_item_id: Option<String> => "`session.input.consumed`: the persisted item id (matches a POST `item_id`).",
-        pub consumed_pending_id: Option<String> => "`session.input.consumed`: the cleared pending id (matches a POST `pending_id`).",
-        pub error: Option<String> => "A readable failure to surface.",
-        pub changed_files_environment: Option<String> => "Refetch changed files for this environment.",
-        pub browser_action: Option<BrowserActionRequest> => "`browser.action_request`: an agent browser action a capable host may claim and run.",
-        pub journal_entry: Option<Value> => "`session.journal.appended`: the new entry, for the Tasks tab.",
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct Effects {
+        pub changed: bool, pub reconcile: bool, pub consumed_item_id: Option<String>, pub consumed_pending_id: Option<String>,
+        pub error: Option<String>, pub changed_files_environment: Option<String>, pub browser_action: Option<BrowserActionRequest>, pub journal_entry: Option<Value>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct BrowserActionRequest => "One agent browser action the server asked a desktop client to perform." {
-        pub session_id: String => "The session whose stream delivered it; the claim and result go to this session.",
-        pub action_id: String => "The server's correlation id, for example `baction_…`.",
-        pub action: String => "The `browser_` tool name without the prefix, for example `navigate`.",
-        pub args: serde_json::Map<String, Value> => "The tool arguments, as sent.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct Outcome => "The result of applying one event." {
-        pub effects: Effects => "Host effects.",
-        pub changes: ChangeSet => "UI changes.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct BrowserActionRequest { pub session_id: String, pub action_id: String, pub action: String, pub args: serde_json::Map<String, Value> }
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct Outcome { pub effects: Effects, pub changes: ChangeSet }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Ending {
-    Completed,
-    Failed,
-    Incomplete,
-    Cancelled,
-    Interrupted,
-}
-
-impl Ending {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Completed => "completed",
-            Self::Failed => "failed",
-            Self::Incomplete => "incomplete",
-            Self::Cancelled => "cancelled",
-            Self::Interrupted => "interrupted",
+impl Effects {
+    pub(super) fn changed() -> Self {
+        Self {
+            changed: true,
+            ..Self::default()
+        }
+    }
+    pub(super) fn reconcile() -> Self {
+        Self {
+            changed: true,
+            reconcile: true,
+            ..Self::default()
         }
     }
 }
 
-#[derive(Debug, Clone)]
-pub(super) struct Checkpoint {
-    header: SessionHeader,
-    decisions: Vec<Decision>,
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub(super) enum Ending { Completed, Failed, Incomplete, Cancelled, Interrupted }
 }
 
-/// Folds live events and authoritative snapshots into a [`ConversationSnapshot`].
-#[derive(Debug, Clone)]
-pub struct LiveReducer {
-    pub(super) snap: ConversationSnapshot,
-    pub(super) response_id: Option<String>,
-    pub(super) segment: u64,
-    pub(super) native_indices: BTreeMap<String, u64>,
-    pub(super) retired_native: BTreeSet<String>,
-    pub(super) activity_sequence: u64,
-    pub(super) activity_indices: BTreeMap<String, u64>,
-    pub(super) activity_buffers: BTreeMap<String, String>,
-    pub(super) active_reasoning: Option<String>,
-    pub(super) activity_item_ids: BTreeMap<String, String>,
-    pub(super) retired_activity: BTreeSet<String>,
-    pub(super) ended_responses: BTreeSet<String>,
-    pub(super) accepts_response_deltas: bool,
-    pub(super) accepts_native_deltas: bool,
-    pub(super) resolved_decisions: BTreeSet<String>,
-    pub(super) journal: Journal,
-    pub(super) state_dirty: bool,
-    pub(super) published_sections: Vec<EventSection>,
-    /// The turn status the server last reported for the session.
-    pub(super) server_status: TurnStatus,
+crate::macros::enum_table! {
+    impl Ending;
+    const fn label;
+    {
+        Completed => "completed", Failed => "failed", Incomplete => "incomplete",
+        Cancelled => "cancelled", Interrupted => "interrupted",
+    }
+}
+
+pub_structs! {
+    #[derive(Debug, Clone)] pub(super) struct Checkpoint { header: SessionHeader, decisions: Vec<Decision> }
+    /// Folds live events and authoritative snapshots into a [`ConversationSnapshot`].
+    #[derive(Debug, Clone, Default)] pub struct LiveReducer {
+        pub(super) snap: ConversationSnapshot, pub(super) response_id: Option<String>, pub(super) segment: u64,
+        pub(super) native_indices: BTreeMap<String, u64>, pub(super) retired_native: BTreeSet<String>,
+        pub(super) activity_sequence: u64, pub(super) activity_indices: BTreeMap<String, u64>,
+        pub(super) activity_buffers: BTreeMap<String, String>, pub(super) active_reasoning: Option<String>,
+        pub(super) activity_item_ids: BTreeMap<String, String>, pub(super) retired_activity: BTreeSet<String>,
+        pub(super) ended_responses: BTreeSet<String>, pub(super) accepts_response_deltas: bool,
+        pub(super) accepts_native_deltas: bool, pub(super) resolved_decisions: BTreeSet<String>,
+        pub(super) journal: Journal, pub(super) state_dirty: bool,
+        pub(super) published_sections: Vec<EventSection>, pub(super) server_status: TurnStatus,
+    }
 }
 
 impl LiveReducer {
@@ -112,32 +91,20 @@ impl LiveReducer {
         let resolved_decisions = snapshot
             .decisions
             .iter()
-            .filter(|decision| decision.answered)
-            .map(|decision| decision.id.clone())
+            .filter(|d| d.answered)
+            .map(|d| d.id.clone())
             .collect();
         let published_sections = sections(&snapshot.event_state);
         snapshot.header.sandbox_launch = launch_of(&snapshot.event_state);
         let server_status = snapshot.header.status;
         Self {
             snap: snapshot,
-            response_id: None,
-            segment: 0,
-            native_indices: BTreeMap::new(),
-            retired_native: BTreeSet::new(),
-            activity_sequence: 0,
-            activity_indices: BTreeMap::new(),
-            activity_buffers: BTreeMap::new(),
-            active_reasoning: None,
-            activity_item_ids: BTreeMap::new(),
-            retired_activity: BTreeSet::new(),
-            ended_responses: BTreeSet::new(),
             accepts_response_deltas: true,
             accepts_native_deltas: true,
             resolved_decisions,
-            journal: Journal::default(),
-            state_dirty: false,
             published_sections,
             server_status,
+            ..Self::default()
         }
     }
 
@@ -254,11 +221,11 @@ impl LiveReducer {
         }
     }
 
-    pub(super) fn active_status(&self) -> TurnStatus {
+    pub(super) fn turn_or_pending(&self, status: TurnStatus) -> TurnStatus {
         if self.snap.has_pending_decisions() {
             TurnStatus::NeedsResponse
         } else {
-            TurnStatus::Running
+            status
         }
     }
 
@@ -269,14 +236,6 @@ impl LiveReducer {
             .as_ref()
             .and_then(|settings| settings.harness.as_deref())
             .is_some_and(|harness| canonical_harness(Some(harness)).ends_with("-native"))
-    }
-
-    pub(super) fn idle_status(&self) -> TurnStatus {
-        if self.snap.has_pending_decisions() {
-            TurnStatus::NeedsResponse
-        } else {
-            TurnStatus::Idle
-        }
     }
 
     pub(super) fn scope_id(&self) -> String {
@@ -313,16 +272,12 @@ impl LiveReducer {
                 Ok(self.configuration(&effort.reasoning_effort, false))
             }
             E::SessionNativeReasoningEffort(effort) => {
-                let effects = Effects {
-                    changed: true,
-                    ..Effects::default()
-                };
                 if let Some(report) = ReportedValue::observation(&effort.reported_reasoning_effort)
                     && let Some(settings) = &mut self.snap.header.settings
                 {
                     settings.reported_reasoning_effort = Some(report);
                 }
-                Ok(effects)
+                Ok(Effects::changed())
             }
             E::SessionModelOptions(_) | E::SessionAgentChanged(_) => Ok(Effects {
                 reconcile: true,
@@ -453,11 +408,8 @@ impl LiveReducer {
         self.snap.header.failure_message = None;
         let label = if queued { "queued" } else { "running" };
         self.state().status = Some(label.to_owned());
-        self.snap.header.status = self.active_status();
-        Effects {
-            changed: true,
-            ..Effects::default()
-        }
+        self.snap.header.status = self.turn_or_pending(TurnStatus::Running);
+        Effects::changed()
     }
 
     fn adopt_unattributed_text(&mut self, id: &str) {
@@ -543,11 +495,8 @@ impl LiveReducer {
                 None => self.segment += 1,
             }
         }
-        self.snap.header.status = self.active_status();
-        Effects {
-            changed: true,
-            ..Effects::default()
-        }
+        self.snap.header.status = self.turn_or_pending(TurnStatus::Running);
+        Effects::changed()
     }
 
     pub(super) fn accepts_chunk(&mut self, index: Option<u64>, key: &str) -> bool {
@@ -589,10 +538,7 @@ impl LiveReducer {
         if let Some(call) = handback {
             self.drop_results_of(&call);
         }
-        Ok(Effects {
-            changed: true,
-            ..Effects::default()
-        })
+        Ok(Effects::changed())
     }
 
     pub(super) fn is_handback_result(&self, row: &Row) -> bool {
@@ -768,10 +714,7 @@ impl LiveReducer {
         self.snap.decisions.retain(|known| known.id != decision.id);
         self.snap.decisions.push(decision);
         self.snap.header.status = TurnStatus::NeedsResponse;
-        Effects {
-            changed: true,
-            ..Effects::default()
-        }
+        Effects::changed()
     }
 
     fn resolve_decision(&mut self, resolved: &ElicitationResolved) -> Effects {
@@ -789,11 +732,7 @@ impl LiveReducer {
                 TurnStatus::Idle
             };
         }
-        Effects {
-            changed: true,
-            reconcile: true,
-            ..Effects::default()
-        }
+        Effects::reconcile()
     }
 
     fn session_status(&mut self, event: &SessionStatusEvent) -> Effects {
@@ -805,10 +744,7 @@ impl LiveReducer {
         {
             return Effects::default();
         }
-        let mut effects = Effects {
-            changed: true,
-            ..Effects::default()
-        };
+        let mut effects = Effects::changed();
         match &event.status {
             SessionStatus::Running | SessionStatus::Waiting | SessionStatus::Launching => {
                 if reported.is_some_and(|reported| self.ended_responses.contains(reported)) {
@@ -907,7 +843,7 @@ impl LiveReducer {
         {
             self.ended_responses.insert(id);
         }
-        self.snap.header.status = self.idle_status();
+        self.snap.header.status = self.turn_or_pending(TurnStatus::Idle);
         if matches!(ending, Ending::Cancelled | Ending::Interrupted) {
             self.mark_interrupted();
         }
@@ -919,7 +855,7 @@ impl LiveReducer {
         // A native harness's turn outlives the response that typed its prompt, and the server
         // still reports it running until the harness says the turn ended.
         if completed && self.server_status == TurnStatus::Running && self.is_native_session() {
-            self.snap.header.status = self.active_status();
+            self.snap.header.status = self.turn_or_pending(TurnStatus::Running);
         }
         let error = response.and_then(|response| response.error.as_ref());
         let mut message = error.map(|error| error.message.clone());
@@ -953,10 +889,7 @@ impl LiveReducer {
         if let Some(row) = self.row_mut(at) {
             row.interrupted = true;
         }
-        Effects {
-            changed: true,
-            ..Effects::default()
-        }
+        Effects::changed()
     }
 
     fn mark_interrupted(&mut self) {
@@ -1041,28 +974,22 @@ pub(super) fn event_scope(event: &ServerStreamEvent) -> Option<&str> {
         ($($c:ident),+ ; $($s:ident),+) => {
             match event {
                 $(E::$c(e) => e.conversation_id.as_deref(),)+
-                E::SessionReasoningEffort(e) | E::SessionNativeReasoningEffort(e) => {
-                    e.conversation_id.as_deref()
-                }
                 E::SessionGoalUpdated(e) => Some(e.conversation_id.as_str()),
                 $(E::$s(e) => e.session_id.as_deref(),)+
-                E::TurnStarted(e) | E::TurnCompleted(e) | E::TurnCancelled(e) => {
-                    e.session_id.as_deref()
-                }
-                E::Unknown { raw, .. } => {
-                    value_str(raw, &["conversation_id"]).or_else(|| value_str(raw, &["session_id"]))
-                }
+                E::Unknown { raw, .. } => value_str(raw, &["conversation_id"]).or_else(|| value_str(raw, &["session_id"])),
                 _ => None,
             }
         };
     }
     scopes! {
         SessionStatus, SessionBackgroundTasks, SessionJournalAppended, SessionUsage, SessionModel,
-        SessionTitle, SessionCollaborationMode, SessionPermissionMode, SessionCodexApprovalMode,
-        SessionAgentChanged, SessionTodos, SessionTerminalPending, SessionSandboxStatus,
-        SessionMcpStartup, SessionModelOptions, SessionCreated, SessionSuperseded,
-        SessionBtwSidechat, SessionPresence, SessionChildSessionUpdated, PolicyDenied;
-        SessionResourceDeleted, SessionChangedFilesInvalidated, SessionTerminalActivity, TurnFailed
+        SessionReasoningEffort, SessionNativeReasoningEffort, SessionTitle, SessionCollaborationMode,
+        SessionPermissionMode, SessionCodexApprovalMode, SessionAgentChanged, SessionTodos,
+        SessionTerminalPending, SessionSandboxStatus, SessionMcpStartup, SessionModelOptions,
+        SessionCreated, SessionSuperseded, SessionBtwSidechat, SessionPresence,
+        SessionChildSessionUpdated, PolicyDenied;
+        SessionResourceDeleted, SessionChangedFilesInvalidated, SessionTerminalActivity,
+        TurnStarted, TurnCompleted, TurnCancelled, TurnFailed
     }
 }
 

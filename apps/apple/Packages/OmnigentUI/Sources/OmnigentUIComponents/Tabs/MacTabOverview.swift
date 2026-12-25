@@ -2,24 +2,20 @@
   public import AppKit
   import OmnigentCoreFFI
   public import OmnigentPlatform
-
   private typealias OverviewSource = NSCollectionViewDiffableDataSource<Int, MacTabOverviewRow.ID>
-
   struct MacTabOverviewCollection: NativeControlConfiguration {
     let state: TabsState
     let actions: TabActions
     let dismiss: @MainActor () -> Void
-    typealias Coordinator = Void
     typealias Control = MacOverviewSheetContent
+    typealias Coordinator = Void
     func makeControl(context: Context) -> MacOverviewSheetContent { MacOverviewSheetContent() }
     func refresh(_ content: MacOverviewSheetContent, context: Context) {
       content.show(self, environment: context.environment)
     }
   }
-
   final class MacTabOverviewPanel: NSPanel {
     let overview = MacOverviewSheetContent()
-
     init() {
       super.init(
         contentRect: NSRect(origin: .zero, size: NSSize(width: 470, height: 420)),
@@ -32,7 +28,6 @@
     }
     override func cancelOperation(_ sender: Any?) { sheetParent?.endSheet(self) }
   }
-
   enum MacTabOverviewRow: Hashable {
     nonisolated enum ID: Hashable, Sendable {
       case tab(String)
@@ -42,7 +37,6 @@
     case tab(TabItemState)
     case closed(TabItemState)
     case newTab, heading, reopen
-
     var id: ID {
       switch self {
       case .tab(let tab): .tab(tab.id)
@@ -52,7 +46,6 @@
       case .reopen: .reopen
       }
     }
-
     var title: String {
       switch self {
       case .tab(let tab), .closed(let tab): tab.displayTitle
@@ -61,7 +54,6 @@
       case .reopen: String(localized: "Reopen Closed Tab")
       }
     }
-
     var identifier: String {
       switch self {
       case .tab(let tab): "tab-overview-row-\(tab.id)"
@@ -71,7 +63,6 @@
       case .reopen: "tab-overview-reopen"
       }
     }
-
     static func rows(matches: [TabItemState], closed: [TabItemState], canReopen: Bool) -> [Self] {
       var rows = matches.map(Self.tab) + [.newTab]
       if canReopen, !closed.isEmpty {
@@ -85,7 +76,6 @@
       }
       return rows
     }
-
     @MainActor func activate(with actions: TabActions, dismiss: () -> Void) {
       switch self {
       case .tab(let tab): actions.select(tab.id)
@@ -101,17 +91,14 @@
       dismiss()
     }
   }
-
   private final class MacOverviewFlowLayout: NSCollectionViewFlowLayout {
     override func shouldInvalidateLayout(forBoundsChange newBounds: NSRect) -> Bool {
       newBounds.width != collectionView?.bounds.width
     }
   }
-
   private final class MacOverviewScrollView: NSScrollView {
     private weak var swiped: MacOverviewCard?
     private var distance: CGFloat = 0
-
     override func scrollWheel(with event: NSEvent) {
       guard event.hasPreciseScrollingDeltas,
         abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY),
@@ -134,7 +121,6 @@
       }
     }
   }
-
   final class MacOverviewCollectionView: NSCollectionView {
     override func keyDown(with event: NSEvent) {
       guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
@@ -147,7 +133,6 @@
       _ = item.card.accessibilityPerformPress()
     }
   }
-
   final class MacOverviewItem: NSCollectionViewItem {
     static let reuseID = NSUserInterfaceItemIdentifier("tab-overview-item")
     private(set) var rowID: MacTabOverviewRow.ID?
@@ -160,7 +145,6 @@
     private var display: Display?
     let card = MacOverviewCard()
     override func loadView() { view = card }
-
     func show(
       _ row: MacTabOverviewRow, selected: String?, canReopen: Bool, environment: NativeViewContext
     ) {
@@ -173,17 +157,14 @@
       rowID = row.id
       card.show(row, selected: selected, canReopen: canReopen, environment: environment)
     }
-
     override func prepareForReuse() {
       super.prepareForReuse()
       (rowID, display) = (nil, nil)
       card.clear()
     }
   }
-
   final class MacOverviewCard: NSView, NSGestureRecognizerDelegate {
-    private let icon = TabFaceIcon(frame: .zero)
-    private let auxiliaryIcon = NativeIcon()
+    private let (icon, auxiliaryIcon) = (TabFaceIcon(frame: .zero), NativeIcon())
     private let name = NativeLabel(lines: 1)
     private let detail = NativeLabel(
       font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
@@ -191,17 +172,13 @@
     private let check = NativeIcon(symbol: "checkmark", pointSize: 12, tintColor: .labelColor)
     private let status = TabStatusMarkView(frame: .zero)
     private let close = NativeButton("", symbol: "xmark", id: nil, iconOnly: true)
-    private var acceptsPress = false
-    private var closable = false
+    private var (acceptsPress, closable) = (false, false)
     private var hoverTracker: NativeHoverTracker?
-    private var hovered = false
-    private var revealed = false
-    private var fullRow = false
+    private var (hovered, revealed, fullRow) = (false, false, false)
     var activate: () -> Void = {}
     var closeTab: () -> Void = {}
     var tabMenu: () -> NSMenu? = { nil }
     @objc var drawnText: String { name.value + "\t" + detail.value }
-
     override init(frame: NSRect) {
       super.init(frame: frame)
       close.image = NativeImage.symbol("xmark", pointSize: 10, weight: .semibold)
@@ -222,7 +199,6 @@
       }
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
     func show(
       _ row: MacTabOverviewRow, selected: String?, canReopen: Bool, environment: NativeViewContext
     ) {
@@ -243,8 +219,10 @@
       case .closed(let tab): (symbol, acceptsPress) = (tab.kind.systemImage, canReopen)
       case .heading: (heading, acceptsPress) = (true, false)
       }
-      (name.value, name.font, name.isSecondary, auxiliaryIcon.isHidden, icon.isHidden,
-        detail.isHidden, pin.isHidden, check.isHidden) = (
+      (
+        name.value, name.font, name.isSecondary, auxiliaryIcon.isHidden, icon.isHidden,
+        detail.isHidden, pin.isHidden, check.isHidden
+      ) = (
         row.title,
         heading ? .preferredFont(forTextStyle: .headline) : .preferredFont(forTextStyle: .body),
         heading, symbol == nil, !fullRow, !fullRow, !isPinned, !isSelected
@@ -257,11 +235,10 @@
         id: row.identifier,
         label: [row.title, fullRow ? detail.value : nil, isPinned ? "Pinned" : nil].compactMap(
           \.self
-        ).joined(separator: ", "),
-        role: heading ? .header : (acceptsPress ? .button : .staticText), selected: isSelected)
+        ).joined(separator: ", "), role: heading ? .header : (acceptsPress ? .button : .staticText),
+        selected: isSelected)
       needsLayout = true
     }
-
     func clear() {
       activate = {}
       closeTab = {}
@@ -270,46 +247,38 @@
       resetSwipe()
       status.show(.none, environment: .init())
     }
-
     func revealClose(_ reveal: Bool) {
       guard closable, revealed != reveal else { return }
       revealed = reveal
       refreshClose()
     }
-
     func resetSwipe() {
       revealed = false
       refreshClose()
     }
-
     private func refreshClose() {
       let hidden = !closable || !(hovered || revealed)
       if close.isHidden != hidden { (close.isHidden, needsLayout) = (hidden, true) }
     }
-
     @objc private func pressed() { if acceptsPress { activate() } }
     override func accessibilityPerformPress() -> Bool {
       guard acceptsPress else { return false }
       activate()
       return true
     }
-
     private lazy var closeAction = NSAccessibilityCustomAction(name: String(localized: "Close Tab"))
     { [weak self] in
       guard let self, closable else { return false }
       closeTab()
       return true
     }
-
     override func menu(for event: NSEvent) -> NSMenu? { tabMenu() ?? super.menu(for: event) }
-
     func gestureRecognizer(
       _ gestureRecognizer: NSGestureRecognizer, shouldAttemptToRecognizeWith event: NSEvent
     ) -> Bool {
       acceptsPress
         && (close.isHidden || !close.frame.contains(convert(event.locationInWindow, from: nil)))
     }
-
     override func layout() {
       super.layout()
       let (rtl, iconSize) = (userInterfaceLayoutDirection == .rightToLeft, Theme.Control.icon)
@@ -337,7 +306,6 @@
       }
     }
   }
-
   final class MacOverviewSheetContent: NativeLayoutView, NSCollectionViewDelegateFlowLayout,
     NSSearchFieldDelegate
   {
@@ -359,7 +327,6 @@
     private var byID: [MacTabOverviewRow.ID: MacTabOverviewRow] = [:]
     private var environment = NativeViewContext()
     private var locale: Locale?
-
     override init(frame: CGRect) {
       super.init(frame: frame)
       let layout = MacOverviewFlowLayout()
@@ -392,7 +359,6 @@
       done.onPress = { [weak self] in self?.source?.dismiss() }
       for child in [title, search, scroll, empty, done] as [NSView] { addSubview(child) }
     }
-
     func show(_ next: MacTabOverviewCollection, environment: NativeViewContext) {
       localize(environment.locale)
       empty.isHidden =
@@ -405,7 +371,6 @@
       (source, self.environment) = (next, environment)
       refreshRows()
     }
-
     private func refreshRows() {
       guard let source else { return }
       rows = MacTabOverviewRow.rows(
@@ -420,7 +385,6 @@
         if let id = item.rowID { configure(item, id: id) }
       }
     }
-
     private func configure(_ item: MacOverviewItem, id: MacTabOverviewRow.ID) {
       guard let row = byID[id], let source else { return }
       item.show(
@@ -444,7 +408,6 @@
         ).macMenu(copy: environment.copyWithConfirmation)
       }
     }
-
     func controlTextDidChange(_ notification: Notification) {
       guard let field = notification.object as? NSSearchField, field.stringValue != query else {
         return
@@ -453,7 +416,6 @@
       matches = searchIndex.matches(query)
       refreshRows()
     }
-
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool
     {
       guard selector == #selector(NSResponder.insertNewline(_:)), !textView.hasMarkedText() else {
@@ -462,7 +424,6 @@
       source?.dismiss()
       return true
     }
-
     func collectionView(
       _ collectionView: NSCollectionView, layout: NSCollectionViewLayout,
       sizeForItemAt indexPath: IndexPath
@@ -474,7 +435,6 @@
         && { if case .tab = rows[indexPath.item] { true } else { false } }()
       return NSSize(width: width, height: isTab ? 44 : 30)
     }
-
     func collectionView(
       _ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath
     ) -> (any NSPasteboardWriting)? {
@@ -485,13 +445,11 @@
       writer.setString(tab.id, forType: Self.dragType)
       return writer
     }
-
     func collectionView(
       _ collectionView: NSCollectionView, validateDrop draggingInfo: any NSDraggingInfo,
       proposedIndexPath proposedDropIndexPath: AutoreleasingUnsafeMutablePointer<
         IndexPath.ReferenceType
-      >,
-      dropOperation proposedDropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>
+      >, dropOperation proposedDropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>
     ) -> NSDragOperation {
       guard
         move(for: draggingInfo, in: collectionView, to: unsafe proposedDropIndexPath.pointee.item)
@@ -500,7 +458,6 @@
       unsafe proposedDropOperation.pointee = .before
       return .move
     }
-
     func collectionView(
       _ collectionView: NSCollectionView, acceptDrop draggingInfo: any NSDraggingInfo,
       indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation
@@ -511,10 +468,9 @@
       source?.actions.move(move.id, move.index)
       return true
     }
-
-    private func move(
-      for info: any NSDraggingInfo, in collection: NSCollectionView, to target: Int
-    ) -> (id: String, index: Int)? {
+    private func move(for info: any NSDraggingInfo, in collection: NSCollectionView, to target: Int)
+      -> (id: String, index: Int)?
+    {
       guard let source, info.draggingSource as? NSCollectionView === collection,
         (0...matches.count).contains(target),
         let id = info.draggingPasteboard.string(forType: Self.dragType),
@@ -523,7 +479,6 @@
       return TabOverviewSheet.move(
         from: IndexSet(integer: from), to: target, visible: matches, in: source.state.tabs)
     }
-
     override func arrange(in rect: CGRect) {
       let inset: CGFloat = 16
       let inner = max(0, rect.width - 2 * inset)
@@ -544,7 +499,6 @@
         x: scroll.frame.midX - emptySize.width / 2, y: scroll.frame.midY - emptySize.height / 2,
         width: emptySize.width, height: emptySize.height)
     }
-
     private func localize(_ locale: Locale) {
       guard self.locale != locale else { return }
       self.locale = locale
@@ -558,10 +512,8 @@
       search.setAccessibilityLabel(prompt)
       requestLayout()
     }
-
     override func cancelOperation(_ sender: Any?) { done.performClick(sender) }
   }
-
   /// Presents a native sheet on the window containing this anchor.
   public struct MacAttachedPanel<Panel: NSPanel>: NativeControlConfiguration {
     /// Closes the sheet and runs the optional post-dismissal callback.
@@ -569,37 +521,27 @@
     private let make: (@escaping Dismiss) -> Panel
     private let update: (Panel, NativeViewContext) -> Void
     private let dismissed: () -> Void
-
     /// Creates a sheet presenter that updates its panel in the active environment.
     public init(
       make: @escaping (@escaping Dismiss) -> Panel,
       update: @escaping (Panel, NativeViewContext) -> Void, dismissed: @escaping () -> Void
-    ) {
-      self.make = make
-      self.update = update
-      self.dismissed = dismissed
-    }
-
+    ) { (self.make, self.update, self.dismissed) = (make, update, dismissed) }
     /// Coordinator type (unused).
     public typealias Coordinator = Void
     /// Invisible view anchoring the sheet to the presenting window.
     public typealias Control = Anchor
-
     /// Creates the invisible anchor for the presenting window.
     public func makeControl(context: Context) -> Anchor {
       let anchor = Anchor()
       anchor.setAccessibilityElement(false)
       return anchor
     }
-
     /// Updates the presented panel with the latest request and environment.
     public func refresh(_ anchor: Anchor, context: Context) {
       anchor.show(self, in: context.environment)
     }
-
     /// Ends the sheet when the anchor leaves the view hierarchy.
     public static func releaseControl(_ anchor: Anchor, coordinator: ()) { anchor.stop() }
-
     /// Anchor view binding the sheet to the window containing it.
     public final class Anchor: NSView {
       private var request: MacAttachedPanel?
@@ -607,24 +549,20 @@
       private var scheduled = false
       private var panel: Panel?
       private var afterDismiss: (() -> Void)?
-
       override public func hitTest(_ point: CGPoint) -> NSView? { nil }
       override public func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         schedule()
       }
-
       fileprivate func show(_ request: MacAttachedPanel, in environment: NativeViewContext) {
         (self.request, self.environment) = (request, environment)
         if let panel { request.update(panel, environment) } else { schedule() }
       }
-
       private func schedule() {
         guard request != nil, panel == nil, !scheduled, unsafe window != nil else { return }
         scheduled = true
-        MainRunLoop.perform { [weak self] in MainActor.assumeIsolated { self?.present() } }
+        MainRunLoop.onMain { [weak self] in self?.present() }
       }
-
       private func present() {
         scheduled = false
         guard let request, panel == nil, let owner = unsafe window else { return }
@@ -637,17 +575,14 @@
         owner.beginSheet(panel) { [weak self, weak panel] _ in
           guard let self, let panel, self.panel === panel else { return }
           let action = afterDismiss
-          afterDismiss = nil
-          self.panel = nil
+          (afterDismiss, self.panel) = (nil, nil)
           self.request?.dismissed()
           self.request = nil
           action?()
         }
       }
-
       fileprivate func stop() {
-        request = nil
-        afterDismiss = nil
+        (request, afterDismiss) = (nil, nil)
         if let panel {
           self.panel = nil
           panel.sheetParent?.endSheet(panel)

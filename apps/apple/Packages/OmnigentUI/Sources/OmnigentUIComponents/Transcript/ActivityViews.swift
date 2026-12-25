@@ -59,13 +59,11 @@ nonisolated extension ActivityKind {
     }
   }
 }
-
 struct ToolFileAction {
   let verb: String
   let path: String
   let open: () -> Void
 }
-
 struct ExpandableHeader {
   let isExpanded: NativeValue<Bool>
   let systemImage: String
@@ -112,7 +110,6 @@ struct ExpandableHeader {
     return control
   }
 }
-
 struct ActivityStatusView {
   let isRunning: Bool
   let isFailure: Bool
@@ -123,7 +120,6 @@ struct ActivityStatusView {
     if let status, ["cancelled", "canceled"].contains(status.lowercased()) { return .cancelled }
     return .completed
   }
-
   enum State {
     case running, failed, cancelled, completed
     var symbol: String {
@@ -151,7 +147,6 @@ struct ActivityStatusView {
     return icon
   }
 }
-
 struct DetailSectionsView {
   let sections: [DetailSection]
   let rowID: String
@@ -188,7 +183,6 @@ struct DetailSectionsView {
     return stack
   }
 }
-
 struct ActivityRowView: Equatable {
   let row: Row
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -361,14 +355,12 @@ struct ActivityRowView: Equatable {
     return details
   }
 }
-
 nonisolated extension FailureRecovery {
   var title: String { self == .continue ? "Retry" : "Resume" }
   var help: String {
     self == .continue ? "Continue the turn from where it stopped" : "Restart the agent and continue"
   }
 }
-
 struct AnsweredDecisionRow {
   let row: Row
   let activity: Activity
@@ -408,7 +400,6 @@ struct AnsweredDecisionRow {
     return line
   }
 }
-
 struct ErrorRowView {
   let row: Row
   let activity: Activity
@@ -493,7 +484,6 @@ nonisolated public enum SignInOutcome: Hashable, Sendable {
   case notPending
   case failed(String)
 }
-
 struct ErrorSignInActions {
   let rowID: String
   let openSignIn: @MainActor () async -> SignInOutcome
@@ -511,7 +501,6 @@ struct ErrorSignInActions {
     }
   }
 }
-
 private final class SignInPanel: NativeSlot {
   private let model: ErrorSignInActions
   private let context: NativeViewContext
@@ -560,7 +549,6 @@ private final class SignInPanel: NativeSlot {
     refresh()
   }
 }
-
 struct ErrorRecoveryLinks {
   let row: Row
   let activity: Activity
@@ -581,7 +569,6 @@ struct ErrorRecoveryLinks {
     return stack
   }
 }
-
 nonisolated enum TranscriptMarker {
   static func noticeSymbol(_ kind: String?) -> String {
     switch kind {
@@ -633,7 +620,6 @@ nonisolated enum TranscriptMarker {
     return "\(note)No longer in the \(list)"
   }
 }
-
 extension ActivityRowView {
   fileprivate func systemNotice(_ activity: Activity, in context: NativeViewContext) -> NativeView {
     let body = TranscriptMarker.noticeBody(activity)

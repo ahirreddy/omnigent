@@ -13,13 +13,12 @@ pub const MAX_SEARCH_LIMIT: u32 = 500;
 pub const MAX_QUERY_CHARS: usize = 4096;
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PathSearchQuery => "A path (file name) search." {
-        pub query: String => "Case-insensitive substring of the name or relative path.",
-        pub under: WorkspacePath => "The directory to search under; the root searches everything.",
-        pub include: Vec<String> => "Globs a result must match, for example `src/**` or `*.{ts,tsx}`.",
-        pub exclude: Vec<String> => "Globs that drop a result.",
-        pub limit: u32 => "At most this many results, `1..=500`.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PathSearchQuery { pub query: String, pub under: WorkspacePath, pub include: Vec<String>, pub exclude: Vec<String>, pub limit: u32 }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ContentSearchQuery { pub query: String, pub case_sensitive: bool, pub regex: bool, pub include: Vec<String>, pub exclude: Vec<String>, pub limit: u32 }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TextRange { pub start: u64, pub end: u64 }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ContentMatch { pub path: WorkspacePath, pub line: u64, pub column: u64, pub text: String, pub match_utf16: TextRange, pub match_utf8: TextRange }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ContentSearchFile { pub path: WorkspacePath, pub matches: Vec<ContentMatch> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ContentSearchResult { pub matches: Vec<ContentMatch>, pub truncated: bool, pub warning: Option<String> }
 }
 
 impl PathSearchQuery {
@@ -41,17 +40,6 @@ impl PathSearchQuery {
         joined_globs(&self.include)?;
         joined_globs(&self.exclude)?;
         Ok(())
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ContentSearchQuery => "A content (text) search." {
-        pub query: String => "A single-line literal, or a ripgrep regular expression when `regex`.",
-        pub case_sensitive: bool => "Letter case must match.",
-        pub regex: bool => "Interpret `query` as a regular expression.",
-        pub include: Vec<String> => "Globs a file must match; an explicit include overrides ignore rules, as in ripgrep.",
-        pub exclude: Vec<String> => "Globs that exclude files; they win over includes.",
-        pub limit: u32 => "At most this many matching lines, `1..=500`.",
     }
 }
 
@@ -156,30 +144,6 @@ pub fn split_globs(raw: &str) -> Vec<String> {
         .map(|pattern| pattern.trim().to_owned())
         .filter(|pattern| !pattern.is_empty())
         .collect()
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct TextRange => "A half-open range of offsets." {
-        pub start: u64 => "First offset.",
-        pub end: u64 => "One past the last offset.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ContentMatch => "One matching line." {
-        pub path: WorkspacePath => "Environment-root-relative path.",
-        pub line: u64 => "1-based line number.",
-        pub column: u64 => "1-based column of the match in the full line, in UTF-16 code units.",
-        pub text: String => "The line preview.",
-        pub match_utf16: TextRange => "The first match within `text`, in UTF-16 code units (Swift `String.utf16`, JavaScript).",
-        pub match_utf8: TextRange => "The same range in UTF-8 bytes (Rust `str`, Swift `String.utf8`).",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ContentSearchFile => "Matches in one file." {
-        pub path: WorkspacePath => "The file.",
-        pub matches: Vec<ContentMatch> => "Its matches, by line.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ContentSearchResult => "A finished content search." {
-        pub matches: Vec<ContentMatch> => "Matches by path, then line and column.",
-        pub truncated: bool => "The search stopped early (the limit, the 15 s budget, or read errors): results are partial and \"no matches\" is not definitive.",
-        pub warning: Option<String> => "Why results may be incomplete, in the server's words.",
-    }
 }
 
 impl ContentSearchResult {
@@ -292,38 +256,30 @@ pub(super) fn content_search(value: &Value) -> Result<ContentSearchResult, Works
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{asserts, chk, eqs};
 
     #[test]
     fn utf16_globs_validation_and_errors() {
-        let text = "😀 fixture needle again.";
-        assert_eq!(
-            utf16_to_utf8(text, TextRange { start: 11, end: 17 }).unwrap(),
-            TextRange { start: 13, end: 19 }
-        );
-        assert!(utf16_to_utf8("😀", TextRange { start: 1, end: 2 }).is_err());
-        assert!(utf16_to_utf8("abc", TextRange { start: 2, end: 1 }).is_err());
-        assert_eq!(split_globs("*.{js,ts}, src/**,,"), ["*.{js,ts}", "src/**"]);
-        assert_eq!(
-            joined_globs(&["  src/** ".into(), String::new(), "*.md".into()]).unwrap(),
-            "src/**,*.md"
-        );
-        assert!(joined_globs(&["a".repeat(4097)]).is_err());
-        for bad in ["  ", "a\nb"] {
-            assert!(ContentSearchQuery::new(bad).validate().is_err());
+        let mut q = ContentSearchQuery::new("needle");
+        assert_eq!(q.validate(), Ok(()));
+        q.limit = 501;
+        assert!(q.validate().is_err());
+        (q.limit, q.exclude) = (10, vec!["!src/**".into()]);
+        let mut p = PathSearchQuery::new("main");
+        p.include = vec!["a\nb".into()];
+        eqs! {
+            utf16_to_utf8("😀 fixture needle again.", TextRange { start: 11, end: 17 }).unwrap() => TextRange { start: 13, end: 19 };
+            split_globs("*.{js,ts}, src/**,,") => ["*.{js,ts}", "src/**"];
+            joined_globs(&["  src/** ".into(), String::new(), "*.md".into()]).unwrap() => "src/**,*.md";
         }
-        let mut query = ContentSearchQuery::new("needle");
-        assert_eq!(query.validate(), Ok(()));
-        query.limit = 501;
-        assert!(query.validate().is_err());
-        query.limit = 10;
-        query.exclude = vec!["!src/**".into()];
-        assert!(query.validate().is_err());
-        let mut path = PathSearchQuery::new("main");
-        path.include = vec!["a\nb".into()];
-        assert!(path.validate().is_err());
-        assert!(matches!(
-            content_search(&serde_json::json!({"error": "bad"})),
-            Err(WorkspaceError::SearchFailed { .. })
-        ));
+        asserts! {
+            utf16_to_utf8("😀", TextRange { start: 1, end: 2 }).is_err();
+            utf16_to_utf8("abc", TextRange { start: 2, end: 1 }).is_err();
+            joined_globs(&["a".repeat(4097)]).is_err();
+            ContentSearchQuery::new("  ").validate().is_err();
+            ContentSearchQuery::new("a\nb").validate().is_err();
+            q.validate().is_err(); p.validate().is_err();
+        }
+        chk! { content_search(&serde_json::json!({"error": "bad"})) => Err(WorkspaceError::SearchFailed { .. }); }
     }
 }

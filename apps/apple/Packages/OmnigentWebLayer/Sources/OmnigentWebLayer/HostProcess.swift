@@ -13,35 +13,25 @@ final class HostProcess {
     get { exitSink.handler }
     set { exitSink.handler = newValue }
   }
-  init(executable: URL, arguments: [String], descriptors: [Int32: Int32] = [:])
-    throws(WebLayerError) {
-    let pid = try Self.spawn(executable: executable, arguments: arguments, descriptors: descriptors)
-    let sink = ExitSink()
+  init(executable: URL, arguments: [String], descriptors: [Int32: Int32] = [:]) throws(WebLayerError) {
+    let (pid, sink) = (try Self.spawn(executable: executable, arguments: arguments, descriptors: descriptors), ExitSink())
     (self.pid, exitSink) = (pid, sink)
     let exited = exited
     Thread.detachNewThread {
       let (status, signaled) = reapChild(pid)
       exited.value.withLock { $0 = true }
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated { sink.fire(status: status, signaled: signaled) }
-      }
+      DispatchQueue.main.async { MainActor.assumeIsolated { sink.fire(status: status, signaled: signaled) } }
     }
   }
   var isRunning: Bool { !exited.value.withLock { $0 } }
-  func kill() {
-    if sendSignal(pid, SIGKILL) != 0, errno != ESRCH {
-      Logger.session.error("kill(\(self.pid), SIGKILL) failed: errno \(errno)")
-    }
-  }
+  func kill() { if sendSignal(pid, SIGKILL) != 0, errno != ESRCH { Logger.session.error("kill(\(self.pid), SIGKILL) failed: errno \(errno)") } }
   func waitForExit(timeout: Duration) -> Bool {
     let deadline = ContinuousClock.now + timeout
     while isRunning, ContinuousClock.now < deadline { usleep(5_000) }
     return !isRunning
   }
-  private static func spawn(executable: URL, arguments: [String], descriptors: [Int32: Int32])
-    throws(WebLayerError) -> pid_t {
-    var actions: posix_spawn_file_actions_t?
-    var attributes: posix_spawnattr_t?
+  private static func spawn(executable: URL, arguments: [String], descriptors: [Int32: Int32]) throws(WebLayerError) -> pid_t {
+    var (actions, attributes): (posix_spawn_file_actions_t?, posix_spawnattr_t?) = (nil, nil)
     try check(executable, "posix_spawn_file_actions_init", unsafe posix_spawn_file_actions_init(&actions))
     defer { unsafe posix_spawn_file_actions_destroy(&actions) }
     try check(executable, "posix_spawnattr_init", unsafe posix_spawnattr_init(&attributes))
@@ -49,38 +39,31 @@ final class HostProcess {
     var steps: [(String, Int32)] = [
       ("open /dev/null", unsafe posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)),
       ("inherit stdout", unsafe posix_spawn_file_actions_addinherit_np(&actions, 1)),
-      ("inherit stderr", unsafe posix_spawn_file_actions_addinherit_np(&actions, 2))]
+      ("inherit stderr", unsafe posix_spawn_file_actions_addinherit_np(&actions, 2)),
+    ]
     for (child, parent) in descriptors.sorted(by: { $0.key < $1.key }) {
-      let status = parent == child ? unsafe posix_spawn_file_actions_addinherit_np(&actions, parent)
-        : unsafe posix_spawn_file_actions_adddup2(&actions, parent, child)
+      let status = parent == child ? unsafe posix_spawn_file_actions_addinherit_np(&actions, parent) : unsafe posix_spawn_file_actions_adddup2(&actions, parent, child)
       steps.append(("descriptor \(child)", status))
     }
-    let flags = POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK
-    var emptyMask = sigset_t()
-    var allSignals = sigset_t()
+    var (emptyMask, allSignals) = (sigset_t(), sigset_t())
     unsafe sigemptyset(&emptyMask)
     unsafe sigfillset(&allSignals)
-    steps += [("setflags", unsafe posix_spawnattr_setflags(&attributes, Int16(flags))),
+    steps += [
+      ("setflags", unsafe posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))),
       ("setsigmask", unsafe posix_spawnattr_setsigmask(&attributes, &emptyMask)),
-      ("setsigdefault", unsafe posix_spawnattr_setsigdefault(&attributes, &allSignals))]
+      ("setsigdefault", unsafe posix_spawnattr_setsigdefault(&attributes, &allSignals)),
+    ]
     for (step, status) in steps { try check(executable, step, status) }
-    let argv = [executable.path] + arguments
-    let environment = ProcessInfo.processInfo.environment.sorted { $0.key < $1.key }
-      .map { "\($0.key)=\($0.value)" }
+    let env = ProcessInfo.processInfo.environment.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
     var pid: pid_t = 0
-    let status = unsafe withCStringArray(argv) { argvPointer in
-      unsafe withCStringArray(environment) { environmentPointer in
-        unsafe posix_spawn(
-          &pid, executable.path, &actions, &attributes, argvPointer, environmentPointer)
-      }
+    let status = unsafe withCStringArray([executable.path] + arguments) { argvPtr in
+      unsafe withCStringArray(env) { unsafe posix_spawn(&pid, executable.path, &actions, &attributes, argvPtr, $0) }
     }
     try check(executable, "posix_spawn", status)
     return pid
   }
   private static func check(_ executable: URL, _ step: String, _ status: Int32) throws(WebLayerError) {
-    guard status == 0 else {
-      throw .launchFailed("\(executable.path): \(step): \(unsafe String(cString: strerror(status)))")
-    }
+    guard status == 0 else { throw .launchFailed("\(executable.path): \(step): \(unsafe String(cString: strerror(status)))") }
   }
 }
 nonisolated private func reapChild(_ pid: pid_t) -> (Int32, Bool) {
@@ -93,12 +76,11 @@ nonisolated private func reapChild(_ pid: pid_t) -> (Int32, Bool) {
   let signal = status & 0x7f
   return signal == 0 ? ((status >> 8) & 0xff, false) : (signal, true)
 }
-nonisolated private func withCStringArray<Result>(
-  _ strings: [String], _ body: (UnsafePointer<UnsafeMutablePointer<CChar>?>) -> Result) -> Result {
+nonisolated private func withCStringArray<Result>(_ strings: [String], _ body: (UnsafePointer<UnsafeMutablePointer<CChar>?>) -> Result) -> Result {
   let pointers: [UnsafeMutablePointer<CChar>?] = unsafe strings.map { unsafe strdup($0) } + [nil]
-  defer { for unsafe pointer in unsafe pointers { unsafe free(pointer) } }
-  return pointers.withUnsafeBufferPointer { buffer in
-    guard let base = buffer.baseAddress else { preconditionFailure("empty C array") }
+  defer { for unsafe ptr in unsafe pointers { unsafe free(ptr) } }
+  return pointers.withUnsafeBufferPointer { buf in
+    guard let base = buf.baseAddress else { preconditionFailure("empty C array") }
     return unsafe body(base)
   }
 }
@@ -106,11 +88,7 @@ nonisolated private final class ExitFlag: Sendable { let value = Mutex(false) }
 private final class ExitSink {
   var handler: ((Int32, Bool) -> Void)?
   isolated deinit {}
-  func fire(status: Int32, signaled: Bool) {
-    let handler = handler
-    self.handler = nil
-    handler?(status, signaled)
-  }
+  func fire(status: Int32, signaled: Bool) { exchange(&handler, nil)?(status, signaled) }
 }
 extension Logger {
   static let session = Logger(subsystem: "ai.omnigent.weblayer", category: "session")
@@ -147,17 +125,12 @@ nonisolated struct FreezeDetector: Sendable {
   private var worstLateNanos: UInt64 = 0
   private var lateLineNanos: UInt64 = 0
   var isWaiting: Bool { unansweredSinceNanos != 0 }
-  var waitingText: String {
-    ["click", "wheel", "key", "move", "text", "drag", "keyup"]
-      .enumerated().map { "\($0.element):\(waiting[$0.offset])" }.joined(separator: ",")
-  }
+  var waitingText: String { ["click", "wheel", "key", "move", "text", "drag", "keyup"].enumerated().map { "\($0.element):\(waiting[$0.offset])" }.joined(separator: ",") }
   mutating func noteDelivery(happened: UInt64, now: UInt64) -> LateInput? {
     guard happened != 0, now > happened, now - happened >= Self.lateInputNanos else { return nil }
-    lateInputs += 1
-    worstLateNanos = max(worstLateNanos, now - happened)
+    (lateInputs, worstLateNanos) = (lateInputs + 1, max(worstLateNanos, now - happened))
     guard lateLineNanos == 0 || now - lateLineNanos >= Self.lateInputQuietNanos else { return nil }
-    let late = LateInput(milliseconds: (now - happened) / 1_000_000, count: lateInputs,
-      worstMilliseconds: worstLateNanos / 1_000_000)
+    let late = LateInput(milliseconds: (now - happened) / 1_000_000, count: lateInputs, worstMilliseconds: worstLateNanos / 1_000_000)
     (lateLineNanos, lateInputs, worstLateNanos) = (now, 0, 0)
     return late
   }
@@ -167,8 +140,7 @@ nonisolated struct FreezeDetector: Sendable {
       return
     }
     (inputsSent, lastInputNanos) = (inputsSent + 1, now)
-    let index = Int(input.rawValue)
-    if waiting.indices.contains(index) { waiting[index] &+= 1 }
+    if waiting.indices.contains(Int(input.rawValue)) { waiting[Int(input.rawValue)] &+= 1 }
     waitingTotal &+= 1
     guard owl_input_expects_frame(input) else { return }
     expectantInputs += 1
@@ -176,29 +148,22 @@ nonisolated struct FreezeDetector: Sendable {
   }
   mutating func noteFrame(now: UInt64) {
     (frames, lastFrameNanos) = (frames + 1, now)
-    guard waitingTotal != 0 else { return }
-    (waitingTotal, unansweredSinceNanos, waiting) = (0, 0, InlineArray(repeating: 0))
+    if waitingTotal != 0 { (waitingTotal, unansweredSinceNanos, waiting) = (0, 0, InlineArray(repeating: 0)) }
   }
-  mutating func tick(now: UInt64) -> Verdict {
-    Self.advance(&episode, now: now, since: unansweredSinceNanos, inputs: expectantInputs)
-  }
+  mutating func tick(now: UInt64) -> Verdict { Self.advance(&episode, now: now, since: unansweredSinceNanos, inputs: expectantInputs) }
   mutating func tickUnseen(now: UInt64, showable: Bool) -> Verdict {
-    let arrived = frames != framesAtUnseenTick
-    framesAtUnseenTick = frames
-    if showable || !arrived { unseenSinceNanos = 0 } else if unseenSinceNanos == 0 {
-      unseenSinceNanos = now
-    }
+    let arrived = exchange(&framesAtUnseenTick, frames) != frames
+    if showable || !arrived { unseenSinceNanos = 0 } else if unseenSinceNanos == 0 { unseenSinceNanos = now }
     return Self.advance(&unseenEpisode, now: now, since: unseenSinceNanos, inputs: 0)
   }
-  private static func advance(
-    _ episode: inout owl_stall_episode, now: UInt64, since: UInt64, inputs: UInt64) -> Verdict {
+  private static func advance(_ episode: inout owl_stall_episode, now: UInt64, since: UInt64, inputs: UInt64) -> Verdict {
     let step = owl_stall_advance(episode, now, since, OWL_STALL_VIEW_SECONDS, inputs, true)
     episode = step.episode
-    let milliseconds = now > step.since_nanos ? (now - step.since_nanos) / 1_000_000 : 0
-    switch step.action {
-    case .report: return .stalled(milliseconds: milliseconds, line: step.line)
-    case .ended: return .recovered(milliseconds: milliseconds)
-    default: return .quiet
+    let millis = now > step.since_nanos ? (now - step.since_nanos) / 1_000_000 : 0
+    return switch step.action {
+    case .report: .stalled(milliseconds: millis, line: step.line)
+    case .ended: .recovered(milliseconds: millis)
+    default: .quiet
     }
   }
 }
@@ -206,20 +171,11 @@ nonisolated struct HostHealthReport: Equatable, Sendable {
   var kind: UInt64
   var milliseconds: UInt64
   var receivedNanos: UInt64
-  var kindName: String {
-    switch OWLHealthKind(rawValue: kind) {
-    case .viewStall: "view-stall"
-    case .viewRecovered: "view-recovered"
-    case .rendererProbe: "renderer-probe"
-    case .rendererUnresponsive: "renderer-unresponsive"
-    case .rendererResponsive: "renderer-responsive"
-    case .hostStall: "host-stall"
-    case .hostRecovered: "host-recovered"
-    case .channelBacklog: "channel-backlog"
-    case .channelDrained: "channel-drained"
-    default: "kind-\(kind)"
-    }
-  }
+  private static let kindNames: [OWLHealthKind: String] = [
+    .viewStall: "view-stall", .viewRecovered: "view-recovered", .rendererProbe: "renderer-probe", .rendererUnresponsive: "renderer-unresponsive",
+    .rendererResponsive: "renderer-responsive", .hostStall: "host-stall", .hostRecovered: "host-recovered", .channelBacklog: "channel-backlog", .channelDrained: "channel-drained",
+  ]
+  var kindName: String { OWLHealthKind(rawValue: kind).flatMap { Self.kindNames[$0] } ?? "kind-\(kind)" }
 }
 nonisolated struct WebSurfaceState: Equatable, Sendable {
   var inWindow = false
@@ -229,9 +185,7 @@ nonisolated struct WebSurfaceState: Equatable, Sendable {
   var isFirstResponder = false
   var firstResponder = "none"
   var text: String {
-    "window:\(inWindow ? 1 : 0),on_screen:\(windowVisible ? 1 : 0),key:\(windowIsKey ? 1 : 0)"
-      + ",hidden:\(isHidden ? 1 : 0),first_responder:\(isFirstResponder ? 1 : 0)"
-      + ",keyboard_at:\(firstResponder)"
+    "window:\(inWindow ? 1 : 0),on_screen:\(windowVisible ? 1 : 0),key:\(windowIsKey ? 1 : 0),hidden:\(isHidden ? 1 : 0),first_responder:\(isFirstResponder ? 1 : 0),keyboard_at:\(firstResponder)"
   }
 }
 nonisolated struct SessionFreezeState: Sendable {
@@ -247,20 +201,15 @@ extension Session {
   func logFreeze(_ line: String) {
     Logger.freeze.notice("freeze \(line, privacy: .public)")
     freezeLines.append(line)
-    if freezeLines.count > Self.freezeLineLimit {
-      freezeLines.removeFirst(freezeLines.count - Self.freezeLineLimit)
-    }
+    if freezeLines.count > Self.freezeLineLimit { freezeLines.removeFirst(freezeLines.count - Self.freezeLineLimit) }
   }
   func freezeTick() {
-    let (now, previous) = (uptimeNanos(), freeze.lastTickNanos)
+    let (now, prev) = (uptimeNanos(), freeze.lastTickNanos)
     freeze.lastTickNanos = now
     let waiting = views.values.contains { $0.freeze.isWaiting }
     sampleHostCPU(now: now, wanted: waiting)
-    if previous != 0, now - previous > Self.lateTickNanos {
-      if waiting {
-        logFreeze("kind=client-timer-late late_ms=\((now - previous) / 1_000_000) "
-            + freezeStateText(now: now))
-      }
+    if prev != 0, now - prev > Self.lateTickNanos {
+      if waiting { logFreeze("kind=client-timer-late late_ms=\((now - prev) / 1_000_000) " + freezeStateText(now: now)) }
       return
     }
     for view in views.values.sorted(by: { $0.id < $1.id }) { view.freezeTick(now: now) }
@@ -271,44 +220,27 @@ extension Session {
       lastProtocolError = .channelFailed("A host health report carried no text.")
       return
     }
-    let report = HostHealthReport(
-      kind: fields.u64(.healthKind) ?? 0, milliseconds: fields.u64(.elapsedMilliseconds) ?? 0,
-      receivedNanos: uptimeNanos())
+    let report = HostHealthReport(kind: fields.u64(.healthKind) ?? 0, milliseconds: fields.u64(.elapsedMilliseconds) ?? 0, receivedNanos: uptimeNanos())
     if let view { view.lastHostReport = report } else { freeze.lastHostReport = report }
     logFreeze("from=host \(text.prefix(1000))")
   }
   func freezeStateText(now: UInt64) -> String {
     let ping = outstandingPing.map { (ContinuousClock.now - $0.sent).milliseconds } ?? 0
-    let report = freeze.lastHostReport.map {
-      "\($0.kindName),age_ms:\(WebView.ageMilliseconds(now, $0.receivedNanos))"
-    }
-    return [
-      "host=pid:\(process?.pid ?? 0),running:\(process?.isRunning == true ? 1 : 0),cpu_pct:\(freeze.hostCPUPercent.map(String.init) ?? "unknown")",
-      "ping_ms=\(ping)", "recv_queue=\(channel?.receiveBacklog ?? -1)",
-      "send_failures=\(freeze.sendFailures)", "host_report=\(report ?? "none")",
-    ].joined(separator: " ")
+    let report = freeze.lastHostReport.map { "\($0.kindName),age_ms:\(WebView.ageMilliseconds(now, $0.receivedNanos))" }
+    return "host=pid:\(process?.pid ?? 0),running:\(process?.isRunning == true ? 1 : 0),cpu_pct:\(freeze.hostCPUPercent.map(String.init) ?? "unknown") ping_ms=\(ping) recv_queue=\(channel?.receiveBacklog ?? -1) send_failures=\(freeze.sendFailures) host_report=\(report ?? "none")"
   }
   private func sampleHostCPU(now: UInt64, wanted: Bool) {
     guard wanted, let process, let cpu = hostCPUNanos(process.pid) else {
       (freeze.hostCPU, freeze.hostCPUPercent) = (nil, nil)
       return
     }
-    if let last = freeze.hostCPU, now > last.atNanos, cpu >= last.cpuNanos {
-      freeze.hostCPUPercent = Int((cpu - last.cpuNanos) * 100 / (now - last.atNanos))
-    }
+    if let last = freeze.hostCPU, now > last.atNanos, cpu >= last.cpuNanos { freeze.hostCPUPercent = Int((cpu - last.cpuNanos) * 100 / (now - last.atNanos)) }
     freeze.hostCPU = (cpu, now)
   }
   nonisolated static func processCPUNanos(_ pid: pid_t) -> UInt64? {
-    var info = rusage_info_current()
-    let result = withUnsafeMutablePointer(to: &info) { pointer in
-      unsafe pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
-        unsafe proc_pid_rusage(pid, RUSAGE_INFO_CURRENT, $0)
-      }
-    }
-    var timebase = mach_timebase_info_data_t()
-    guard result == 0, unsafe mach_timebase_info(&timebase) == KERN_SUCCESS, timebase.denom != 0
-    else { return nil }
-    return (info.ri_user_time + info.ri_system_time) * UInt64(timebase.numer)
-      / UInt64(timebase.denom)
+    var (info, timebase) = (rusage_info_current(), mach_timebase_info_data_t())
+    let result = withUnsafeMutablePointer(to: &info) { unsafe $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { unsafe proc_pid_rusage(pid, RUSAGE_INFO_CURRENT, $0) } }
+    guard result == 0, unsafe mach_timebase_info(&timebase) == KERN_SUCCESS, timebase.denom != 0 else { return nil }
+    return (info.ri_user_time + info.ri_system_time) * UInt64(timebase.numer) / UInt64(timebase.denom)
   }
 }

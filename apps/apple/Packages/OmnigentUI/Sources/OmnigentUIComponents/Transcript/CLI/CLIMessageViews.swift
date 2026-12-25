@@ -18,7 +18,6 @@ extension NativeViewContext {
     set { self[MarkdownOutputRenderingOption.self] = newValue }
   }
 }
-
 struct CLIOutputText {
   let text: String
   let isStreaming: Bool
@@ -45,7 +44,6 @@ struct CLIOutputText {
       color: context.cliPalette.body.color.applyingOpacity(0.75))
   }
 }
-
 struct CLIUserBand: Equatable {
   let row: Row
   let decoration: MessageDecoration
@@ -112,7 +110,6 @@ struct CLIUserBand: Equatable {
     return decoration.showsAvatar ? "\(row.author ?? "Someone") said" : "You said"
   }
 }
-
 struct CLIAssistantBlock: Equatable {
   let row: Row
   let decoration: MessageDecoration
@@ -141,7 +138,6 @@ struct CLIAssistantBlock: Equatable {
     }.named("message-\(row.id)")
   }
 }
-
 private func appendMessageDetails(_ row: Row, to stack: NativeStack, in context: NativeViewContext)
 {
   if !row.attachments.isEmpty {
@@ -157,7 +153,6 @@ private func appendMessageDetails(_ row: Row, to stack: NativeStack, in context:
     stack.append(label.named("message-interrupted-\(row.id)"))
   }
 }
-
 nonisolated enum CLIBlock: Hashable, Sendable, Identifiable {
   case segment(TurnSegment)
   case footer(id: String, text: String)
@@ -168,7 +163,6 @@ nonisolated enum CLIBlock: Hashable, Sendable, Identifiable {
     }
   }
 }
-
 nonisolated enum CLILayout {
   static func blocks(
     _ segments: [TurnSegment], durations: [String: TimeInterval], timestamps: [String: Date],
@@ -213,7 +207,6 @@ nonisolated enum CLILayout {
     return parts.isEmpty ? nil : parts.joined(separator: " \u{2022} ")
   }
 }
-
 extension TurnSegment {
   nonisolated var isUserMessage: Bool {
     if case .item(let item) = self { return item.isUserMessage }
@@ -236,7 +229,6 @@ extension TurnSegment {
     }
   }
 }
-
 struct CLIBlockView: Equatable {
   let block: CLIBlock
   let decorations: [String: MessageDecoration]
@@ -256,7 +248,6 @@ struct CLIBlockView: Equatable {
     return content.countsRenders("row")
   }
 }
-
 struct CLIAction: Identifiable {
   let title: String
   let systemImage: String
@@ -267,7 +258,6 @@ struct CLIAction: Identifiable {
     .action(.init(title: title, symbol: systemImage, identifier: identifier, run: perform))
   }
 }
-
 #if os(macOS)
   private func attachCLIActions(
     _ actions: NativeView, to body: NativeView, appendingTo stack: NativeStack? = nil,
@@ -298,7 +288,6 @@ struct CLIAction: Identifiable {
       return view
     }
   }
-
   final class CLIActionOverlay: ContentMenuHost {
     private let buttons: NativeView
     private let trailingClearance: CGFloat
@@ -348,7 +337,6 @@ struct CLIAction: Identifiable {
     }
     return NativeStack(.vertical, views: [body, actions])
   }
-
   extension NativeView {
     func cliActions(
       _ actions: [CLIAction], trailingClearance: CGFloat = 0, in context: NativeViewContext
@@ -371,7 +359,6 @@ struct CLIAction: Identifiable {
     }
   }
 #endif
-
 struct CLIActivityLine: Equatable {
   let row: Row
   private func recovery(_ activity: Activity, in context: NativeViewContext) -> CLIAction? {
@@ -470,7 +457,7 @@ struct CLIActivityLine: Equatable {
     case .terminal:
       line.append("You ran", bold: true)
       line.append(" ")
-      line.append(shell: activity.detail("input") ?? activity.summary, palette)
+      line.append(shell: activity.detail("input") ?? activity.summary)
     case .error:
       line.append(activity.summary.isEmpty ? activity.title : activity.summary, palette.failure)
     default:
@@ -580,7 +567,6 @@ struct CLIActivityLine: Equatable {
     return actions
   }
 }
-
 struct CLIWorkGroup: Equatable {
   let id: String
   let items: [TranscriptItem]
@@ -625,7 +611,6 @@ struct CLIWorkGroup: Equatable {
     return line
   }
 }
-
 struct CLIItemView {
   let item: TranscriptItem
   let decorations: [String: MessageDecoration]
@@ -644,7 +629,6 @@ struct CLIItemView {
     }
   }
 }
-
 struct CLIWorkingLine {
   let isBlocked: Bool
   var startedAt: Date?
@@ -679,47 +663,24 @@ struct CLIWorkingLine {
     return line
   }
 }
-
 nonisolated struct CLILineText: Hashable, Sendable {
   struct Part: Hashable, Sendable {
     var text: String
     var color: SRGB?
     var bold: Bool
-    var styled: AttributedString?
     var isShell = false
   }
   var parts: [Part] = []
   mutating func append(_ text: String, _ color: SRGB? = nil, bold: Bool = false) {
     parts.append(Part(text: text, color: color, bold: bold))
   }
-  mutating func append(styled: AttributedString) {
-    parts.append(Part(text: String(styled.characters), color: nil, bold: false, styled: styled))
-  }
-  @MainActor mutating func append(shell text: String, _ palette: CLIPalette) {
-    parts.append(
-      Part(
-        text: text, color: nil, bold: false, styled: CLIShell.highlighted(text, palette),
-        isShell: true))
-  }
-  var attributed: AttributedString {
-    var result = AttributedString()
-    for part in parts {
-      var piece = part.styled ?? AttributedString(part.text)
-      if let color = part.color { piece.foregroundColor = color.color }
-      if part.bold { piece.inlinePresentationIntent = .stronglyEmphasized }
-      result.append(piece)
-    }
-    return result
+  mutating func append(shell text: String) {
+    parts.append(Part(text: text, color: nil, bold: false, isShell: true))
   }
   var plain: String { parts.map(\.text).joined() }
 }
-
 extension NativeViewContext {
-  var cliTextStyle: CLITextStyle {
-    CLITextStyle(
-      points: CLIFontSize(self).points, scale: max(1, displayScale), palette: cliPalette,
-      promptCommands: promptCommands, commandTint: SRGB(controlAccent))
-  }
+  var cliTextStyle: CLITextStyle { CLITextStyle(resolved: self, points: CLIFontSize(self).points) }
   func cliLine(_ line: CLILineText, lines: Int = 0) -> NativeView {
     let label = NativeLabel(attributed: AttributedString(), selectable: true)
     (label.font, label.textColor, label.maximumNumberOfLines, label.attributedText) = (
@@ -737,7 +698,6 @@ extension NativeViewContext {
     return contentLabel(glyph, font: cliFont(), color: color.color, lines: 1)
   }
 }
-
 final class CLIMarkedContent: NativeSlot {
   let marker: NativeView
   let width: CGFloat
@@ -762,7 +722,6 @@ final class CLIMarkedContent: NativeSlot {
         width: min(width, size.width), height: size.height))
   }
 }
-
 struct CLIBulletLine {
   let line: CLILineText
   var marker: SRGB?
@@ -776,13 +735,11 @@ struct CLIBulletLine {
     return block
   }
 }
-
 nonisolated enum CLIBullet {
   static let glyph = "\u{2022}"
   static let error = "\u{25A0}"
   static let failed = "\u{2718}"
 }
-
 struct CLIOutputTree {
   let text: String
   var color: KeyPath<CLIPalette, SRGB> = \.dim

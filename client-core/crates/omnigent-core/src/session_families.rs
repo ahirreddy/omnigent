@@ -12,11 +12,7 @@ pub const NESTED_MEMBER_EDIT_REFUSAL: &str =
     "Only the family representative can move or pin the family";
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "SiblingSessionDestinations"))] pub enum SiblingDestinations => "Where \"Add nested agent\" may start the new member (`sibling_session_destinations`)." {
-        CurrentHost => "Only the source session's host.",
-        CurrentHostOrNewSandbox => "The source session's host, or a new managed sandbox.",
-        #[default] AnyHost => "Any host.",
-    }
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "SiblingSessionDestinations"))] pub enum SiblingDestinations { CurrentHost, CurrentHostOrNewSandbox, #[default] AnyHost }
 }
 
 impl SiblingDestinations {

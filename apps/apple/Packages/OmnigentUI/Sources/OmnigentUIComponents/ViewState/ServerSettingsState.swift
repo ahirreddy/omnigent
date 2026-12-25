@@ -163,11 +163,10 @@ nonisolated extension SharingSettingsRecord {
   }
   private static let titles = [
     "on": "Anyone can share", "read_only": "Read-only sharing",
-    "restricted_read_only": "Read-only, with people on this server", "off": "Off",
-    "read": "Read", "edit": "Edit", "sandbox": "Cloud sandbox sessions", "all": "All sessions",
+    "restricted_read_only": "Read-only, with people on this server", "off": "Off", "read": "Read",
+    "edit": "Edit", "sandbox": "Cloud sandbox sessions", "all": "All sessions",
     "current_host": "Current host only",
-    "current_host_or_new_sandbox": "Current host or new sandbox",
-    "any_host": "Any available host",
+    "current_host_or_new_sandbox": "Current host or new sandbox", "any_host": "Any available host",
   ]
   /// Human-readable label for a sharing or nested-agent option value.
   public static func title(_ value: String) -> String {
@@ -361,9 +360,8 @@ nonisolated enum ArchivedRetention {
     guard let days, case (let span, false) = Int64(days).multipliedReportingOverflow(by: 86_400)
     else { return [] }
     let cutoff = now.unixSeconds - span
-    return sessions.filter {
-      info[$0.id].map { $0.canDelete && $0.archivedAt < cutoff } == true
-    }.map(\.id)
+    return sessions.filter { info[$0.id].map { $0.canDelete && $0.archivedAt < cutoff } == true }
+      .map(\.id)
   }
 }
 /// One Inbox triage item.
@@ -487,9 +485,7 @@ nonisolated public enum InboxFilter: String, Hashable, Sendable, CaseIterable, I
   }
 }
 /// Visibility state of the Omni Advisor Inbox tab.
-nonisolated public enum InboxAdvisorTab: Hashable, Sendable {
-  case hidden, loading, shown
-}
+nonisolated public enum InboxAdvisorTab: Hashable, Sendable { case hidden, loading, shown }
 /// Inbox page view state.
 nonisolated public struct InboxViewState: Hashable, Sendable {
   /// Items ordered newest first.
@@ -757,8 +753,8 @@ nonisolated public struct CanvasCard: Hashable, Sendable, Identifiable {
   public var top: Int
   /// Creates a Canvas card.
   public init(
-    id: String, title: String, state: State, workspace: String, branch: String? = nil,
-    left: Int, top: Int
+    id: String, title: String, state: State, workspace: String, branch: String? = nil, left: Int,
+    top: Int
   ) {
     (self.id, self.title, self.state, self.workspace) = (id, title, state, workspace)
     (self.branch, self.left, self.top) = (branch, left, top)
@@ -857,9 +853,9 @@ nonisolated public struct PaletteEntry: Hashable, Sendable, Identifiable {
   public var breadcrumb: PaletteBreadcrumb?
   /// Creates a palette entry.
   public init(
-    id: String, title: String, detail: String = "", symbol: String,
-    shortcut: String = "", isEnabled: Bool = true, keywords: [String] = [],
-    target: PaletteTarget, breadcrumb: PaletteBreadcrumb? = nil
+    id: String, title: String, detail: String = "", symbol: String, shortcut: String = "",
+    isEnabled: Bool = true, keywords: [String] = [], target: PaletteTarget,
+    breadcrumb: PaletteBreadcrumb? = nil
   ) {
     (self.id, self.title, self.detail, self.symbol) = (id, title, detail, symbol)
     (self.shortcut, self.isEnabled, self.keywords) = (shortcut, isEnabled, keywords)

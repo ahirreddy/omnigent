@@ -8,7 +8,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Agents tab showing the spawn tree as an indented list or interactive graph.
 public struct AgentTreePanel {
   fileprivate let state: AgentTreeState
@@ -32,8 +31,7 @@ private final class AgentPanelContent: NativeLayoutView {
   private var collapsed: Set<String> = []
   private var showsGraph = false
   private let refresh: ContentAction
-  private let pane = NativeSlot()
-  private let picker = NativeSegments(label: "View", id: "agents.view-mode")
+  private let (pane, picker) = (NativeSlot(), NativeSegments(label: "View", id: "agents.view-mode"))
   init(_ source: AgentTreePanel, in context: NativeViewContext) {
     (self.source, self.context) = (source, context)
     refresh = ContentAction(
@@ -103,7 +101,7 @@ private final class AgentPanelContent: NativeLayoutView {
       let model = AgentTreeListModel(state: state, collapsed: collapsed, open: source.actions.open)
       { [weak self] id in
         guard let self else { return }
-        if !self.collapsed.insert(id).inserted { self.collapsed.remove(id) }
+        self.collapsed.toggle(id)
         self.updatePane()
       }
       let style = AgentTreeCellStyle(environment: context)
@@ -189,8 +187,8 @@ private final class AgentRows: NativeSlot {
       first.button.configureAccessibility(id: "agents.parent", label: "Parent session")
       first.button.isEnabled = canOpen
     } else {
-      (rows.subviews.first as? NativeSlot)?.content =
-        mainRow(state.agentInfo?.name ?? "main", symbol: "cpu", in: context)
+      (rows.subviews.first as? NativeSlot)?.content = mainRow(
+        state.agentInfo?.name ?? "main", symbol: "cpu", in: context)
     }
     if children.isEmpty {
       (rows.subviews.last as? NativeSlot)?.content = contentLabel(
@@ -443,9 +441,8 @@ private final class AgentGraphView: NativeLayoutView {
     addZoom("Actual size", "1.magnifyingglass") { _ in 1 }
     show(state: state, open: open, in: context)
   }
-  private func addZoom(
-    _ title: String, _ symbol: String, _ adjust: @escaping (CGFloat) -> CGFloat
-  ) {
+  private func addZoom(_ title: String, _ symbol: String, _ adjust: @escaping (CGFloat) -> CGFloat)
+  {
     let button = ContentAction(title, symbol: symbol, iconOnly: true, in: context) { [weak self] in
       guard let self else { return }
       self.zoom = adjust(self.zoomHost.currentZoom)
@@ -481,8 +478,7 @@ private final class AgentGraphView: NativeLayoutView {
       (drawsBackground, hasHorizontalScroller, hasVerticalScroller) = (false, true, true)
       (autohidesScrollers, documentView) = (true, canvas)
     }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
     func show(
       _ state: AgentTreeState, zoom: CGFloat, open: (@MainActor (String) -> Void)?,
       environment: NativeViewContext
@@ -505,8 +501,7 @@ private final class AgentGraphView: NativeLayoutView {
   }
 #else
   private final class AgentGraphScrollHost: NativeLayoutView, UIScrollViewDelegate {
-    let scroll = UIScrollView()
-    let canvas = AgentGraphCanvasView()
+    let (scroll, canvas) = (UIScrollView(), AgentGraphCanvasView())
     var currentZoom: CGFloat { scroll.zoomScale }
     override init(frame: CGRect) {
       super.init(frame: frame)
@@ -556,8 +551,7 @@ private final class AgentGraphView: NativeLayoutView {
   }
 #endif
 private final class AgentGraphCanvasView: NativeLayoutView {
-  private var nodes: [AgentTreeNode] = []
-  private var cards: [String: AgentGraphButton] = [:]
+  private var (nodes, cards): ([AgentTreeNode], [String: AgentGraphButton]) = ([], [:])
   private var animating: [AgentGraphButton] = []
   private(set) var geometry = AgentGraphGeometry([])
   var zoom: CGFloat = 0
@@ -568,8 +562,7 @@ private final class AgentGraphCanvasView: NativeLayoutView {
     super.init(frame: frame)
     makeTransparentDrawing()
   }
-  @discardableResult
-  func show(
+  @discardableResult func show(
     _ state: AgentTreeState, open: (@MainActor (String) -> Void)?, environment: NativeViewContext
   ) -> Bool {
     let nextStyle = AgentTreeCellStyle(environment: environment)
@@ -609,9 +602,7 @@ private final class AgentGraphCanvasView: NativeLayoutView {
           guard let self, id != self.currentID else { return }
           self.open?(id)
         }
-        button.reveal = { [weak self, weak button] in
-          if let button { self?.revealCard?(button) }
-        }
+        button.reveal = { [weak self, weak button] in if let button { self?.revealCard?(button) } }
         addSubview(button)
       }
       button.place(in: frame)
@@ -649,8 +640,7 @@ final class AgentGraphButton: ContentButton {
     configurePlainPress(target: self, action: #selector(activate), transparent: true)
     configureAccessibility(role: .button, isElement: true)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
   func show(_ node: AgentTreeNode, current: Bool, canOpen: Bool, style: AgentTreeCellStyle) {
     guard
       self.node != node || self.current != current || isEnabled != canOpen || self.style != style
@@ -775,13 +765,10 @@ final class AgentGraphButton: ContentButton {
   }
 }
 private final class AgentTreeRowView: InspectorAutoRow {
-  private let highlight = NativeView(frame: .zero)
-  private let fold = ContentButton(frame: .zero)
-  private let button = InteractiveRowButton(frame: .zero)
-  private let statusTile = NativeView(frame: .zero)
+  private let (highlight, fold) = (NativeView(frame: .zero), ContentButton(frame: .zero))
+  private let (button, statusTile) = (InteractiveRowButton(frame: .zero), NativeView(frame: .zero))
   private let (statusIcon, identity) = (NativeIcon(), NativeIcon())
-  private let title = NativeLabel(lines: 1)
-  private let preview = NativeLabel(secondary: true, lines: 1)
+  private let (title, preview) = (NativeLabel(lines: 1), NativeLabel(secondary: true, lines: 1))
   private let model = NativeLabel(secondary: true, lines: 1)
   private let cost = NativeLabel(secondary: true, lines: 1)
   private let spinner = NativeSpinner(size: .mini, spinning: false)
@@ -819,8 +806,8 @@ private final class AgentTreeRowView: InspectorAutoRow {
     (model.font, cost.font) = (.monospaced(size: 10), .monospacedDigit(size: 10))
   }
   func show(
-    _ node: AgentTreeNode, current: Bool, collapsed: Bool, canOpen: Bool,
-    style: AgentTreeCellStyle, width: CGFloat = 0
+    _ node: AgentTreeNode, current: Bool, collapsed: Bool, canOpen: Bool, style: AgentTreeCellStyle,
+    width: CGFloat = 0
   ) {
     let next = Presentation(
       node: node, current: current, collapsed: collapsed, canOpen: canOpen, style: style)

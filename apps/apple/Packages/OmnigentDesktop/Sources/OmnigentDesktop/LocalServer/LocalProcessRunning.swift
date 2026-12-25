@@ -15,25 +15,17 @@ nonisolated public struct LocalProcessLaunch: Equatable, Sendable {
   /// The child's working directory.
   public var workingDirectory: URL?
   /// Creates a launch description.
-  public init(
-    executable: URL, arguments: [String], environment: [String: String],
-    workingDirectory: URL? = nil
-  ) {
-    (self.executable, self.arguments, self.environment, self.workingDirectory) =
-      (executable, arguments, environment, workingDirectory)
+  public init(executable: URL, arguments: [String], environment: [String: String], workingDirectory: URL? = nil) {
+    (self.executable, self.arguments, self.environment, self.workingDirectory) = (executable, arguments, environment, workingDirectory)
   }
   /// The command line for logs, without the environment.
-  public var commandLine: String {
-    ([executable.path] + arguments).map { $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " ")
-  }
+  public var commandLine: String { ([executable.path] + arguments).map { $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " ") }
 }
-
 /// A chunk of a child's output.
 nonisolated public struct LocalProcessOutput: Equatable, Sendable {
   /// Which pipe it came from.
   public enum Stream: Equatable, Sendable {
-    case standardOutput
-    case standardError
+    case standardOutput, standardError
     var logSource: LocalLogSource { self == .standardOutput ? .standardOutput : .standardError }
   }
   /// The pipe.
@@ -43,21 +35,11 @@ nonisolated public struct LocalProcessOutput: Equatable, Sendable {
   /// Creates a chunk.
   public init(_ stream: Stream, _ data: Data) { (self.stream, self.data) = (stream, data) }
 }
-
 /// Signals the manager sends.
 nonisolated public enum LocalProcessSignal: Equatable, Sendable {
-  case interrupt
-  case terminate
-  case kill
-  var rawValue: Int32 {
-    switch self {
-    case .interrupt: SIGINT
-    case .terminate: SIGTERM
-    case .kill: SIGKILL
-    }
-  }
+  case interrupt, terminate, kill
+  var rawValue: Int32 { self == .interrupt ? SIGINT : (self == .terminate ? SIGTERM : SIGKILL) }
 }
-
 /// Identifies one process across PID reuse: the PID and when it started.
 nonisolated public struct LocalProcessIdentity: Codable, Equatable, Sendable {
   /// The PID.
@@ -65,11 +47,8 @@ nonisolated public struct LocalProcessIdentity: Codable, Equatable, Sendable {
   /// Start time in microseconds since 1970, from the kernel.
   public var startMicroseconds: Int64
   /// Creates an identity.
-  public init(pid: Int32, startMicroseconds: Int64) {
-    (self.pid, self.startMicroseconds) = (pid, startMicroseconds)
-  }
+  public init(pid: Int32, startMicroseconds: Int64) { (self.pid, self.startMicroseconds) = (pid, startMicroseconds) }
 }
-
 /// A child the app spawned.
 nonisolated public protocol LocalProcessHandle: AnyObject, Sendable {
   var pid: Int32 { get }
@@ -77,7 +56,6 @@ nonisolated public protocol LocalProcessHandle: AnyObject, Sendable {
   func waitForExit() async -> LocalProcessExit
   func send(_ signal: LocalProcessSignal) throws(LocalServerError)
 }
-
 /// The OS operations the manager needs, behind a protocol so tests can script them.
 nonisolated public protocol LocalProcessRunning: Sendable {
   func launch(_ launch: LocalProcessLaunch) throws(LocalServerError) -> any LocalProcessHandle
@@ -86,13 +64,11 @@ nonisolated public protocol LocalProcessRunning: Sendable {
   func send(_ signal: LocalProcessSignal, toGroupOf pid: Int32) throws(LocalServerError)
   func isLoopbackPortAvailable(_ port: Int) throws(LocalServerError) -> Bool
 }
-
 /// Time for polling and backoff, behind a protocol so tests run instantly.
 nonisolated public protocol LocalServerClock: Sendable {
   var now: ContinuousClock.Instant { get }
   func sleep(for duration: Duration) async throws
 }
-
 /// The real clock.
 nonisolated public struct SystemLocalServerClock: LocalServerClock {
   /// Creates the clock.
@@ -102,7 +78,6 @@ nonisolated public struct SystemLocalServerClock: LocalServerClock {
   /// Sleeps on the continuous clock.
   public func sleep(for duration: Duration) async throws { try await Task.sleep(for: duration) }
 }
-
 /// The result of a short command run to completion.
 nonisolated public struct LocalCommandResult: Equatable, Sendable {
   /// How it ended.
@@ -113,68 +88,44 @@ nonisolated public struct LocalCommandResult: Equatable, Sendable {
   public var standardError: String
   /// Both streams for messages, trimmed.
   public var combinedOutput: String {
-    [standardOutput, standardError].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-      .filter { !$0.isEmpty }.joined(separator: "\n")
+    [standardOutput, standardError].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n")
   }
 }
-
 nonisolated enum LocalCommand {
   static func run(
-    _ launch: LocalProcessLaunch, runner: any LocalProcessRunning,
-    clock: any LocalServerClock, timeout: Duration, drainLimit: Duration = .seconds(2),
-    cancelOnDismiss: Bool = false
+    _ launch: LocalProcessLaunch, runner: any LocalProcessRunning, clock: any LocalServerClock,
+    timeout: Duration, drainLimit: Duration = .seconds(2), cancelOnDismiss: Bool = false
   ) async throws(LocalServerError) -> LocalCommandResult {
     let proc = try runner.launch(launch)
     let collector = Task {
       var (out, err) = (Data(), Data())
-      for await chunk in proc.output {
-        if chunk.stream == .standardOutput {
-          out.append(chunk.data)
-        } else {
-          err.append(chunk.data)
-        }
-      }
+      for await chunk in proc.output { if chunk.stream == .standardOutput { out.append(chunk.data) } else { err.append(chunk.data) } }
       return (out, err)
     }
     let watchdog = Task { () -> String? in
-      do { try await clock.sleep(for: timeout) } catch { return nil }
+      guard (try? await clock.sleep(for: timeout)) != nil else { return nil }
       let secs = timeout.components.seconds
       do throws(LocalServerError) {
         try proc.send(.kill)
         return "timed out after \(secs) seconds and was killed"
       } catch { return "timed out after \(secs) seconds; killing it failed: \(error.message)" }
     }
-    let exit = await withTaskCancellationHandler {
-      await proc.waitForExit()
-    } onCancel: {
+    let exit = await withTaskCancellationHandler { await proc.waitForExit() } onCancel: {
       guard cancelOnDismiss else { return }
-      do { try proc.send(.kill) } catch {
-        Logger().error("Could not cancel the local query: \(error.localizedDescription)")
-      }
+      do { try proc.send(.kill) } catch { Logger().error("Could not cancel the local query: \(error.localizedDescription)") }
     }
     watchdog.cancel()
     let timeoutProblem = await watchdog.value
     // Bound pipe drain in real time so a grandchild holding pipes open cannot hang exit.
-    let drainTimer = Task {
-      if (try? await Task.sleep(for: drainLimit)) != nil { collector.cancel() }
-    }
+    let drainTimer = Task { if (try? await Task.sleep(for: drainLimit)) != nil { collector.cancel() } }
     let (stdout, stderr) = await collector.value
     drainTimer.cancel()
-    if let timeoutProblem {
-      throw .commandFailed(command: launch.commandLine, exit: exit, output: timeoutProblem)
-    }
-    return LocalCommandResult(
-      exit: exit, standardOutput: stdout.lossyUTF8, standardError: stderr.lossyUTF8)
+    if let timeoutProblem { throw .commandFailed(command: launch.commandLine, exit: exit, output: timeoutProblem) }
+    return .init(exit: exit, standardOutput: stdout.lossyUTF8, standardError: stderr.lossyUTF8)
   }
 }
-
 /// Where a log line came from.
-nonisolated public enum LocalLogSource: Equatable, Sendable {
-  case standardOutput
-  case standardError
-  case app
-}
-
+nonisolated public enum LocalLogSource: Equatable, Sendable { case standardOutput, standardError, app }
 /// The most recent output lines of one process, for Show Server Logs.
 @Observable public final class LocalProcessLog {
   /// One line.
@@ -202,8 +153,7 @@ nonisolated public enum LocalLogSource: Equatable, Sendable {
   public init(capacity: Int = 5_000) { self.capacity = max(1, capacity) }
   /// Adds a chunk and returns the complete lines it finished.
   @discardableResult public func append(_ output: LocalProcessOutput) -> [String] {
-    var buf = partial[output.stream, default: Data()]
-    var finished: [String] = []
+    var (buf, finished) = (partial[output.stream, default: Data()], [String]())
     buf.append(output.data)
     while let newline = buf.firstIndex(of: UInt8(ascii: "\n")) {
       finished.append(Self.clean(buf[buf.startIndex..<newline]))
@@ -214,14 +164,12 @@ nonisolated public enum LocalLogSource: Equatable, Sendable {
       buf = Data()
     }
     partial[output.stream] = buf
-    for text in finished { add(text, source: output.stream.logSource) }
+    finished.forEach { add($0, source: output.stream.logSource) }
     return finished
   }
   /// Emits any unterminated text, for when the process exits.
   public func flush() {
-    for (stream, data) in partial where !data.isEmpty {
-      add(Self.clean(data), source: stream.logSource)
-    }
+    for (stream, data) in partial where !data.isEmpty { add(Self.clean(data), source: stream.logSource) }
     partial = [:]
   }
   /// Adds an app event, such as "Started" or "Exited with status 1".
@@ -229,22 +177,17 @@ nonisolated public enum LocalLogSource: Equatable, Sendable {
   /// Removes every line.
   public func clear() { (lines, droppedLineCount, partial) = ([], 0, [:]) }
   /// The last `count` process lines, for error messages.
-  public func lastProcessLines(_ count: Int) -> [String] {
-    lines.lazy.filter { $0.source != .app }.suffix(count).map(\.text)
-  }
+  public func lastProcessLines(_ count: Int) -> [String] { lines.lazy.filter { $0.source != .app }.suffix(count).map(\.text) }
   /// Every kept line as plain text, for copying.
-  public var text: String {
-    lines.map { $0.source == .app ? "[Omnigent] \($0.text)" : $0.text }.joined(separator: "\n")
-  }
+  public var text: String { lines.map { $0.source == .app ? "[Omnigent] \($0.text)" : $0.text }.joined(separator: "\n") }
   private func add(_ text: String, source: LocalLogSource) {
     lines.append(Line(id: nextID, date: Date(), source: source, text: text))
     nextID += 1
     // Trim in batches so a busy log does not shift the array on every line.
-    if lines.count > capacity + capacity / 10 {
-      let excess = lines.count - capacity
-      lines.removeFirst(excess)
-      droppedLineCount += excess
-    }
+    guard lines.count > capacity + capacity / 10 else { return }
+    let excess = lines.count - capacity
+    lines.removeFirst(excess)
+    droppedLineCount += excess
   }
   static func clean(_ bytes: Data) -> String {
     var text = bytes.lossyUTF8
@@ -266,25 +209,19 @@ nonisolated public enum LocalLogSource: Equatable, Sendable {
     return res
   }
 }
-
 nonisolated extension Data {
   var lossyUTF8: String {
     // swiftlint:disable:next optional_data_string_conversion
     String(decoding: self, as: UTF8.self)
   }
 }
-
 /// Runs local processes with `posix_spawn`.
 nonisolated public struct PosixSpawnProcessRunner: LocalProcessRunning {
-  var makePipe: @Sendable () throws(LocalServerError) -> OutputPipe = {
-    () throws(LocalServerError) in try OutputPipe()
-  }
+  var makePipe: @Sendable () throws(LocalServerError) -> OutputPipe = { () throws(LocalServerError) in try OutputPipe() }
   /// Creates the runner.
   public init() {}
   /// Spawns a process in its own process group with both output pipes captured.
-  public func launch(_ launch: LocalProcessLaunch) throws(LocalServerError)
-    -> any LocalProcessHandle
-  {
+  public func launch(_ launch: LocalProcessLaunch) throws(LocalServerError) -> any LocalProcessHandle {
     let stdout = try makePipe()
     var (stderr, handedOff): (OutputPipe?, Bool) = (nil, false)
     defer {
@@ -305,24 +242,16 @@ nonisolated public struct PosixSpawnProcessRunner: LocalProcessRunning {
   public func identity(of pid: Int32) -> LocalProcessIdentity? {
     guard pid > 0 else { return nil }
     var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-    var info = unsafe kinfo_proc()
-    var size = unsafe MemoryLayout<kinfo_proc>.stride
+    var (info, size) = (unsafe kinfo_proc(), unsafe MemoryLayout<kinfo_proc>.stride)
     // A missing PID succeeds with size 0.
-    guard unsafe sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0,
-      unsafe info.kp_proc.p_stat != SZOMB
-    else { return nil }
+    guard unsafe sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0, unsafe info.kp_proc.p_stat != SZOMB else { return nil }
     let start = unsafe info.kp_proc.p_un.__p_starttime
-    return LocalProcessIdentity(
-      pid: pid, startMicroseconds: Int64(start.tv_sec) * 1_000_000 + Int64(start.tv_usec))
+    return .init(pid: pid, startMicroseconds: Int64(start.tv_sec) * 1_000_000 + Int64(start.tv_usec))
   }
   /// Returns once a process the app did not spawn exits, using a kqueue process source.
   public func waitForExit(ofUnrelated pid: Int32) async {
     let watch = UnrelatedExitWatch(pid: pid)
-    await withTaskCancellationHandler {
-      await watch.wait(isAlive: { identity(of: pid) != nil })
-    } onCancel: {
-      watch.finish()
-    }
+    await withTaskCancellationHandler { await watch.wait(isAlive: { identity(of: pid) != nil }) } onCancel: { watch.finish() }
   }
   /// Signals the process group led by `pid`, or the process alone when it leads no group.
   public func send(_ signal: LocalProcessSignal, toGroupOf pid: Int32) throws(LocalServerError) {
@@ -332,8 +261,7 @@ nonisolated public struct PosixSpawnProcessRunner: LocalProcessRunning {
     if killpg(pid, signalNumber) == 0 { return }
     let err = errno
     if err == ESRCH, Darwin.kill(pid, signalNumber) == 0 || errno == ESRCH { return }
-    throw .commandFailed(
-      command: "kill -\(signalNumber) \(pid)", exit: nil, output: Errno.describe(err))
+    throw .commandFailed(command: "kill -\(signalNumber) \(pid)", exit: nil, output: Errno.describe(err))
   }
   /// Whether `127.0.0.1:port` can be bound now, with `SO_REUSEADDR` as uvicorn binds.
   public func isLoopbackPortAvailable(_ port: Int) throws(LocalServerError) -> Bool {
@@ -344,8 +272,7 @@ nonisolated public struct PosixSpawnProcessRunner: LocalProcessRunning {
     var addr = sockaddr_in()
     (addr.sin_len, addr.sin_family, addr.sin_port, addr.sin_addr.s_addr) = (
       UInt8(MemoryLayout<sockaddr_in>.size), sa_family_t(AF_INET),
-      in_port_t(UInt16(clamping: port).bigEndian), INADDR_LOOPBACK.bigEndian
-    )
+      in_port_t(UInt16(clamping: port).bigEndian), INADDR_LOOPBACK.bigEndian)
     return withUnsafePointer(to: &addr) { ptr in
       unsafe ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
         unsafe bind(sock, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
@@ -354,63 +281,46 @@ nonisolated public struct PosixSpawnProcessRunner: LocalProcessRunning {
   }
   static func allowAddressReuse(on socketFD: Int32) throws(LocalServerError) {
     var reuse: Int32 = 1
-    let len = socklen_t(MemoryLayout<Int32>.size)
-    guard unsafe setsockopt(socketFD, SOL_SOCKET, SO_REUSEADDR, &reuse, len) == 0 else {
+    guard unsafe setsockopt(socketFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
       throw .spawnSetupFailed("setsockopt: \(Errno.describe(errno))")
     }
   }
   static func check(_ step: String, _ status: Int32) throws(LocalServerError) {
     if status != 0 { throw .spawnSetupFailed("\(step): \(Errno.describe(status))") }
   }
-  private static func spawn(_ launch: LocalProcessLaunch, stdout: Int32, stderr: Int32)
-    throws(LocalServerError) -> pid_t
-  {
+  private static func spawn(_ launch: LocalProcessLaunch, stdout: Int32, stderr: Int32) throws(LocalServerError) -> pid_t {
     var (actions, attrs): (posix_spawn_file_actions_t?, posix_spawnattr_t?) = (nil, nil)
     try check("posix_spawn_file_actions_init", unsafe posix_spawn_file_actions_init(&actions))
     defer { unsafe posix_spawn_file_actions_destroy(&actions) }
     try check("posix_spawnattr_init", unsafe posix_spawnattr_init(&attrs))
     defer { unsafe posix_spawnattr_destroy(&attrs) }
-    let flags =
-      POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK
-      | POSIX_SPAWN_CLOEXEC_DEFAULT
+    let flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT
     var (emptyMask, allSigs) = (sigset_t(), sigset_t())
     unsafe sigemptyset(&emptyMask)
     unsafe sigfillset(&allSigs)
-    try check(
-      "open /dev/null",
-      unsafe posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0))
+    try check("open /dev/null", unsafe posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0))
     try check("dup2 stdout", unsafe posix_spawn_file_actions_adddup2(&actions, stdout, 1))
     try check("dup2 stderr", unsafe posix_spawn_file_actions_adddup2(&actions, stderr, 2))
     try check("setflags", unsafe posix_spawnattr_setflags(&attrs, Int16(flags)))
     try check("setpgroup", unsafe posix_spawnattr_setpgroup(&attrs, 0))
     try check("setsigmask", unsafe posix_spawnattr_setsigmask(&attrs, &emptyMask))
     try check("setsigdefault", unsafe posix_spawnattr_setsigdefault(&attrs, &allSigs))
-    if let dir = launch.workingDirectory {
-      try check("chdir", unsafe posix_spawn_file_actions_addchdir(&actions, dir.path))
-    }
+    if let dir = launch.workingDirectory { try check("chdir", unsafe posix_spawn_file_actions_addchdir(&actions, dir.path)) }
     let argv = [launch.executable.path] + launch.arguments
     let envp = launch.environment.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
     var pid: pid_t = 0
     let status = unsafe CStringArray.with(argv) { argvPtr in
-      unsafe CStringArray.with(envp) { envPtr in
-        unsafe posix_spawn(&pid, launch.executable.path, &actions, &attrs, argvPtr, envPtr)
-      }
+      unsafe CStringArray.with(envp) { unsafe posix_spawn(&pid, launch.executable.path, &actions, &attrs, argvPtr, $0) }
     }
     guard status == 0 else { throw .spawnFailed(executable: launch.executable.path, errno: status) }
     return pid
   }
 }
-
 nonisolated enum Errno {
-  static func describe(_ code: Int32) -> String {
-    "\(unsafe String(cString: strerror(code))) (errno \(code))"
-  }
+  static func describe(_ code: Int32) -> String { "\(unsafe String(cString: strerror(code))) (errno \(code))" }
 }
-
 nonisolated enum CStringArray {
-  static func with<Result>(
-    _ strings: [String], _ body: (UnsafePointer<UnsafeMutablePointer<CChar>?>) -> Result
-  ) -> Result {
+  static func with<Result>(_ strings: [String], _ body: (UnsafePointer<UnsafeMutablePointer<CChar>?>) -> Result) -> Result {
     let ptrs: [UnsafeMutablePointer<CChar>?] = unsafe strings.map { unsafe strdup($0) } + [nil]
     defer { for unsafe ptr in unsafe ptrs { unsafe free(ptr) } }
     return ptrs.withUnsafeBufferPointer {
@@ -419,13 +329,9 @@ nonisolated enum CStringArray {
     }
   }
 }
-
 nonisolated struct OutputPipe {
-  let readEnd: Int32
-  let writeEnd: Int32
-  init(markCloseOnExec: (Int32) -> Int32 = { fcntl($0, F_SETFD, FD_CLOEXEC) == 0 ? 0 : errno })
-    throws(LocalServerError)
-  {
+  let readEnd: Int32, writeEnd: Int32
+  init(markCloseOnExec: (Int32) -> Int32 = { fcntl($0, F_SETFD, FD_CLOEXEC) == 0 ? 0 : errno }) throws(LocalServerError) {
     var fds: [Int32] = [-1, -1]
     guard unsafe pipe(&fds) == 0 else { throw .spawnSetupFailed("pipe: \(Errno.describe(errno))") }
     (readEnd, writeEnd) = (fds[0], fds[1])
@@ -436,35 +342,22 @@ nonisolated struct OutputPipe {
       throw .spawnSetupFailed("fcntl FD_CLOEXEC: \(Errno.describe(code))")
     }
   }
-  func closeBoth() {
-    close(readEnd)
-    close(writeEnd)
-  }
+  func closeBoth() { _ = (close(readEnd), close(writeEnd)) }
 }
-
 nonisolated final class SpawnedProcess: LocalProcessHandle {
-  private enum ExitState {
-    case running(waiters: [CheckedContinuation<LocalProcessExit, Never>])
-    case exited(LocalProcessExit)
-  }
-  let pid: Int32
-  let output: AsyncStream<LocalProcessOutput>
+  private enum ExitState { case running(waiters: [CheckedContinuation<LocalProcessExit, Never>]), exited(LocalProcessExit) }
+  let pid: Int32, output: AsyncStream<LocalProcessOutput>
   private let state = Mutex(ExitState.running(waiters: []))
   init(pid: Int32, stdout: Int32, stderr: Int32) {
     self.pid = pid
     let (stream, cont) = AsyncStream.makeStream(of: LocalProcessOutput.self)
-    output = stream
     let openPipes = Mutex(2)
-    for (desc, kind) in [
-      (stdout, LocalProcessOutput.Stream.standardOutput), (stderr, .standardError),
-    ] {
+    output = stream
+    for (desc, kind) in [(stdout, LocalProcessOutput.Stream.standardOutput), (stderr, .standardError)] {
       Thread.detachNewThread {
         Self.drain(desc, kind, into: cont)
-        let rem = openPipes.withLock {
-          $0 -= 1
-          return $0
-        }
-        if rem == 0 { cont.finish() }
+        if openPipes.withLock({ $0 -= 1
+          return $0 }) == 0 { cont.finish() }
       }
     }
     Thread.detachNewThread { [self] in
@@ -474,7 +367,7 @@ nonisolated final class SpawnedProcess: LocalProcessHandle {
         cur = .exited(exit)
         return list
       }
-      for waiter in waiters { waiter.resume(returning: exit) }
+      waiters.forEach { $0.resume(returning: exit) }
     }
   }
   func waitForExit() async -> LocalProcessExit {
@@ -491,33 +384,23 @@ nonisolated final class SpawnedProcess: LocalProcessHandle {
       if let done { cont.resume(returning: done) }
     }
   }
-  func send(_ signal: LocalProcessSignal) throws(LocalServerError) {
-    try send(signalNumber: signal.rawValue)
-  }
+  func send(_ signal: LocalProcessSignal) throws(LocalServerError) { try send(signalNumber: signal.rawValue) }
   func send(signalNumber: Int32) throws(LocalServerError) {
     // Held across `killpg` so the reaper cannot mark the exit (freeing the PID) mid-signal.
     let err = state.withLock { cur -> Int32? in
       guard case .running = cur else { return nil }
       return killpg(pid, signalNumber) == 0 || errno == ESRCH ? nil : errno
     }
-    if let err {
-      throw .commandFailed(
-        command: "kill -\(signalNumber) -\(pid)", exit: nil, output: Errno.describe(err))
-    }
+    if let err { throw .commandFailed(command: "kill -\(signalNumber) -\(pid)", exit: nil, output: Errno.describe(err)) }
   }
-  static func drain(
-    _ desc: Int32, _ kind: LocalProcessOutput.Stream,
-    into cont: AsyncStream<LocalProcessOutput>.Continuation
-  ) {
+  static func drain(_ desc: Int32, _ kind: LocalProcessOutput.Stream, into cont: AsyncStream<LocalProcessOutput>.Continuation) {
     defer { close(desc) }
     var (buf, count) = ([UInt8](repeating: 0, count: 16_384), 0)
     repeat {
       count = buf.withUnsafeMutableBytes { unsafe read(desc, $0.baseAddress, $0.count) }
-      if count > 0 {
-        cont.yield(LocalProcessOutput(kind, Data(buf[0..<count])))
-      } else if count < 0, errno != EINTR {
-        let msg = "[Omnigent] Reading the process output failed: \(Errno.describe(errno))\n"
-        cont.yield(LocalProcessOutput(kind, Data(msg.utf8)))
+      if count > 0 { cont.yield(LocalProcessOutput(kind, Data(buf[0..<count]))) }
+      else if count < 0, errno != EINTR {
+        cont.yield(LocalProcessOutput(kind, Data("[Omnigent] Reading the process output failed: \(Errno.describe(errno))\n".utf8)))
         return
       }
     } while count != 0
@@ -534,26 +417,22 @@ nonisolated final class SpawnedProcess: LocalProcessHandle {
     return sig == 0 ? .exited((status >> 8) & 0xff) : .signaled(sig)
   }
 }
-
 nonisolated final class UnrelatedExitWatch: Sendable {
-  private struct State {
-    var continuation: CheckedContinuation<Void, Never>?
-    var source: (any DispatchSourceProcess)?
-    var finished = false
-  }
-  private let pid: Int32
-  private let state = Mutex(State())
+  private struct State { var continuation: CheckedContinuation<Void, Never>?, source: (any DispatchSourceProcess)?, finished = false }
+  private let pid: Int32, state = Mutex(State())
   init(pid: Int32) { self.pid = pid }
   func wait(isAlive: @escaping @Sendable () -> Bool) async {
     await withCheckedContinuation { cont in
       let armed = state.withLock { cur -> (any DispatchSourceProcess)? in
         if cur.finished { return nil }
-        let src = DispatchSource.makeProcessSource(
-          identifier: pid, eventMask: .exit, queue: .global(qos: .utility))
+        let src = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .global(qos: .utility))
         (cur.continuation, cur.source) = (cont, src)
         return src
       }
-      guard let src = armed else { return cont.resume() }
+      guard let src = armed else {
+        cont.resume()
+        return
+      }
       src.setEventHandler { [self] in finish() }
       src.resume()
       // kqueue cannot watch a process that already exited, so check after arming.

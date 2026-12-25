@@ -2,9 +2,7 @@ public import Foundation
 
 /// The terminal's light or dark choice.
 public enum TerminalThemeMode: String, Hashable, Sendable, CaseIterable {
-  case auto
-  case light
-  case dark
+  case auto, light, dark
   /// The device-local key, shared with Settings › Appearance.
   public static let key = "omnigent:terminal-theme"
   /// The stored mode; anything the web would not write is `auto`, as on the web.
@@ -17,9 +15,7 @@ public enum TerminalThemeMode: String, Hashable, Sendable, CaseIterable {
 
 /// What happens when a terminal program copies text to the clipboard.
 public enum TerminalClipboardPolicy: String, CaseIterable, Identifiable, Sendable {
-  case ask
-  case allow
-  case block
+  case ask, allow, block
   /// The `UserDefaults` key.
   public static let key = "omnigent:terminal-clipboard"
   /// The stored policy; ``ask`` when unset or unreadable.
@@ -58,18 +54,15 @@ public enum TerminalPreferences {
   public static let smoothScrollingKey = "omnigent.terminal.smoothScrolling"
   /// The font sizes Settings offers.
   public static let fontSizes: ClosedRange<Double> = 8...48
-
   /// Whether smooth terminal scrolling is currently enabled (defaults to `true`).
   public static func smoothScrollingEnabled(in defaults: UserDefaults = .standard) -> Bool {
     defaults.object(forKey: smoothScrollingKey) as? Bool ?? true
   }
-
   /// `base` with the stored settings and terminal theme applied.
   public static func load(
     over base: TerminalAppearance, defaults: UserDefaults = .standard
   ) -> TerminalAppearance {
     var appearance = base
-    // Complete profile seeds controls on selection; saved control values restore separately.
     if let raw = defaults.string(forKey: presetKey) {
       appearance.preset = TerminalPreset(rawValue: raw) ?? .iTerm2
     }
@@ -88,11 +81,10 @@ public enum TerminalPreferences {
     if let val = defaults.object(forKey: optionAsAltKey) as? Bool { appearance.optionAsAlt = val }
     if let val = defaults.object(forKey: cursorBlinkKey) as? Bool { appearance.cursorBlink = val }
     appearance.smoothScrolling = smoothScrollingEnabled(in: defaults)
-    let mode = TerminalThemeMode(stored: defaults.string(forKey: TerminalThemeMode.key))
-    appearance.colorScheme = mode.resolved(app: base.colorScheme)
+    appearance.colorScheme = TerminalThemeMode(stored: defaults.string(forKey: TerminalThemeMode.key))
+      .resolved(app: base.colorScheme)
     return appearance
   }
-
   /// Stores the settings of `appearance` that differ from what is stored.
   public static func save(_ appearance: TerminalAppearance, defaults: UserDefaults = .standard) {
     store(appearance.preset.rawValue, presetKey, defaults)
@@ -108,13 +100,11 @@ public enum TerminalPreferences {
     store(appearance.cursorBlink, cursorBlinkKey, defaults)
     store(appearance.smoothScrolling, smoothScrollingKey, defaults)
   }
-
   private static func store<Value: Equatable>(
     _ value: Value, _ key: String, _ defaults: UserDefaults
   ) {
     if defaults.object(forKey: key) as? Value != value { defaults.set(value, forKey: key) }
   }
-
   /// Keep the runtime's current light/dark mode when an open settings pane edits a preset.
   public static func merge(_ edited: TerminalAppearance, into current: TerminalAppearance)
     -> TerminalAppearance

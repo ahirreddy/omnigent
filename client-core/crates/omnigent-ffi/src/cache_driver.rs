@@ -121,6 +121,24 @@ impl Engine {
         }
     }
 
+    fn set_offline(&mut self, server_url: &str) {
+        self.saved.offline = Some(server_url.to_owned());
+        self.emit(CoreEvent::OfflineChanged {
+            server_url: Some(server_url.to_owned()),
+        });
+    }
+
+    fn restore_open_saved(&mut self, report_offline: bool) {
+        for id in self.open_ids() {
+            if let Some(applied) = self.restore_saved(&id) {
+                self.publish(&id, applied);
+            }
+            if report_offline {
+                self.report_session_offline(&id);
+            }
+        }
+    }
+
     fn enter_saved(&mut self, server_url: &str, expected_user_id: Option<&str>, offline: bool) {
         if !offline && self.saved.offline.is_some() {
             return;
@@ -133,10 +151,7 @@ impl Engine {
         if shown {
             if scope.is_some() && self.saved.scope == scope {
                 if offline && self.saved.early.is_some() {
-                    self.saved.offline = Some(server_url.to_owned());
-                    self.emit(CoreEvent::OfflineChanged {
-                        server_url: Some(server_url.to_owned()),
-                    });
+                    self.set_offline(server_url);
                     self.leave_early();
                     self.report_all_offline();
                 }
@@ -153,10 +168,7 @@ impl Engine {
             return;
         };
         if offline {
-            self.saved.offline = Some(server_url.to_owned());
-            self.emit(CoreEvent::OfflineChanged {
-                server_url: Some(server_url.to_owned()),
-            });
+            self.set_offline(server_url);
         } else {
             self.saved.early = Some(server_url.to_owned());
             self.emit(CoreEvent::SavedListShown {
@@ -204,12 +216,7 @@ impl Engine {
         self.saved.list = Some(list);
         let projects = self.saved.projects.clone();
         self.show_saved_list(summaries, projects.as_ref());
-        for id in self.open_ids() {
-            if let Some(applied) = self.restore_saved(&id) {
-                self.publish(&id, applied);
-            }
-            self.report_session_offline(&id);
-        }
+        self.restore_open_saved(true);
     }
 
     pub(crate) fn leave_early(&mut self) {
@@ -283,11 +290,7 @@ impl Engine {
             self.restore_read_marks();
         }
         cache.save_last_account(&scope, self.host.unix_ms());
-        for id in self.open_ids() {
-            if let Some(applied) = self.restore_saved(&id) {
-                self.publish(&id, applied);
-            }
-        }
+        self.restore_open_saved(false);
     }
 
     fn drop_saved_rows(&mut self) {

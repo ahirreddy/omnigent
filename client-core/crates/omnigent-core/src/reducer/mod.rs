@@ -36,9 +36,9 @@ pub use state::{
     TurnStatus, WorkspaceFileAccess,
 };
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ReducerError => "Why an event could not be applied. The reducer state is unchanged." {
-        #[error("could not decode stream event: {0}")] Decode(#[from] DecodeError) => "The event payload does not decode (a known type with a broken shape).",
-        #[error("could not present committed item: {0}")] Projection(#[from] ProjectionError) => "A committed item cannot be shown.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ReducerError {
+        #[error("could not decode stream event: {0}")] Decode(#[from] DecodeError),
+        #[error("could not present committed item: {0}")] Projection(#[from] ProjectionError)
     }
 }
 const TASK_STATUS_ALIAS: &str = ".TaskStatus.";

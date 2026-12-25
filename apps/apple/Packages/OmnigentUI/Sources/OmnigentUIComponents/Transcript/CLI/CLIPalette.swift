@@ -25,9 +25,9 @@ nonisolated struct TerminalScheme: Hashable, Sendable {
   var marker: SRGB
   var failure: SRGB
   init(
-    _ background: UInt32, _ foreground: UInt32, dim: UInt32, heading: UInt32, emphasis: UInt32,
-    code: UInt32, link: UInt32, path: UInt32, quote: UInt32, strong: UInt32, marker: UInt32,
-    failure: UInt32, isDisplayP3: Bool = false
+    _ background: UInt32, _ foreground: UInt32, _ dim: UInt32, _ heading: UInt32,
+    _ emphasis: UInt32, _ code: UInt32, _ link: UInt32, _ path: UInt32, _ quote: UInt32,
+    _ strong: UInt32, _ marker: UInt32, _ failure: UInt32, isDisplayP3: Bool = false
   ) {
     func hex(_ value: UInt32) -> SRGB { SRGB(hex: value, isDisplayP3: isDisplayP3) }
     (self.background, self.foreground, self.dim, self.heading) = (
@@ -57,80 +57,65 @@ nonisolated struct TerminalScheme: Hashable, Sendable {
       $0.dark.link == theme.dark.link && $0.light.link == theme.light.link
     }?.id ?? OmnigentTheme.omni.id
   }
-
   // swiftlint:disable:next function_body_length cyclomatic_complexity
   private static func scheme(id: String, dark: Bool) -> Self {
     switch (id, dark) {
     case ("nord", true):
       Self(
-        0x0E2A35, 0x869496, dim: 0x616B6D, heading: 0xEFB68E, emphasis: 0xE590A8, code: 0xB3E1A7,
-        link: 0x92B3F4, path: 0x73A6F2, quote: 0xEDC4E5, strong: 0xF5E3B5, marker: 0xA5E0D5,
-        failure: 0xE5737F, isDisplayP3: true)
+        0x0E2A35, 0x869496, 0x616B6D, 0xEFB68E, 0xE590A8, 0xB3E1A7, 0x92B3F4, 0x73A6F2, 0xEDC4E5,
+        0xF5E3B5, 0xA5E0D5, 0xE5737F, isDisplayP3: true)
     case ("nord", false):
       Self(
-        0xECEFF4, 0x4C566A, dim: 0x7B8394, heading: 0xB4602F, emphasis: 0xA3497A, code: 0x4E7A3A,
-        link: 0x355E86, path: 0x2F5F8F, quote: 0x7D5F8E, strong: 0x8A6A1E, marker: 0x3A7C80,
-        failure: 0xBF616A)
+        0xECEFF4, 0x4C566A, 0x7B8394, 0xB4602F, 0xA3497A, 0x4E7A3A, 0x355E86, 0x2F5F8F, 0x7D5F8E,
+        0x8A6A1E, 0x3A7C80, 0xBF616A)
     case ("dracula", true):
       Self(
-        0x282A36, 0xD7D8DC, dim: 0x6272A4, heading: 0xFFB86C, emphasis: 0xFF79C6, code: 0x50FA7B,
-        link: 0xBE95F9, path: 0x8BE9FD, quote: 0xD6BCFA, strong: 0xF1FA8C, marker: 0x8BE9FD,
-        failure: 0xFF5555)
+        0x282A36, 0xD7D8DC, 0x6272A4, 0xFFB86C, 0xFF79C6, 0x50FA7B, 0xBE95F9, 0x8BE9FD, 0xD6BCFA,
+        0xF1FA8C, 0x8BE9FD, 0xFF5555)
     case ("dracula", false):
       Self(
-        0xF7F5FD, 0x2A2734, dim: 0x6C664B, heading: 0xA34D14, emphasis: 0xA3144D, code: 0x14710A,
-        link: 0x7C3AED, path: 0x036A96, quote: 0x644AC9, strong: 0x846E15, marker: 0x036A96,
-        failure: 0xCB3A2A)
+        0xF7F5FD, 0x2A2734, 0x6C664B, 0xA34D14, 0xA3144D, 0x14710A, 0x7C3AED, 0x036A96, 0x644AC9,
+        0x846E15, 0x036A96, 0xCB3A2A)
     case ("github", true):
       Self(
-        0x0D1117, 0xC9D1D9, dim: 0x8B949E, heading: 0xFFA657, emphasis: 0xD2A8FF, code: 0x7EE787,
-        link: 0x58A6FF, path: 0x79C0FF, quote: 0xD2A8FF, strong: 0xE3B341, marker: 0x39C5CF,
-        failure: 0xFF7B72)
+        0x0D1117, 0xC9D1D9, 0x8B949E, 0xFFA657, 0xD2A8FF, 0x7EE787, 0x58A6FF, 0x79C0FF, 0xD2A8FF,
+        0xE3B341, 0x39C5CF, 0xFF7B72)
     case ("github", false):
       Self(
-        0xF6F8FA, 0x1F2328, dim: 0x59636E, heading: 0x953800, emphasis: 0x8250DF, code: 0x116329,
-        link: 0x0969DA, path: 0x0550AE, quote: 0x6639BA, strong: 0x7D4E00, marker: 0x1B7C83,
-        failure: 0xCF222E)
+        0xF6F8FA, 0x1F2328, 0x59636E, 0x953800, 0x8250DF, 0x116329, 0x0969DA, 0x0550AE, 0x6639BA,
+        0x7D4E00, 0x1B7C83, 0xCF222E)
     case ("catppuccin", true):
       Self(
-        0x1E1E2E, 0xBAC2DE, dim: 0x7F849C, heading: 0xFAB387, emphasis: 0xF5C2E7, code: 0xA6E3A1,
-        link: 0x89B4FA, path: 0x74C7EC, quote: 0xB4BEFE, strong: 0xF9E2AF, marker: 0x94E2D5,
-        failure: 0xF38BA8)
+        0x1E1E2E, 0xBAC2DE, 0x7F849C, 0xFAB387, 0xF5C2E7, 0xA6E3A1, 0x89B4FA, 0x74C7EC, 0xB4BEFE,
+        0xF9E2AF, 0x94E2D5, 0xF38BA8)
     case ("catppuccin", false):
       Self(
-        0xEFF1F5, 0x4C4F69, dim: 0x7C7F93, heading: 0xFE640B, emphasis: 0xEA76CB, code: 0x40A02B,
-        link: 0x1E66F5, path: 0x209FB5, quote: 0x8839EF, strong: 0xDF8E1D, marker: 0x179299,
-        failure: 0xD20F39)
+        0xEFF1F5, 0x4C4F69, 0x7C7F93, 0xFE640B, 0xEA76CB, 0x40A02B, 0x1E66F5, 0x209FB5, 0x8839EF,
+        0xDF8E1D, 0x179299, 0xD20F39)
     case ("gruvbox", true):
       Self(
-        0x282828, 0xD5C4A1, dim: 0x928374, heading: 0xFE8019, emphasis: 0xD3869B, code: 0xB8BB26,
-        link: 0x83A598, path: 0x83A598, quote: 0xD3869B, strong: 0xFABD2F, marker: 0x8EC07C,
-        failure: 0xFB4934)
+        0x282828, 0xD5C4A1, 0x928374, 0xFE8019, 0xD3869B, 0xB8BB26, 0x83A598, 0x83A598, 0xD3869B,
+        0xFABD2F, 0x8EC07C, 0xFB4934)
     case ("gruvbox", false):
       Self(
-        0xFBF1C7, 0x3C3836, dim: 0x7C6F64, heading: 0xAF3A03, emphasis: 0x8F3F71, code: 0x79740E,
-        link: 0x076678, path: 0x076678, quote: 0x8F3F71, strong: 0xB57614, marker: 0x427B58,
-        failure: 0x9D0006)
+        0xFBF1C7, 0x3C3836, 0x7C6F64, 0xAF3A03, 0x8F3F71, 0x79740E, 0x076678, 0x076678, 0x8F3F71,
+        0xB57614, 0x427B58, 0x9D0006)
     case ("solarized", true):
       Self(
-        0x002B36, 0x839496, dim: 0x586E75, heading: 0xCB4B16, emphasis: 0xD33682, code: 0x859900,
-        link: 0x268BD2, path: 0x268BD2, quote: 0x6C71C4, strong: 0xB58900, marker: 0x2AA198,
-        failure: 0xDC322F)
+        0x002B36, 0x839496, 0x586E75, 0xCB4B16, 0xD33682, 0x859900, 0x268BD2, 0x268BD2, 0x6C71C4,
+        0xB58900, 0x2AA198, 0xDC322F)
     case ("solarized", false):
       Self(
-        0xFDF6E3, 0x586E75, dim: 0x839496, heading: 0xCB4B16, emphasis: 0xD33682, code: 0x859900,
-        link: 0x268BD2, path: 0x268BD2, quote: 0x6C71C4, strong: 0xB58900, marker: 0x2AA198,
-        failure: 0xDC322F)
+        0xFDF6E3, 0x586E75, 0x839496, 0xCB4B16, 0xD33682, 0x859900, 0x268BD2, 0x268BD2, 0x6C71C4,
+        0xB58900, 0x2AA198, 0xDC322F)
     case (_, true):
       Self(
-        0x0E0B19, 0xC4BFD3, dim: 0x6F6884, heading: 0xF5A97F, emphasis: 0xF07AB0, code: 0x9EE6A8,
-        link: 0x72B7F5, path: 0x8AB4F8, quote: 0xC9A7F0, strong: 0xF3E3B5, marker: 0x8FE3D6,
-        failure: 0xE65B77)
+        0x0E0B19, 0xC4BFD3, 0x6F6884, 0xF5A97F, 0xF07AB0, 0x9EE6A8, 0x72B7F5, 0x8AB4F8, 0xC9A7F0,
+        0xF3E3B5, 0x8FE3D6, 0xE65B77)
     case (_, false):
       Self(
-        0xFFFFFF, 0x2B2838, dim: 0x6E6A7C, heading: 0xB4501A, emphasis: 0xC42C72, code: 0x1E7A3A,
-        link: 0x1967B5, path: 0x1D5FA8, quote: 0x7A3FB0, strong: 0x7A5A00, marker: 0x0F7C74,
-        failure: 0xC8324C)
+        0xFFFFFF, 0x2B2838, 0x6E6A7C, 0xB4501A, 0xC42C72, 0x1E7A3A, 0x1967B5, 0x1D5FA8, 0x7A3FB0,
+        0x7A5A00, 0x0F7C74, 0xC8324C)
     }
   }
 }
@@ -222,7 +207,6 @@ nonisolated public struct CLIPalette: Hashable, Sendable {
     return band
   }
 }
-
 extension NativeViewContext {
   private enum CLIKey: NativeContextKey { static let defaultValue = CLIPalette.fallback }
   var cliPalette: CLIPalette {
@@ -235,7 +219,6 @@ extension NativeViewContext {
     omnigentTheme = CLIPaletteCache.canvasTheme(omnigentTheme, palette: cliPalette, dark: isDark)
   }
 }
-
 @MainActor enum CLIPaletteCache {
   private struct Key: Hashable {
     let theme: OmnigentTheme
@@ -264,7 +247,6 @@ extension NativeViewContext {
     return canvasTheme
   }
 }
-
 extension CLIPalette {
   func canvasTheme(_ theme: OmnigentTheme, dark: Bool) -> OmnigentTheme {
     var copy = theme
@@ -274,7 +256,6 @@ extension CLIPalette {
     return copy
   }
 }
-
 nonisolated struct SRGB: Hashable, Sendable, CustomStringConvertible {
   var red: Double
   var green: Double
@@ -350,11 +331,9 @@ nonisolated struct SRGB: Hashable, Sendable, CustomStringConvertible {
     return preferred
   }
 }
-
 extension CLIPalette {
   static let fallback = Self(theme: .omni, dark: true, increasedContrast: false)
 }
-
 struct CLIFontSize {
   let points: CGFloat
   init(_ context: NativeViewContext) {
@@ -369,7 +348,6 @@ struct CLIFontSize {
   var line: CGFloat { lineHeight + lineSpacing }
   var blankLine: CGFloat { line + lineSpacing }
 }
-
 struct TranscriptColumnInsets {
   let leading: CGFloat
   let trailing: CGFloat
@@ -385,7 +363,6 @@ struct TranscriptColumnInsets {
     trailing = hasHinge ? Theme.Spacing.small : gutter
   }
 }
-
 nonisolated enum CLIMetrics {
   @MainActor static func gutter(points: CGFloat, layoutWidth: LayoutWidth) -> CGFloat {
     let markers = points * CLIFontSize.characterRatio * CGFloat(markerColumns)
@@ -397,7 +374,6 @@ nonisolated enum CLIMetrics {
   static let bandPadding: CGFloat = 14
   static let markerColumns = 2
 }
-
 struct TranscriptTableCLIColumn: Equatable {
   let leading: CGFloat
   let width: CGFloat
@@ -425,7 +401,6 @@ struct TranscriptTableCLIColumn: Equatable {
     width = content
   }
 }
-
 nonisolated struct CLITextStyle: Hashable, Sendable {
   var points: CGFloat
   var scale: CGFloat
@@ -434,7 +409,6 @@ nonisolated struct CLITextStyle: Hashable, Sendable {
   var commandTint: SRGB?
   var metrics: CLITextMetrics { CLITextMetrics(points: points, scale: scale) }
 }
-
 extension CLITextStyle {
   init(resolved values: NativeViewContext, points: CGFloat) {
     let accent = values.controlAccent.resolved(in: values).components
@@ -445,7 +419,6 @@ extension CLITextStyle {
         red: Double(accent.red), green: Double(accent.green), blue: Double(accent.blue)))
   }
 }
-
 nonisolated struct CLITextMetrics: Equatable, Sendable {
   let points: CGFloat
   let scale: CGFloat
@@ -477,7 +450,6 @@ nonisolated struct CLITextMetrics: Equatable, Sendable {
     return italic ? MessageTextPlatform.italic(base) : base
   }
 }
-
 nonisolated extension SRGB {
   var platformColor: PlatformColor {
     if isDisplayP3 { return PlatformColor(displayP3Red: red, green: green, blue: blue, alpha: 1) }
@@ -488,7 +460,6 @@ nonisolated extension SRGB {
     #endif
   }
 }
-
 nonisolated enum SourceTint: UInt8, Hashable, Sendable {
   case none
   case heading
@@ -508,7 +479,6 @@ nonisolated enum SourceTint: UInt8, Hashable, Sendable {
     }
   }
 }
-
 nonisolated enum SourceTinting {
   struct Span: Hashable, Sendable {
     var range: Range<Int>
@@ -599,7 +569,6 @@ nonisolated enum SourceTinting {
     return result
   }
 }
-
 nonisolated struct SourceLinks {
   private var urls: [URL] = []
   private var owners: [Int32] = []
@@ -630,7 +599,6 @@ nonisolated struct SourceLinks {
     owners.isEmpty || owners[index] == owners[other]
   }
 }
-
 @MainActor final class SourceTintCache {
   static let shared = SourceTintCache(limit: 512)
   private var entries: BoundedCache<String, [SourceTinting.Span]>
@@ -639,7 +607,6 @@ nonisolated struct SourceLinks {
     entries.value(for: text) { SourceTinting.spans(in: text) }
   }
 }
-
 nonisolated enum CLICursor {
   static let glyph = "\u{2588}"
   static func attributed(_ palette: CLIPalette) -> AttributedString {
@@ -648,7 +615,6 @@ nonisolated enum CLICursor {
     return cursor
   }
 }
-
 struct CLISourceText {
   let text: String
   var isStreaming = false
@@ -662,13 +628,11 @@ struct CLISourceText {
     return view
   }
 }
-
 extension NativeViewContext {
   func cliFont(weight: NativeFont.Weight = .regular) -> NativeFont {
     .monospaced(size: CLIFontSize(self).points, weight: weight)
   }
 }
-
 struct CLIStyledMarkdown {
   let text: String
   var isStreaming = false
@@ -699,7 +663,6 @@ struct CLIStyledMarkdown {
     return result
   }
 }
-
 nonisolated enum CLIInline {
   static func styled(_ text: AttributedString, palette: CLIPalette) -> AttributedString {
     var result = AttributedString()
@@ -716,15 +679,13 @@ nonisolated enum CLIInline {
         piece.foregroundColor = palette.italic.color
       }
       if let link = run.link {
-        piece.foregroundColor = palette.link.color
-        piece.underlineStyle = .single
+        (piece.foregroundColor, piece.underlineStyle) = (palette.link.color, .single)
         result.append(piece)
         let next = index + 1 < runs.count ? runs[index + 1].link : nil
         if next != link, String(text[run.range].characters) != link.absoluteString {
           var url = AttributedString(link.absoluteString)
           url.link = link
-          url.foregroundColor = palette.link.color
-          url.underlineStyle = .single
+          (url.foregroundColor, url.underlineStyle) = (palette.link.color, .single)
           result.append(AttributedString(" (") + url + AttributedString(")"))
         }
         continue
@@ -734,7 +695,6 @@ nonisolated enum CLIInline {
     return result
   }
 }
-
 @MainActor final class CLICodeHighlightCache {
   static let shared = CLICodeHighlightCache(limit: 128)
   private struct Key: Hashable {
@@ -768,7 +728,6 @@ nonisolated enum CLIInline {
     }
   }
 }
-
 nonisolated enum CLIListMarker {
   static let nestedColumns = 4
   static func glyph(ordered: Bool, task: MarkdownTask) -> String {
@@ -788,32 +747,6 @@ nonisolated enum CLIListMarker {
     return [number.map(String.init), state].compactMap(\.self).joined(separator: ", ")
   }
 }
-
-extension MarkdownBlock {
-  nonisolated static let narrowestLine = 16
-  nonisolated var lineBound: Int {
-    switch self {
-    case .paragraph(let text), .heading(_, let text): Self.lineBound(String(text.characters)) + 1
-    case .code(_, let code): Self.lineBound(code)
-    case .html(let text), .math(let text): Self.lineBound(text)
-    case .videos: Self.lineBound(mediaLabel(namingSource: true))
-    case .image(let source, let alt): Self.lineBound(source + alt) + 1
-    case .quote(let blocks): blocks.reduce(blocks.count) { $0 + $1.lineBound }
-    case .list(_, _, let items):
-      items.reduce(0) { total, item in
-        total + item.blocks.reduce(item.blocks.count + 1) { $0 + $1.lineBound }
-      }
-    case .table(let table): 2 * (table.rows.count + 2)
-    case .rule: 1
-    }
-  }
-  private nonisolated static func lineBound(_ text: String) -> Int {
-    text.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) {
-      $0 + $1.count / narrowestLine + 1
-    }
-  }
-}
-
 nonisolated extension UserPrompt {
   struct Run: Hashable, Sendable {
     let text: String
@@ -871,7 +804,6 @@ nonisolated extension UserPrompt {
     return rest.first == " " ? rest.dropFirst() : rest
   }
 }
-
 struct CLIUserText {
   let text: String
   var references: ChatPullRequestReferences?

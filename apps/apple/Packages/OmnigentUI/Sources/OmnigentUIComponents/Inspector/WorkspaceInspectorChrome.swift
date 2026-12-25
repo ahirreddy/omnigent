@@ -18,8 +18,7 @@ import OmnigentPlatform
 #endif
 final class WorkspaceInspectorHeader: NativeLayoutView {
   static let controlSize: CGFloat = platformValue(mac: 24, ios: 36)
-  private let tabs = InspectorTabBar(frame: .zero)
-  private let commands = InspectorCommandBar(frame: .zero)
+  private let (tabs, commands) = (InspectorTabBar(frame: .zero), InspectorCommandBar(frame: .zero))
   private var documents: InspectorDocumentStrip?
   private let title = NativeLabel(font: Theme.Typography.label, lines: 1)
   private let (divider, separator) = (NativeRule(.horizontal), NativeRule(.vertical))
@@ -73,8 +72,8 @@ final class WorkspaceInspectorHeader: NativeLayoutView {
         _ view: NativeView?, _ left: CGFloat, _ span: CGFloat, height: CGFloat = Self.controlSize
       ) {
         view?.placeDirected(
-          CGRect(x: left, y: center - height / 2, width: span, height: height),
-          in: width, inset: inset, rtl: rightToLeft)
+          CGRect(x: left, y: center - height / 2, width: span, height: height), in: width,
+          inset: inset, rtl: rightToLeft)
       }
       if tabW == 0, !tabs.isHidden, tabs.containsFocusedResponder { commands.focusPicker() }
       (tabs.isHidden, separator.isHidden) = (tabW == 0, tabW == 0 || sepW == 0)
@@ -87,8 +86,7 @@ final class WorkspaceInspectorHeader: NativeLayoutView {
     }
   #else
     override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-      let width = limit.width ?? bounds.width
-      let rowH = Self.controlSize + 2 * Theme.Spacing.small
+      let (width, rowH) = (limit.width ?? bounds.width, Self.controlSize + 2 * Theme.Spacing.small)
       let titleH: CGFloat =
         title.isHidden
         ? 0 : title.height(for: max(1, width - 2 * Theme.Spacing.large)) + Theme.Spacing.small
@@ -103,8 +101,8 @@ final class WorkspaceInspectorHeader: NativeLayoutView {
       let tabW = tabs.width(fitting: max(0, width - actions - gap))
       let controlY = floor((rowH - Self.controlSize) / 2)
       tabs.placeDirected(
-        CGRect(x: 0, y: controlY, width: tabW, height: Self.controlSize),
-        in: width, inset: inset, rtl: rightToLeft)
+        CGRect(x: 0, y: controlY, width: tabW, height: Self.controlSize), in: width, inset: inset,
+        rtl: rightToLeft)
       commands.placeDirected(
         CGRect(x: width - actions, y: controlY, width: actions, height: Self.controlSize),
         in: width, inset: inset, rtl: rightToLeft)
@@ -125,8 +123,7 @@ final class WorkspaceInspectorHeader: NativeLayoutView {
 private final class InspectorTabBar: NativeLayoutView {
   private static let side = WorkspaceInspectorHeader.controlSize
   private static let compactSide: CGFloat = platformValue(mac: 22, ios: 32)
-  private var tabs: [InspectorTab] = []
-  private var buttons: [InspectorTab: InspectorTabButton] = [:]
+  private var (tabs, buttons): ([InspectorTab], [InspectorTab: InspectorTabButton]) = ([], [:])
   private var selection: InspectorTab?
   private var select: ((InspectorTab) -> Void)?
   private var rightToLeft = false
@@ -162,8 +159,8 @@ private final class InspectorTabBar: NativeLayoutView {
       guard let button = buttons[tab] else { continue }
       button.isEnabled = environment.isEnabled
       button.show(
-        title: model.label(tab), selected: model.selection == tab,
-        primary: primary, secondary: secondary, fill: fill)
+        title: model.label(tab), selected: model.selection == tab, primary: primary,
+        secondary: secondary, fill: fill)
     }
     if restoreFocus, let tab = model.selection ?? tabs.first { buttons[tab]?.focusKeyboard() }
   }
@@ -382,8 +379,7 @@ private final class InspectorCommandBar: NativeLayoutView {
 private final class InspectorDocumentStrip: NativeLayoutView {
   private let row = NativeStack(.horizontal, spacing: Theme.Spacing.tiny)
   private let scroller: NativeScrollPane
-  private var chips: [String: InspectorDocumentChip] = [:]
-  private var ids: [String] = []
+  private var (chips, ids): ([String: InspectorDocumentChip], [String]) = ([:], [])
   private var (documents, pendingReveal): (InspectorDocuments?, String?) = (nil, nil)
   #if os(macOS)
     private let fade = MacTabOverflowFade(width: 16)
@@ -558,8 +554,8 @@ private final class InspectorDocumentChip: NativeLayoutView {
     let reserved: CGFloat = cross.isHidden ? 0 : crossSide + Theme.Spacing.extraSmall
     let (inner, rtl) = (max(0, rect.width - 2 * inset), isLayoutRightToLeft)
     name.placeDirected(
-      CGRect(x: 0, y: 0, width: inner - reserved, height: rect.height),
-      in: inner, inset: inset, rtl: rtl)
+      CGRect(x: 0, y: 0, width: inner - reserved, height: rect.height), in: inner, inset: inset,
+      rtl: rtl)
     cross.placeDirected(
       CGRect(
         x: inner - crossSide, y: floor((rect.height - crossSide) / 2), width: crossSide,
@@ -568,8 +564,8 @@ private final class InspectorDocumentChip: NativeLayoutView {
 }
 #if os(macOS)
   struct MacInspectorSplit: NativeControlConfiguration {
-    typealias Coordinator = Void
     typealias Control = InspectorSplitController
+    typealias Coordinator = Void
     let content: NSView
     func makeControl(context: Context) -> InspectorSplitController {
       let controller = InspectorSplitController()
@@ -598,8 +594,7 @@ private final class InspectorDocumentChip: NativeLayoutView {
     }
   }
   final class InspectorSplitController: NSSplitViewController {
-    let main = ConversationColumn(frame: .zero)
-    let inspector = NativeLayoutView(frame: .zero)
+    let (main, inspector) = (ConversationColumn(frame: .zero), NativeLayoutView(frame: .zero))
     let sizing = InspectorWindowSize.Probe()
     private let (relay, divider) = (InspectorColumnRelay(), InspectorSplitView())
     private lazy var slide = SidebarSlide(
@@ -777,28 +772,18 @@ private final class InspectorDocumentChip: NativeLayoutView {
     }
   }
   enum FullScreenEscapeWatcher {
-    final class WatcherView: NSView {
+    final class WatcherView: MacWindowEventMonitorView {
       static let escapeKeyCode: UInt16 = 53
       var isActive = false
       var exit: (@MainActor () -> Void)?
-      private var monitor: Any?
-      override func hitTest(_ point: NSPoint) -> NSView? { nil }
-      override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        stop()
-        guard unsafe window != nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-          guard let self, unsafe event.window === self.window,
-            self.handle(
-              keyCode: event.keyCode, modifiers: event.modifierFlags,
-              responder: unsafe self.window?.firstResponder)
-          else { return event }
-          return nil
-        }
-      }
-      func stop() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
+      override var eventMask: NSEvent.EventTypeMask { .keyDown }
+      override func handleMonitorEvent(_ event: NSEvent) -> NSEvent? {
+        guard unsafe event.window === self.window,
+          handle(
+            keyCode: event.keyCode, modifiers: event.modifierFlags,
+            responder: unsafe self.window?.firstResponder)
+        else { return event }
+        return nil
       }
       func handle(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, responder: NSResponder?)
         -> Bool

@@ -8,7 +8,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Presentation layout for ``DecisionCardView``.
 public enum DecisionCardStyle: Hashable, Sendable {
   /// Full card showing payload followed by actions.
@@ -39,9 +38,8 @@ public struct DecisionCardView {
       respond: respond, validate: validate, draft: nil)
   }
   init(
-    card: DecisionCard, phase: DecisionPhase, isReadOnly: Bool,
-    style: DecisionCardStyle = .full, context: String? = nil,
-    respond: ((DecisionResponse) -> Void)?,
+    card: DecisionCard, phase: DecisionPhase, isReadOnly: Bool, style: DecisionCardStyle = .full,
+    context: String? = nil, respond: ((DecisionResponse) -> Void)?,
     validate: (([String: ElicitationValue]) -> DecisionFormProblem?)?,
     draft: NativeValue<FormDraft>?, initiallyExpanded: Bool = false
   ) {
@@ -55,10 +53,9 @@ public struct DecisionCardView {
   private var isAnswered: Bool { if case .answered = phase { true } else { false } }
   fileprivate var canRespond: Bool {
     guard respond != nil, !isReadOnly else { return false }
-    switch phase {
-    case .pending, .failed: return true
-    case .resolving, .answered: return false
-    }
+    if case .pending = phase { return true }
+    if case .failed = phase { return true }
+    return false
   }
   /// Creates a retained card with its own expansion and editor state.
   public func makeView(in context: NativeViewContext) -> NativeView {
@@ -92,8 +89,7 @@ public struct DecisionCardView {
     rows += [payloadView(in: ctx), controls(panel.draft, act: act, in: ctx)]
     if isReadOnly || respond == nil || phase != .pending {
       rows.append(
-        decisionFooter(
-          card: card, phase: phase, isReadOnly: isReadOnly || respond == nil, in: ctx))
+        decisionFooter(card: card, phase: phase, isReadOnly: isReadOnly || respond == nil, in: ctx))
     }
     let stack = vCol(Theme.Spacing.medium, insets: .init(Theme.Spacing.card), rows)
     stack.backdrop = ThemeBackdrop(.card(), in: ctx, radius: Theme.Radius.large)
@@ -130,8 +126,8 @@ public struct DecisionCardView {
               } : nil
             return decisionReviewScreen(
               card: card, phase: phase, isReadOnly: isReadOnly, context: context,
-              respond: reviewRespond, validate: validate, draft: panel.draft,
-              close: review.dismiss, in: review)
+              respond: reviewRespond, validate: validate, draft: panel.draft, close: review.dismiss,
+              in: review)
           }
         }.named("\(ctx.decisionIDPrefix)decision-review-full-\(card.id)"))
     }
@@ -163,8 +159,8 @@ public struct DecisionCardView {
       if let command = permissions.command { stack.append(commandPayload(command, in: ctx)) }
       if !permissions.files.isEmpty {
         let files = vCol(
-          0,
-          [DecisionFileRows(files: permissions.files, code: MessageCodeFont()).makeView(in: ctx)])
+          0, [DecisionFileRows(files: permissions.files, code: MessageCodeFont()).makeView(in: ctx)]
+        )
         files.backdrop = ThemeBackdrop(.card(), in: ctx, radius: Theme.Radius.medium)
         stack.append(files)
       }
@@ -196,8 +192,7 @@ public struct DecisionCardView {
           [ctx.muted("Directories offered for this session")]
             + permissions.permissionDirectories.map {
               contentLabel($0, font: code, selectable: true)
-            }
-        ))
+            }))
     }
     return stack
   }
@@ -285,8 +280,8 @@ public struct DecisionCardView {
     let stack = vCol(Theme.Spacing.medium, [])
     if let status = availability.deliveryStatus {
       stack.append(
-        ctx.muted(status, style: .callout)
-          .named("\(ctx.decisionIDPrefix)approval-delivery-\(card.id)"))
+        ctx.muted(status, style: .callout).named(
+          "\(ctx.decisionIDPrefix)approval-delivery-\(card.id)"))
     }
     stack.append(
       ObservedContent(
@@ -363,8 +358,7 @@ public struct DecisionCardView {
                   {
                     canRespond
                       && DecisionAvailability.feedbackResponse(
-                        for: card, text: draft.value.feedback)
-                        != nil
+                        for: card, text: draft.value.feedback) != nil
                   },
                   { enabled in
                     let button = ContentAction("Reject and send", in: ctx, action: send)
@@ -372,8 +366,8 @@ public struct DecisionCardView {
                     button.explain("Rejects this request and sends your reply to the agent")
                     return button.named(id("feedback-send", plan: "reject"))
                   }),
-                ContentAction("Cancel", in: ctx) { draft.value.isComposingFeedback = false }
-                  .named(id("feedback-cancel", plan: "feedback-cancel")),
+                ContentAction("Cancel", in: ctx) { draft.value.isComposingFeedback = false }.named(
+                  id("feedback-cancel", plan: "feedback-cancel")),
               ])
             section.append(
               vCol(Theme.Spacing.small, [editor.named(id("feedback", plan: "feedback")), buttons]))
@@ -406,8 +400,8 @@ public struct DecisionCardView {
             let prefix = ctx.decisionIDPrefix
             if let message = result.validator, result.field == nil {
               rows.append(
-                contentCaption(message, symbol: "exclamationmark.circle", in: ctx)
-                  .named("\(prefix)decision-form-validation-\(card.id)"))
+                contentCaption(message, symbol: "exclamationmark.circle", in: ctx).named(
+                  "\(prefix)decision-form-validation-\(card.id)"))
             }
             let submit = DecisionActionButton(
               title: "Submit", enabled: canRespond && result.blocked == nil, shortcut: false,
@@ -422,8 +416,8 @@ public struct DecisionCardView {
                 Theme.Spacing.small, alignment: .fill,
                 [
                   submit,
-                  ContentAction("Cancel", in: usable) { act(.decline) }
-                    .named("\(prefix)decision-cancel-\(card.id)"),
+                  ContentAction("Cancel", in: usable) { act(.decline) }.named(
+                    "\(prefix)decision-cancel-\(card.id)"),
                 ]))
             return vCol(Theme.Spacing.small, rows)
           }),
@@ -453,8 +447,8 @@ public struct DecisionCardView {
               title: "Done", enabled: canRespond, shortcut: false,
               identifier: "\(prefix)decision-page-done-\(card.id)", size: .large, prominent: true
             ) { act(.approve) }.makeView(in: usable),
-            ContentAction("Decline", in: usable) { act(.decline) }
-              .named("\(prefix)decision-page-decline-\(card.id)"),
+            ContentAction("Decline", in: usable) { act(.decline) }.named(
+              "\(prefix)decision-page-decline-\(card.id)"),
           ]))
     }
     return stack
@@ -471,8 +465,6 @@ private final class DecisionPanel: NativeSlot {
     super.init(frame: .zero)
     apply(source, in: context)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   func apply(_ next: DecisionCardView, in context: NativeViewContext) {
     if source.card.id != next.card.id {
       local.drafts.removeAll()
@@ -560,8 +552,7 @@ func decisionFooter(
   case .resolving: return LoadingCaptionView(title: "Sending your response")
   case .answered(let summary, _):
     return contentCaption(
-      "\(summary). Waiting for the server to confirm.", symbol: "checkmark.circle.fill",
-      in: context
+      "\(summary). Waiting for the server to confirm.", symbol: "checkmark.circle.fill", in: context
     ).named("\(prefix)decision-status-\(card.id)")
   case .failed(let message):
     return contentCaption(

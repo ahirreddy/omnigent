@@ -8,7 +8,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Inspector panel displaying plan progress, task rows, history timelines, and workflow runs.
 public struct TasksPanel {
   private let content: TasksPanelContent
@@ -38,8 +37,7 @@ extension NativeViewContext {
 private final class TaskPanelContent: NativeSlot {
   private var source: TasksPanelContent?
   private var context = NativeViewContext()
-  private var expanded: Set<String> = []
-  private var jump: TaskListJump?
+  private var (expanded, jump): (Set<String>, TaskListJump?) = ([], nil)
   private var (clearFlash, loading): (Task<Void, Never>?, Task<Void, Never>?) = (nil, nil)
   private var (loadedAt, lastRequest, sheet): (Date?, String?, NativeSheet?) = (nil, nil, nil)
   override init(frame: CGRect) {
@@ -117,7 +115,7 @@ private final class TaskPanelContent: NativeSlot {
       select: { [weak self] in self?.flash($0) },
       toggle: { [weak self] id in
         guard let self else { return }
-        if !self.expanded.insert(id).inserted { self.expanded.remove(id) }
+        self.expanded.toggle(id)
         self.reload()
       }, openGraph: { [weak self] in self?.openGraph() },
       saveWorkflow: { [weak self] in self?.saveWorkflow() })
@@ -161,9 +159,8 @@ private final class TaskPanelContent: NativeSlot {
   private func openGraph() {
     guard let graph = source?.graph, case .loaded(let list) = source?.state else { return }
     let title = list.planName ?? "Plan"
-    sheet = context.presentSheet(
-      title, size: CGSize(width: 720, height: 580), showsDone: false
-    ) { sheet in
+    sheet = context.presentSheet(title, size: CGSize(width: 720, height: 580), showsDone: false) {
+      sheet in
       let done = ContentAction("Done", in: sheet, action: sheet.dismiss)
       done.setCancelKey()
       let header = NativeStack.spread(
@@ -211,8 +208,8 @@ struct StepDescription {
     return reading
   }
   func makeView(in context: NativeViewContext) -> NativeLayoutView {
-    NativeSlot(content: MarkdownView(text).makeView(in: Self.compactContext(context)))
-      .named("tasks-step-description")
+    NativeSlot(content: MarkdownView(text).makeView(in: Self.compactContext(context))).named(
+      "tasks-step-description")
   }
   func update(_ view: NativeView, in context: NativeViewContext) {
     if let content = (view as? NativeSlot)?.content {
@@ -228,8 +225,7 @@ struct TaskGlyph {
     let style = state.glyph(number: number)
     let tint = style.tint.resolve(in: context)
     if let symbol = style.symbol { return contentIcon(symbol, size: 18, color: tint) }
-    let text = String(number)
-    let center = NativeStack(alignment: .center)
+    let (text, center) = (String(number), NativeStack(alignment: .center))
     center.appendSpace()
     center.append(
       contentLabel(
@@ -419,9 +415,7 @@ extension TaskState {
   }
 }
 struct TaskHeaderPresentation: Equatable {
-  enum Run: Equatable {
-    case none, stop, stopping, resume
-  }
+  enum Run: Equatable { case none, stop, stopping, resume }
   let planName: String?
   let updatedAt: Date?
   let run: Run
@@ -527,11 +521,9 @@ private final class InspectorTaskListView: NativeLayoutView {
     list.apply(rows: next.rows.ids)
     guard let jump = next.jump, jump != previousJump else { return }
     #if os(macOS)
-      MainRunLoop.perform { [weak self] in
-        MainActor.assumeIsolated {
-          if let self, self.source?.jump == jump {
-            self.list.reveal(.task(jump.id), position: .center)
-          }
+      MainRunLoop.onMain { [weak self] in
+        if let self, self.source?.jump == jump {
+          self.list.reveal(.task(jump.id), position: .center)
         }
       }
     #else
@@ -541,8 +533,7 @@ private final class InspectorTaskListView: NativeLayoutView {
   private func configure(_ view: NativeView, id: InspectorTaskRows.ID, width: CGFloat) {
     guard let source else { return }
     switch id {
-    case .header:
-      (view as? TaskHeaderCell)?.show(source, environment: environment, width: width)
+    case .header: (view as? TaskHeaderCell)?.show(source, environment: environment, width: width)
     case .task(let key):
       guard let row = source.rows.tasks[key], let cell = view as? TaskRowCell else { return }
       cell.show(
@@ -555,8 +546,7 @@ private final class InspectorTaskListView: NativeLayoutView {
       guard let row = source.rows.tasks[key] else { return }
       (view as? TaskHistoryCell)?.show(
         row, formatted: id == .formattedHistory(key), environment: environment, width: width)
-    case .workflows:
-      (view as? TaskSlotCell)?.show(source, in: environment, width: width)
+    case .workflows: (view as? TaskSlotCell)?.show(source, in: environment, width: width)
     }
   }
 }
@@ -667,8 +657,7 @@ private final class TaskHistoryCard: NativeLayoutView {
     lastWidth = nil
     heightChanged?(width)
   }
-  @discardableResult
-  func show(_ row: TaskRowState, environment values: NativeViewContext) -> Bool {
+  @discardableResult func show(_ row: TaskRowState, environment values: NativeViewContext) -> Bool {
     environment.values = values
     let next = Display(
       task: row, style: InspectorTaskAppearance(values, expanded: true, flashed: false),
@@ -689,9 +678,7 @@ private final class TaskHistoryCard: NativeLayoutView {
       let names = TaskTimes.names(row.dependsOn)
       set(dependencies, text: String(localized: "After \(names)"), emphasized: names, in: values)
     }
-    if !empty.isHidden {
-      set(empty, text: String(localized: "Nothing recorded yet."), in: values)
-    }
+    if !empty.isHidden { set(empty, text: String(localized: "Nothing recorded yet."), in: values) }
     if goal != nil {
       let style = MessageTextStyle(
         environment: StepDescription.compactContext(values), code: next.code)
@@ -717,8 +704,7 @@ private final class TaskHistoryCard: NativeLayoutView {
     if label.attributedText != value { label.attributedText = value }
     label.align(rtl ? .right : .left)
   }
-  @discardableResult
-  func place(width: CGFloat) -> CGFloat {
+  @discardableResult func place(width: CGFloat) -> CGFloat {
     let (inset, gap) = (Theme.Spacing.medium, Theme.Spacing.small)
     guard width != lastWidth else { return frame.height + gap }
     lastWidth = width

@@ -7,20 +7,16 @@ use super::state::{Decision, Row, SessionHeader};
 use crate::macros::{pub_enums, pub_structs};
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum RowOp => "One edit to the row list. Apply in order." {
-        Insert { index: u32 => "Position.", row: Row => "The new row.", } => "Insert `row` at `index` (indexes are positions after every earlier op of the set).",
-        Update { index: u32 => "Position.", row: Row => "The new content.", } => "Replace the row at `index`, which has the same id as `row`.",
-        Remove { id: String => "The row id." } => "Remove the row with `id`.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum RowOp { Insert { index: u32, row: Row }, Update { index: u32, row: Row }, Remove { id: String } }
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum RowOpError {
+        #[error("row op index {index} is out of bounds for {len} rows")] OutOfBounds { index: u32, len: usize },
+        #[error("update at {index} targets `{found}`, not `{expected}`")] IdMismatch { index: u32, expected: String, found: String },
+        #[error("no row `{id}` to remove")] MissingRow { id: String },
     }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct ChangeSet => "Everything one reducer call changed." {
-        pub rows: Vec<RowOp> => "Row edits, in order.",
-        pub header: Option<SessionHeader> => "The new header, when it changed.",
-        pub decisions: Option<Vec<Decision>> => "The new decision list, when it changed.",
-        pub sections: Option<Vec<EventSection>> => "The new session sections, when they changed.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct ChangeSet { pub rows: Vec<RowOp>, pub header: Option<SessionHeader>, pub decisions: Option<Vec<Decision>>, pub sections: Option<Vec<EventSection>> }
 }
 
 impl ChangeSet {
@@ -45,14 +41,6 @@ impl ChangeSet {
         if later.sections.is_some() {
             self.sections = later.sections;
         }
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum RowOpError => "Why [`apply_row_ops`] could not apply an op." {
-        #[error("row op index {index} is out of bounds for {len} rows")] OutOfBounds { index: u32 => "The index.", len: usize => "The row count.", } => "An insert or update position is past the end.",
-        #[error("update at {index} targets `{found}`, not `{expected}`")] IdMismatch { index: u32 => "The index.", expected: String => "The op's row id.", found: String => "The id at that index.", } => "An update targets a row with a different id.",
-        #[error("no row `{id}` to remove")] MissingRow { id: String => "The id." } => "A remove names a row that is not there.",
     }
 }
 

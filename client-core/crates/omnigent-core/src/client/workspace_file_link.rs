@@ -4,16 +4,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
 
-use super::requests::validate_identifier;
+use super::requests::{malformed_detail, session_path};
 use super::{ClientCore, SessionError};
 use crate::http::{HttpHeader, HttpTransport};
-use crate::macros::pub_enums;
 use crate::workspace::WorkspacePath;
 
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum WorkspaceFileLink => "The action a GitHub-backed workspace can offer in its file viewer." {
-        Available { url: String => "HTTPS URL in the push repository." } => "The pushed revision and repository-relative file.",
-        Unavailable { reason: String => "Why the file has no remote destination." } => "The repository is known but does not have an unambiguous pushed branch.",
+client_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum WorkspaceFileLink => "GitHub link state for a workspace file." {
+        Available { url: String },
+        Unavailable { reason: String },
     }
 }
 
@@ -132,14 +131,15 @@ impl Context {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Reads the host's push target and resolves a file within the workspace.
-    /// # Errors
-    /// Returns the connection or response error if the server cannot read the repository.
     pub async fn workspace_file_link(
         &self,
         session_id: &str,
         file: &str,
     ) -> Result<Option<WorkspaceFileLink>, SessionError> {
-        validate_identifier(session_id)?;
+        let route = session_path(
+            session_id,
+            "/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/ResolveRepositoryContext",
+        )?;
         if !valid_path(file) {
             return Ok(None);
         }
@@ -153,20 +153,14 @@ impl<T: HttpTransport> ClientCore<T> {
         {
             return Ok(None);
         }
-        let route = format!(
-            "/v1/sessions/{session_id}/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/ResolveRepositoryContext"
-        );
         let mut prepared = self.prepare("POST", &route, &[], Some(&json!({})))?;
         prepared
             .request
             .headers
             .push(HttpHeader::new("Connect-Protocol-Version", "1"));
         let response = self.read(prepared).await?;
-        let context: Context = serde_json::from_slice(&response.body).map_err(|error| {
-            SessionError::MalformedResponse {
-                detail: error.to_string(),
-            }
-        })?;
+        let context: Context = serde_json::from_slice(&response.body)
+            .map_err(|error| malformed_detail(error.to_string()))?;
         let mut enterprise_hosts = Vec::new();
         if context.workspace_prefix.is_some()
             && context
@@ -195,60 +189,49 @@ impl<T: HttpTransport> ClientCore<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::test_support::{RouteTransport, connected};
-    use futures::executor::block_on;
+    use crate::client::test_support::prelude::*;
 
     #[test]
     fn connect_route_gating_and_context_links() {
         use WorkspaceFileLink as L;
         let avail = |u: &str| L::Available { url: u.into() };
-        let core = connected(RouteTransport::local());
-        core.transport().ok("/v1/info", "{}");
-        assert_eq!(
-            block_on(core.workspace_file_link("conv_a", "src/file")),
-            Ok(None)
-        );
-        assert_eq!(core.transport().writes(), []);
-        core.transport().ok(
-            "/v1/info",
-            r#"{"features":{"workspace_api_server_access":true}}"#,
-        );
-        let route = "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/ResolveRepositoryContext";
-        let body = r#"{"workspacePrefix":"","headSha":"abc","push":{"host":"github.com","owner":"t","repo":"r","trackingSha":"abc"}}"#;
-        core.transport().ok(route, body);
-        let got = block_on(core.workspace_file_link("conv_a", "src/file"));
-        assert_eq!(
-            got,
-            Ok(Some(avail("https://github.com/t/r/blob/abc/src/file")))
-        );
-        let hdrs = &core.transport().writes()[0].headers;
-        assert!(
-            hdrs.iter()
-                .any(|h| h.name == "Connect-Protocol-Version" && h.value == "1")
-        );
+        let core = core_ok("/v1/info", "{}");
+        let disabled = run(core.workspace_file_link("conv_a", "src/file"));
+        let no_writes = core.transport().writes();
+        core.transport()
+            .ok("/v1/info", r#"{"features":{"workspace_api_server_access":true}}"#)
+            .ok(
+                "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/ResolveRepositoryContext",
+                r#"{"workspacePrefix":"","headSha":"abc","push":{"host":"github.com","owner":"t","repo":"r","trackingSha":"abc"}}"#,
+            );
+        let got = run(core.workspace_file_link("conv_a", "src/file"));
         let raw = r#"{"workspacePrefix":"sub/","headSha":"abc","push":{"host":"code.example.com","owner":"t","repo":"p","branch":"b/1","trackingSha":"abc"}}"#;
         let mut ctx: Context = serde_json::from_str(raw).unwrap();
         let known = ["code.example.com".to_owned()];
-        assert_eq!(ctx.link("file #1", &[]), None);
-        let enc = avail("https://code.example.com/t/p/blob/abc/sub/file%20%231");
-        assert_eq!(ctx.link("file #1", &known), Some(enc));
+        let (unknown_host, encoded) = (ctx.link("file #1", &[]), ctx.link("file #1", &known));
         ctx.head_sha = "def".into();
-        let br = avail("https://code.example.com/t/p/blob/b/1/sub/f");
-        assert_eq!(ctx.link("f", &known), Some(br));
+        let by_branch = ctx.link("f", &known);
         for bad in ["/f", "a/../f", "~u/f", "C:/f"] {
             assert_eq!(ctx.link(bad, &known), None);
         }
         let mut unp: Context =
             serde_json::from_str(r#"{"workspacePrefix":"","remotes":[{"host":"github.com"}]}"#)
                 .unwrap();
-        assert!(
-            matches!(unp.link("f", &[]), Some(L::Unavailable { reason }) if reason.contains("Check out"))
-        );
+        let no_branch = unp.link("f", &[]);
         unp.branch = "topic".into();
-        assert!(
-            matches!(unp.link("f", &[]), Some(L::Unavailable { reason }) if reason.contains("Push"))
-        );
+        let unpushed = unp.link("f", &[]);
         unp.problem = json!("REPOSITORY_CONTEXT_PROBLEM_REPOSITORY_CHANGING");
-        assert_eq!(unp.link("f", &[]), None);
+        assert_eq!(
+            header(&core.transport().writes()[0], "Connect-Protocol-Version"),
+            Some("1")
+        );
+        chk! {
+            no_branch => Some(L::Unavailable { reason }) if reason.contains("Check out");
+            unpushed => Some(L::Unavailable { reason }) if reason.contains("Push");
+        }
+        eqs! {
+            (disabled, no_writes, got) => (Ok(None), vec![], Ok(Some(avail("https://github.com/t/r/blob/abc/src/file"))));
+            (unknown_host, encoded, by_branch, unp.link("f", &[])) => (None, Some(avail("https://code.example.com/t/p/blob/abc/sub/file%20%231")), Some(avail("https://code.example.com/t/p/blob/b/1/sub/f")), None);
+        }
     }
 }

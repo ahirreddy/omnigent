@@ -1,14 +1,12 @@
 use super::harness_inventory::HostMcpServer;
 use super::server_admin::McpService;
 use super::session_mcp::{AgentMcp, AgentMcpServer, LiveMcpRead, LiveMcpServer};
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::pub_structs;
 
 /// A source the panel read, or failed to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceRead<T> {
-    /// Read.
     Loaded(T),
-    /// Not readable.
     Failed,
 }
 
@@ -22,49 +20,36 @@ impl<T> SourceRead<T> {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct McpPanelSources => "What the panel was built from; `None` for a source the session doesn't ask." {
-        pub host_family: Option<String> => "The host inventory family the session lists (`claude` for claude-sdk on a host).",
-        pub has_host: bool => "The session routes to a known host.",
-        pub claude_sdk: bool => "The session runs claude-sdk.",
-        pub agent: Option<SourceRead<AgentMcp>> => "The session agent.",
-        pub host: Option<SourceRead<Vec<HostMcpServer>>> => "The host's servers.",
-        pub registry: Option<SourceRead<Vec<McpService>>> => "The registry, read only while an agent server comes from it.",
-        pub live: Option<SourceRead<LiveMcpRead>> => "The CLI's connections, for claude-sdk.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct McpPanelSources => "Inputs used to build the `/mcp` panel." {
+        pub host_family: Option<String>, pub has_host: bool, pub claude_sdk: bool,
+        pub agent: Option<SourceRead<AgentMcp>>, pub host: Option<SourceRead<Vec<HostMcpServer>>>,
+        pub registry: Option<SourceRead<Vec<McpService>>>, pub live: Option<SourceRead<LiveMcpRead>>,
     }
 }
 
-pub_enums! {
+client_enums! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum McpAccount => "A row's account state." {
-        Connected => "Connected.",
-        SignInRequired => "Signing in is needed.",
-        Unavailable => "The account no longer sees this registry service.",
+        Connected, SignInRequired, Unavailable,
     }
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum McpSignIn => "How a `SignInRequired` row signs in." {
-        Url { url: String => "The page." } => "On a page the host named.",
-        Registry { service_id: String => "The service.", typed: bool => "It takes a token or workspace URL rather than a browser sign-in." } => "The registry service's own sign-in; `typed` when a token or workspace URL is typed.",
+        Url { url: String },
+        Registry { service_id: String, typed: bool },
     }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "McpLiveState"))] pub struct McpLive => "A row's connection in the running session." {
-        pub status: String => "As [`LiveMcpServer::status`], or `not-loaded` when the CLI's answer omits it.",
-        pub error: Option<String> => "Why it failed.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "McpLiveState"))] pub struct McpLive => "A row's live connection in the running session." {
+        pub status: String, pub error: Option<String>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct McpPanelRow => "One row of the panel." {
-        pub key: String => "Unique among the rows.",
-        pub name: String => "The server's name.",
-        pub description: Option<String> => "Its plugin and URL host, or what it does.",
-        pub account: Option<McpAccount> => "Its account state.",
-        pub sign_in: Option<McpSignIn> => "How it signs in, while `account` is `SignInRequired`.",
-        pub live: Option<McpLive> => "Its connection in the session, where the harness reports it.",
-        pub live_name: Option<String> => "The harness's name for it, for Reconnect.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct McpPanelRow => "One row of the `/mcp` panel." {
+        pub key: String, pub name: String, pub description: Option<String>,
+        pub account: Option<McpAccount>, pub sign_in: Option<McpSignIn>,
+        pub live: Option<McpLive>, pub live_name: Option<String>,
     }
     #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct McpPanel => "The `/mcp` panel." {
-        pub rows: Vec<McpPanelRow> => "Its rows.",
-        pub status: Option<String> => "Why some rows may be missing, or where live status comes from.",
-        pub poll_after_ms: Option<u32> => "Read again after this many milliseconds: a host server awaits sign-in done elsewhere, or a live connection is still connecting.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub settings_harness: Option<String> => "The harness whose settings \"Go to Settings\" opens; `None` opens the harness list.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub settings_host_id: Option<String> => "The host those settings show; `None` shows the first online one.",
+        pub rows: Vec<McpPanelRow>, pub status: Option<String>, pub poll_after_ms: Option<u32>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub settings_harness: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub settings_host_id: Option<String>,
     }
 }
 
@@ -128,6 +113,18 @@ fn status(sources: &McpPanelSources, has_registry: bool) -> Option<String> {
     (!notes.is_empty()).then(|| notes.join(" "))
 }
 
+const fn empty_row(key: String, name: String) -> McpPanelRow {
+    McpPanelRow {
+        key,
+        name,
+        description: None,
+        account: None,
+        sign_in: None,
+        live: None,
+        live_name: None,
+    }
+}
+
 fn host_row(server: &HostMcpServer) -> McpPanelRow {
     let detail: Vec<String> = [
         server
@@ -146,8 +143,6 @@ fn host_row(server: &HostMcpServer) -> McpPanelRow {
         lower.starts_with("https://") || lower.starts_with("http://")
     });
     McpPanelRow {
-        key: format!("host:{live_name}"),
-        name: server.name.clone(),
         description: (!detail.is_empty()).then(|| detail.join(" \u{00B7} ")),
         account: match server.auth_status.as_deref() {
             Some("connected") => Some(McpAccount::Connected),
@@ -155,8 +150,7 @@ fn host_row(server: &HostMcpServer) -> McpPanelRow {
             _ => None,
         },
         sign_in: sign_in_url.map(|url| McpSignIn::Url { url: url.clone() }),
-        live: None,
-        live_name: None,
+        ..empty_row(format!("host:{live_name}"), server.name.clone())
     }
 }
 
@@ -213,15 +207,7 @@ fn host_and_live_rows(
         .collect();
     // The CLI also loads servers the host inventory doesn't list, such as project ones.
     for server in unclaimed {
-        let mut row = McpPanelRow {
-            key: format!("live:{}", server.name),
-            name: server.name.clone(),
-            description: None,
-            account: None,
-            sign_in: None,
-            live: None,
-            live_name: None,
-        };
+        let mut row = empty_row(format!("live:{}", server.name), server.name.clone());
         live_fields(&mut row, server);
         rows.push(row);
     }
@@ -243,16 +229,14 @@ fn place_agent_row(
         .collect();
     let first = host_indices.first().and_then(|index| rows.get(*index));
     let mut row = McpPanelRow {
-        key: first.map_or_else(|| format!("agent:{}", server.name), |row| row.key.clone()),
-        name: server.name.clone(),
         description: server
             .description
             .clone()
             .or_else(|| first.and_then(|row| row.description.clone())),
-        account: None,
-        sign_in: None,
-        live: None,
-        live_name: None,
+        ..empty_row(
+            first.map_or_else(|| format!("agent:{}", server.name), |row| row.key.clone()),
+            server.name.clone(),
+        )
     };
     if server.transport == "registry"
         && let Some(services) = services

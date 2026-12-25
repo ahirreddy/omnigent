@@ -8,9 +8,20 @@ use crate::ledger::SubmissionOutcome;
 use crate::macros::{pub_enums, pub_structs};
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] pub struct DraftKey => "The draft a file belongs to: one session in one delivery scope (server plus account)." {
-        pub scope: String => "Delivery scope (server plus account).",
-        pub session_id: String => "Session id.",
+    #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)] pub struct DraftKey { pub scope: String, pub session_id: String }
+    /// One staged file.
+    #[derive(Debug, Clone, PartialEq)] pub struct DraftItem { id: DraftItemId, file: UploadFile, state: UploadState }
+    /// The files staged for one session.
+    #[derive(Debug, Clone, Default, PartialEq)] pub struct AttachmentDraft { items: Vec<DraftItem>, selection_error: Option<String> }
+    /// An upload the store admitted. Pass it back to report progress and the result.
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct UploadAttempt { id: u64, key: DraftKey, item: DraftItemId }
+    /// The attachments captured for one message send.
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AttachmentSubmission { id: u64, key: DraftKey, attachments: Vec<UploadedAttachment>, item_ids: BTreeSet<DraftItemId>, hold: Option<HoldId> }
+    /// All attachment drafts of one app session.
+    #[derive(Debug, Clone, Default, PartialEq)] pub struct AttachmentDraftStore {
+        next_id: u64, drafts: BTreeMap<DraftKey, AttachmentDraft>, submissions: BTreeMap<DraftKey, AttachmentSubmission>,
+        uncertain_submissions: BTreeSet<DraftKey>, in_flight: BTreeMap<DraftItemId, u64>,
+        held: BTreeMap<HoldId, (DraftKey, Vec<DraftItem>)>,
     }
 }
 
@@ -55,21 +66,7 @@ impl HoldId {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq)] pub enum UploadState => "Where a staged file's upload stands." {
-        Staged => "Not uploaded yet.",
-        Uploading { progress: f64 => "Fraction sent." } => "Upload in flight; progress in `0.0..=1.0`, never decreasing.",
-        Uploaded(UploadedAttachment) => "Stored on the server.",
-        Failed(UploadError) => "The server refused the file; an explicit retry may upload it again.",
-        Uncertain(UploadUncertainty) => "The file may already be stored.",
-    }
-}
-
-/// One staged file.
-#[derive(Debug, Clone, PartialEq)]
-pub struct DraftItem {
-    id: DraftItemId,
-    file: UploadFile,
-    state: UploadState,
+    #[derive(Debug, Clone, PartialEq)] pub enum UploadState { Staged, Uploading { progress: f64 }, Uploaded(UploadedAttachment), Failed(UploadError), Uncertain(UploadUncertainty) }
 }
 
 impl DraftItem {
@@ -90,13 +87,6 @@ impl DraftItem {
     pub const fn state(&self) -> &UploadState {
         &self.state
     }
-}
-
-/// The files staged for one session.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct AttachmentDraft {
-    items: Vec<DraftItem>,
-    selection_error: Option<String>,
 }
 
 impl AttachmentDraft {
@@ -137,14 +127,6 @@ fn bytes_of(items: &[DraftItem]) -> usize {
     })
 }
 
-/// An upload the store admitted. Pass it back to report progress and the result.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UploadAttempt {
-    id: u64,
-    key: DraftKey,
-    item: DraftItemId,
-}
-
 impl UploadAttempt {
     /// The draft the file belongs to.
     #[must_use]
@@ -157,16 +139,6 @@ impl UploadAttempt {
     pub const fn item(&self) -> DraftItemId {
         self.item
     }
-}
-
-/// The attachments captured for one message send.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttachmentSubmission {
-    id: u64,
-    key: DraftKey,
-    attachments: Vec<UploadedAttachment>,
-    item_ids: BTreeSet<DraftItemId>,
-    hold: Option<HoldId>,
 }
 
 impl AttachmentSubmission {
@@ -184,30 +156,19 @@ impl AttachmentSubmission {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum DraftError => "Why the store refused a request. Nothing changes when one is returned." {
-        #[error("keep at most {MAX_FILES_PER_DRAFT} attachments and 50 MB per draft (100 MB across drafts)")] DraftLimit => "Adding the file would exceed the per-draft count or byte cap, or the cap across drafts.",
-        #[error("no such attachment in this draft")] UnknownItem => "No such file in this draft.",
-        #[error("this attachment is part of a message that is being sent or needs review")] Locked => "The file is part of a send in flight or an unreviewed uncertain send.",
-        #[error("this attachment is uploading")] UploadInFlight => "The file's upload is in flight.",
-        #[error("this attachment is already uploaded")] AlreadyUploaded => "The file is already uploaded; it is reused rather than uploaded again.",
-        #[error("this attachment may already be stored; review the session files before retrying")] UploadUncertain => "The file's upload outcome is uncertain, so it must not be uploaded again.",
-        #[error("this upload attempt is no longer current")] StaleAttempt => "The attempt is not the upload in flight for its file.",
-        #[error("upload progress must be a finite number")] InvalidProgress => "Progress must be a finite number.",
-        #[error("wait for attachments to finish uploading and review any errors")] NotReady => "A send is in flight, an earlier send is unreviewed, or a file is not uploaded.",
-        #[error("this attachment batch is no longer current")] StaleSubmission => "The batch is not the send in flight for its draft (a duplicate or late completion).",
-        #[error("attachment draft ids are exhausted")] IdsExhausted => "The store has issued every possible id.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum DraftError {
+        #[error("keep at most {MAX_FILES_PER_DRAFT} attachments and 50 MB per draft (100 MB across drafts)")] DraftLimit,
+        #[error("no such attachment in this draft")] UnknownItem,
+        #[error("this attachment is part of a message that is being sent or needs review")] Locked,
+        #[error("this attachment is uploading")] UploadInFlight,
+        #[error("this attachment is already uploaded")] AlreadyUploaded,
+        #[error("this attachment may already be stored; review the session files before retrying")] UploadUncertain,
+        #[error("this upload attempt is no longer current")] StaleAttempt,
+        #[error("upload progress must be a finite number")] InvalidProgress,
+        #[error("wait for attachments to finish uploading and review any errors")] NotReady,
+        #[error("this attachment batch is no longer current")] StaleSubmission,
+        #[error("attachment draft ids are exhausted")] IdsExhausted,
     }
-}
-
-/// All attachment drafts of one app session.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct AttachmentDraftStore {
-    next_id: u64,
-    drafts: BTreeMap<DraftKey, AttachmentDraft>,
-    submissions: BTreeMap<DraftKey, AttachmentSubmission>,
-    uncertain_submissions: BTreeSet<DraftKey>,
-    in_flight: BTreeMap<DraftItemId, u64>,
-    held: BTreeMap<HoldId, (DraftKey, Vec<DraftItem>)>,
 }
 
 const EMPTY_DRAFT: &AttachmentDraft = &AttachmentDraft {
@@ -612,6 +573,7 @@ mod tests {
     use super::*;
     use crate::attachments::policy::MAX_PDF_BYTES;
     use crate::http::TransportError;
+    use crate::testing::{asserts, chk, eqs};
     use url::Url;
     const SCOPE: &str = "server/account";
     fn key(session: &str) -> DraftKey {
@@ -642,30 +604,24 @@ mod tests {
 
     #[test]
     fn limits_and_empty_submission() {
-        use DraftError as E;
-        use SubmissionOutcome as O;
+        use {DraftError as E, SubmissionOutcome as O};
         let (mut s, k) = (AttachmentDraftStore::new(), key("session_a"));
         let b = s.begin_submission(&k).unwrap();
-        assert_eq!(b.attachments(), []);
-        assert_eq!(s.finish_submission(&b, O::Accepted), Ok(()));
-        assert_eq!(
-            s.finish_submission(&b, O::Accepted),
-            Err(E::StaleSubmission)
-        );
+        eqs! { b.attachments() => []; s.finish_submission(&b, O::Accepted) => Ok(()); s.finish_submission(&b, O::Accepted) => Err(E::StaleSubmission); }
         for _ in 0..MAX_FILES_PER_DRAFT {
             s.add(file("n.txt"), &k).unwrap();
         }
-        assert_eq!(uploaded_attachments(s.draft(&k).items()), []);
-        assert_eq!(s.add(file("n.txt"), &k), Err(E::DraftLimit));
         let big = UploadFile::new("b.pdf", None, vec![0; MAX_PDF_BYTES]).unwrap();
         let other = key("other");
-        s.add(big.clone(), &other).unwrap();
-        s.add(big.clone(), &other).unwrap();
-        assert_eq!(s.add(big.clone(), &other), Err(E::DraftLimit));
-        for sid in ["b0", "b1"] {
-            s.add(big.clone(), &key(sid)).unwrap();
+        for dk in [&other, &other, &key("b0"), &key("b1")] {
+            s.add(big.clone(), dk).unwrap();
         }
-        assert_eq!(s.add(big, &key("over")), Err(E::DraftLimit));
+        eqs! {
+            uploaded_attachments(s.draft(&k).items()) => [];
+            s.add(file("n.txt"), &k) => Err(E::DraftLimit);
+            s.add(big.clone(), &other) => Err(E::DraftLimit);
+            s.add(big, &key("over")) => Err(E::DraftLimit);
+        }
     }
 
     #[test]
@@ -676,26 +632,26 @@ mod tests {
         let att = s.begin_upload(&k, id).unwrap();
         s.update_progress(&att, 0.4).unwrap();
         s.update_progress(&att, 0.1).unwrap();
-        assert_eq!(
-            s.draft(&k).items()[0].state(),
-            &UploadState::Uploading { progress: 0.4 }
-        );
-        assert_eq!(s.update_progress(&att, f64::NAN), Err(E::InvalidProgress));
-        assert_eq!(s.begin_upload(&k, id), Err(E::UploadInFlight));
-        assert_eq!(s.remove(&k, id), Err(E::UploadInFlight));
+        eqs! {
+            s.draft(&k).items()[0].state() => &UploadState::Uploading { progress: 0.4 };
+            s.update_progress(&att, f64::NAN) => Err(E::InvalidProgress);
+            s.begin_upload(&k, id) => Err(E::UploadInFlight);
+            s.remove(&k, id) => Err(E::UploadInFlight);
+        }
         let canc = UploadUncertainty::Transport(TransportError::Cancelled);
         s.finish_upload(&att, Err(UploadError::Uncertain(canc.clone())))
             .unwrap();
-        assert_eq!(
-            s.draft(&k).items()[0].state(),
-            &UploadState::Uncertain(canc)
-        );
-        assert_eq!(s.update_progress(&att, 0.9), Err(E::StaleAttempt));
-        assert_eq!(upload_ok(&mut s, &k, id), Err(E::UploadUncertain));
-        assert_eq!(s.begin_submission(&k), Err(E::NotReady));
+        eqs! {
+            s.draft(&k).items()[0].state() => &UploadState::Uncertain(canc);
+            s.update_progress(&att, 0.9) => Err(E::StaleAttempt);
+            upload_ok(&mut s, &k, id) => Err(E::UploadUncertain);
+            s.begin_submission(&k) => Err(E::NotReady);
+        }
         s.remove(&k, id).unwrap();
-        let ready = s.add(file("r.txt"), &k).unwrap();
-        let failed = s.add(file("f.txt"), &k).unwrap();
+        let (ready, failed) = (
+            s.add(file("r.txt"), &k).unwrap(),
+            s.add(file("f.txt"), &k).unwrap(),
+        );
         upload_ok(&mut s, &k, ready).unwrap();
         let fa = s.begin_upload(&k, failed).unwrap();
         s.finish_upload(&fa, Err(UploadError::Rejected { status: 413 }))
@@ -707,11 +663,7 @@ mod tests {
         let ma = s.begin_upload(&k, mis).unwrap();
         s.finish_upload(&ma, Ok(uploaded("b", "f", "m.txt")))
             .unwrap();
-        let st = s.draft(&k).items()[2].state();
-        assert!(matches!(
-            st,
-            UploadState::Uncertain(UploadUncertainty::SessionMismatch { .. })
-        ));
+        chk! { s.draft(&k).items()[2].state() => UploadState::Uncertain(UploadUncertainty::SessionMismatch { .. }); }
         assert_eq!(s.remove(&k, DraftItemId(999)), Err(E::UnknownItem));
     }
 
@@ -727,9 +679,7 @@ mod tests {
         let unc = s.begin_submission(&k).unwrap();
         assert_eq!(unc.attachments(), first.attachments());
         s.finish_submission(&unc, O::Uncertain).unwrap();
-        assert!(!s.can_submit(&k));
-        assert!(!s.acknowledge_uncertainty(&DraftKey::new("wrong", "session_a")));
-        assert!(s.acknowledge_uncertainty(&k));
+        asserts! { !s.can_submit(&k); !s.acknowledge_uncertainty(&DraftKey::new("wrong", "session_a")); s.acknowledge_uncertainty(&k); }
         let retry = s.begin_submission(&k).unwrap();
         let later = s.add(file("l.txt"), &k).unwrap();
         let other = DraftKey::new("other/account", "session_a");
@@ -742,7 +692,6 @@ mod tests {
                 .map(DraftItem::id)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids(&k), [later]);
-        assert_eq!(ids(&other), [oid]);
+        eqs! { ids(&k) => [later]; ids(&other) => [oid]; }
     }
 }

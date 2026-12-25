@@ -132,12 +132,31 @@ public struct ConnectedServerView {
   ) -> any PageContent {
     switch destination {
     case .session(let id):
-      chat(id, in: ownerID, sideChatOf: source).map {
-        SessionChatPage(chat: $0, session: session, ownerID: ownerID ?? id, source: source)
-      } ?? WaitingPage(title: "Opening the session\u{2026}")
-    case .newSession, .nestedSession: newSessionPage(nestedBeside: destination) { tabFailure = $0 }
+      if let chat = chat(id, in: ownerID, sideChatOf: source) {
+        return SessionChatPage(chat: chat, session: session, ownerID: ownerID ?? id, source: source)
+      }
+      return WaitingPage(title: "Opening the session\u{2026}")
+    case .newSession, .nestedSession:
+      let selection = selectionBinding
+      let open: @MainActor (String) -> Void = { selection.wrappedValue = .session($0) }
+      if case .nestedSession(let sourceID) = destination {
+        return NewSessionContainer(
+          connection: connection, form: session.nestedComposerDrafts.form(for: sourceID),
+          nestedSourceID: sourceID, open: open,
+          openWithNotice: {
+            open($0)
+            tabFailure = $1
+          }, continueInNewSession: { selection.wrappedValue = .newSession },
+          nestedDrafts: session.nestedComposerDrafts)
+      }
+      return NewSessionContainer(
+        connection: connection, open: open,
+        openWorkflow: { [connection] id in
+          connection.workflows?.requestedWorkflowID = id
+          selection.wrappedValue = .workflows
+        })
     case .inbox:
-      InboxTriageAdapter(
+      return InboxTriageAdapter(
         connection: connection, open: { selection = .session($0) },
         startSession: {
           connection.creation()?.composerDrafts[""] = $0
@@ -145,7 +164,7 @@ public struct ConnectedServerView {
         }, openAutomation: { openAutomation($0) }, openURL: asyncAction(opener.open),
         openFile: { session.openFile($0, at: $1, in: $2) })
     case .canvas:
-      CanvasAdapter(
+      return CanvasAdapter(
         connection: connection, open: showInPlace,
         newSession: { project in
           if let project {
@@ -156,35 +175,69 @@ public struct ConnectedServerView {
         }, tabs: session.tabs, chat: { id in QuickViewConversation(context: context) { chat(id) } },
         projectActions: sidebarActions)
     case .automations:
-      AutomationsAdapter(
+      return AutomationsAdapter(
         connection: connection, open: showInPlace,
         openWorkflow: { [connection, selectionBinding] id in
           connection.workflows?.requestedWorkflowID = id
           selectionBinding.wrappedValue = .workflows
         })
-    default: secondaryDetail(destination)
-    }
-  }
-  private func secondaryDetail(_ destination: SidebarDestination?) -> any PageContent {
-    switch destination {
-    case .workflows: WorkflowsAdapter(connection: connection, routes: workflowRoutes)
-    case .grid(let id): gridPage(id)
+    case .workflows:
+      let (selection, connection, tabs) = (selectionBinding, connection, session.tabs)
+      func target(_ workflow: SavedWorkflow) -> WorkflowLaunchTarget {
+        WorkflowLaunchTarget(
+          id: workflow.id, name: workflow.name, description: workflow.description)
+      }
+      return WorkflowsAdapter(
+        connection: connection,
+        routes: WorkflowRoutes(
+          openSession: showInPlace,
+          openTask: { sessionID, stepID in
+            connection.tasks(sessionID)?.taskToShow = stepID
+            selection.wrappedValue = .session(sessionID)
+          }, openAutomation: openAutomation,
+          run: {
+            connection.creation()?.workflowLaunch = .run(target($0))
+            selection.wrappedValue = .newSession
+          },
+          createAutomation: {
+            connection.workflows?.pendingAutomation = $0
+            selection.wrappedValue = .automations
+          },
+          plan: { detail in
+            connection.creation()?.workflowLaunch = .plan(
+              target(detail.workflow), prompt: editWorkflowPlanPrompt(workflow: detail))
+            selection.wrappedValue = .newSession
+          },
+          chat: { id in
+            let host = NativeSlot(content: nil)
+            host.content =
+              chat(id)?.makeView(in: context) ?? LoadingCaptionView(title: "Opening the session…")
+            host.attachmentDidChange = { attached in
+              if attached {
+                tabs.quickViewSessionID = id
+              } else if tabs.quickViewSessionID == id {
+                tabs.quickViewSessionID = nil
+              }
+            }
+            return host
+          }))
+    case .grid(let id): return gridPage(id)
     case .extensionPage(let extensionID, let route):
-      ExtensionPageAdapter(
+      return ExtensionPageAdapter(
         connection: connection, extensionID: extensionID, route: route,
         show: { [selectionBinding] in selectionBinding.wrappedValue = $0 },
         newSession: { [connection, selectionBinding] project in
           if let project { connection.creation()?.pendingProject = project }
           selectionBinding.wrappedValue = .newSession
         })
-    case .usage: UsageAdapter(connection: connection, open: showInPlace)
+    case .usage: return UsageAdapter(connection: connection, open: showInPlace)
     case .project(let id):
-      ProjectBoardContainer(
+      return ProjectBoardContainer(
         session: session, folderID: id, sidebarActions: sidebarActions,
         details: sidebarModel.display.details, open: showInPlace, newSession: newSession(in:),
         chat: { id in QuickViewConversation(context: context) { chat(id) } })
-    default:
-      UnavailablePage(
+    case nil:
+      return UnavailablePage(
         title: "No Session Selected", symbol: "bubble.left.and.text.bubble.right",
         message: "Choose a session in the sidebar, or start a new one.")
     }
@@ -275,8 +328,96 @@ public struct ConnectedServerView {
         values.transcriptReadingPlace = tabs.readingPlace(for: tab)
         if case .pullRequest = tab.content { values.reviewTabID = tab.id }
         (view as? WindowPage)?.apply(
-          in: values, notice: { banner(for: tab, in: values) },
-          page: { tabContent(tab, routes: routes) })
+          in: values,
+          notice: {
+            switch tab.content {
+            case .browser(let id):
+              guard let sessionID = session.tabs.tab(tab.id)?.sessionID else { return nil }
+              return browserHandoffBanner(
+                sessionID: sessionID, tabID: tab.id, remote: false, in: values
+              ) { windowTabs.context.browser?.finishHandoff(on: id) }
+            case .remoteBrowser(let sessionID, let tabID):
+              return browserHandoffBanner(
+                sessionID: sessionID, tabID: tabID, remote: true, in: values
+              ) {
+                if let store = session.remoteBrowsers?.existingStore(
+                  sessionID: sessionID, tabID: tabID), store.canSendInput
+                {
+                  store.releaseControl()
+                }
+              }
+            case .newTab:
+              guard let group = windowTabs.store,
+                let message = group.remoteBrowserLaunchErrors[tab.id]
+              else { return nil }
+              return TabFailureBanner(message: message) {
+                group.remoteBrowserLaunchErrors.removeValue(forKey: tab.id)
+              }.makeView(in: values)
+            default: return nil
+            }
+          },
+          page: {
+            switch tab.content {
+            case .chat, .harness, .newSession, .nestedSession, .inbox, .canvas, .automations,
+              .workflows, .usage, .grid, .extensionPage, .project:
+              detail(
+                tab.content.destination ?? tab.content.sessionID.map(SidebarDestination.session))
+            case .newTab:
+              if routes.store?.openingRemoteBrowsers[tab.id] != nil {
+                WaitingPage(
+                  title: "Starting the remote browser…", identifier: "newtab-remote-browser-opening"
+                )
+              } else {
+                NewTabPage(
+                  state: routes.newTabState, actions: routes.newTabActions(replacing: tab.id))
+              }
+            case .terminal(let sessionID, let terminalID):
+              TerminalTabView(
+                session: session, sessionID: sessionID, terminalID: terminalID,
+                showChat: { routes.showConversation(sessionID, fromTab: tab.id) },
+                opener: TerminalLinkOpener(
+                  linkOpener(
+                    from: .tab(tab.id), in: session.tabs.tab(tab.id)?.sessionID ?? sessionID
+                  ).open))
+            case .sideChat(let sessionID, let rowID):
+              SideChatTabContainer(
+                session: session, sessionID: sessionID, rowID: rowID,
+                showChat: { routes.showConversation(sessionID, fromTab: tab.id) })
+            case .sideChatSession(let parentID, let childID):
+              childID.map { detail(.session($0), in: parentID, sideChatOf: parentID) }
+                ?? PendingSideChatTab(
+                  session: session, tabID: tab.id, parentID: parentID, fail: routes.fail)
+            case .subagent(let parentID, let childID): detail(.session(childID), in: parentID)
+            case .browser(let browserID):
+              BrowserTabContainer(
+                host: tabContext.browser, tab: tab, browserID: browserID,
+                navigation: BrowserTabNavigation(
+                  showSessions: { selectionBinding.wrappedValue = nil },
+                  tabsButton: { tabsButton(routes).makeView(in: $0) }),
+                changed: { [tabs = session.tabs] in
+                  tabs.tab(tab.id).flatMap { tabs.groups[$0.sessionID] }?.contentChanged()
+                })
+            case .agentBrowser(let sessionID):
+              AgentBrowserTabContainer(
+                host: tabContext.browser, sessionID: sessionID,
+                showChat: { session.tabs.showChat(sessionID) })
+            case .pullRequest(let sessionID, let url, let commit):
+              PullRequestTabPage(
+                session: session, sessionID: sessionID, url: url, commit: commit,
+                opener: linkOpener(from: .tab(tab.id), in: sessionID),
+                open: { routes.openPullRequest(in: sessionID, url: $0) },
+                openCommit: { routes.openPullRequest(in: sessionID, url: url, commit: $0) })
+            case .remoteBrowser(let sessionID, let tabID):
+              RemoteBrowserTabContainer(
+                session: session, tab: tab, sessionID: sessionID, tabID: tabID,
+                reopen: asyncAction { url, record in
+                  await routes.openRemoteBrowser(
+                    in: sessionID, profile: record.profile, url: url, replacing: tab.id,
+                    requiring: tab.content)
+                }, showSessions: { selectionBinding.wrappedValue = nil },
+                tabsButton: { tabsButton(routes) })
+            }
+          })
       }
       return WorkspacePane(
         tab: tab, store: store, session: session, browser: tabContext.browser, updateContent: show
@@ -293,70 +434,6 @@ public struct ConnectedServerView {
         updateContent: { view, tab, local in pane(tab).update(view, in: local) },
         content: { tab, local in pane(tab).makeView(in: local) }),
       empty: store == nil && page == nil ? detail(tabs.page) : nil)
-  }
-  private func tabContent(_ tab: AppTab, routes: WindowTabs) -> any PageContent {
-    switch tab.content {
-    case .chat, .harness, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows,
-      .usage, .grid, .extensionPage, .project:
-      detail(tab.content.destination ?? tab.content.sessionID.map(SidebarDestination.session))
-    case .newTab:
-      if routes.store?.openingRemoteBrowsers[tab.id] != nil {
-        WaitingPage(
-          title: "Starting the remote browser…", identifier: "newtab-remote-browser-opening")
-      } else {
-        NewTabPage(state: routes.newTabState, actions: routes.newTabActions(replacing: tab.id))
-      }
-    case .terminal(let sessionID, let terminalID):
-      TerminalTabView(
-        session: session, sessionID: sessionID, terminalID: terminalID,
-        showChat: { routes.showConversation(sessionID, fromTab: tab.id) },
-        opener: TerminalLinkOpener(
-          linkOpener(from: .tab(tab.id), in: session.tabs.tab(tab.id)?.sessionID ?? sessionID).open)
-      )
-    case .sideChat(let sessionID, let rowID):
-      SideChatTabContainer(
-        session: session, sessionID: sessionID, rowID: rowID,
-        showChat: { routes.showConversation(sessionID, fromTab: tab.id) })
-    case .sideChatSession(let parentID, let childID):
-      childID.map { detail(.session($0), in: parentID, sideChatOf: parentID) }
-        ?? PendingSideChatTab(
-          session: session, tabID: tab.id, parentID: parentID, fail: routes.fail)
-    case .subagent(let parentID, let childID): detail(.session(childID), in: parentID)
-    default: embeddedTabContent(tab, routes: routes)
-    }
-  }
-  private func embeddedTabContent(_ tab: AppTab, routes: WindowTabs) -> any PageContent {
-    switch tab.content {
-    case .browser(let browserID):
-      BrowserTabContainer(
-        host: tabContext.browser, tab: tab, browserID: browserID,
-        navigation: BrowserTabNavigation(
-          showSessions: { selectionBinding.wrappedValue = nil },
-          tabsButton: { tabsButton(routes).makeView(in: $0) }),
-        changed: { [tabs = session.tabs] in
-          tabs.tab(tab.id).flatMap { tabs.groups[$0.sessionID] }?.contentChanged()
-        })
-    case .agentBrowser(let sessionID):
-      AgentBrowserTabContainer(
-        host: tabContext.browser, sessionID: sessionID,
-        showChat: { session.tabs.showChat(sessionID) })
-    case .pullRequest(let sessionID, let url, let commit):
-      PullRequestTabPage(
-        session: session, sessionID: sessionID, url: url, commit: commit,
-        opener: linkOpener(from: .tab(tab.id), in: sessionID),
-        open: { routes.openPullRequest(in: sessionID, url: $0) },
-        openCommit: { routes.openPullRequest(in: sessionID, url: url, commit: $0) })
-    case .remoteBrowser(let sessionID, let tabID):
-      RemoteBrowserTabContainer(
-        session: session, tab: tab, sessionID: sessionID, tabID: tabID,
-        reopen: asyncAction { url, record in
-          await routes.openRemoteBrowser(
-            in: sessionID, profile: record.profile, url: url, replacing: tab.id,
-            requiring: tab.content)
-        }, showSessions: { selectionBinding.wrappedValue = nil }, tabsButton: { tabsButton(routes) }
-      )
-    default: detail(nil)
-    }
   }
   private func tabsButton(_ routes: WindowTabs) -> TabSwitcherButton {
     let strip = routes.strip
@@ -389,52 +466,6 @@ public struct ConnectedServerView {
       body.append(context.formDetail(error.localizedDescription, color: .errorRed))
     }
     return body.named("browser.agent.handoff")
-  }
-  private func banner(for tab: AppTab, in context: NativeViewContext) -> NativeView? {
-    switch tab.content {
-    case .browser(let id):
-      guard let sessionID = session.tabs.tab(tab.id)?.sessionID else { return nil }
-      return browserHandoffBanner(sessionID: sessionID, tabID: tab.id, remote: false, in: context) {
-        windowTabs.context.browser?.finishHandoff(on: id)
-      }
-    case .remoteBrowser(let sessionID, let tabID):
-      return browserHandoffBanner(sessionID: sessionID, tabID: tabID, remote: true, in: context) {
-        if let store = session.remoteBrowsers?.existingStore(sessionID: sessionID, tabID: tabID),
-          store.canSendInput
-        {
-          store.releaseControl()
-        }
-      }
-    case .newTab:
-      guard let group = windowTabs.store, let message = group.remoteBrowserLaunchErrors[tab.id]
-      else { return nil }
-      return TabFailureBanner(message: message) {
-        group.remoteBrowserLaunchErrors.removeValue(forKey: tab.id)
-      }.makeView(in: context)
-    default: return nil
-    }
-  }
-  private func newSessionPage(
-    nestedBeside destination: SidebarDestination?, notify: @escaping @MainActor (String) -> Void
-  ) -> NewSessionContainer {
-    let selection = selectionBinding
-    let open: @MainActor (String) -> Void = { selection.wrappedValue = .session($0) }
-    if case .nestedSession(let sourceID) = destination {
-      return NewSessionContainer(
-        connection: connection, form: session.nestedComposerDrafts.form(for: sourceID),
-        nestedSourceID: sourceID, open: open,
-        openWithNotice: {
-          open($0)
-          notify($1)
-        }, continueInNewSession: { selection.wrappedValue = .newSession },
-        nestedDrafts: session.nestedComposerDrafts)
-    }
-    return NewSessionContainer(
-      connection: connection, open: open,
-      openWorkflow: { [connection] id in
-        connection.workflows?.requestedWorkflowID = id
-        selection.wrappedValue = .workflows
-      })
   }
   func addNestedAgent(beside sourceID: String) {
     collapsedFamilies = SidebarNavigationOrder.reveal(sourceID, in: sidebarState)
@@ -519,44 +550,6 @@ public struct ConnectedServerView {
     }
   }
   // swiftlint:enable cyclomatic_complexity
-  private var workflowRoutes: WorkflowRoutes {
-    let (selection, connection, tabs) = (selectionBinding, connection, session.tabs)
-    func target(_ workflow: SavedWorkflow) -> WorkflowLaunchTarget {
-      WorkflowLaunchTarget(id: workflow.id, name: workflow.name, description: workflow.description)
-    }
-    return WorkflowRoutes(
-      openSession: showInPlace,
-      openTask: { sessionID, stepID in
-        connection.tasks(sessionID)?.taskToShow = stepID
-        selection.wrappedValue = .session(sessionID)
-      }, openAutomation: openAutomation,
-      run: {
-        connection.creation()?.workflowLaunch = .run(target($0))
-        selection.wrappedValue = .newSession
-      },
-      createAutomation: {
-        connection.workflows?.pendingAutomation = $0
-        selection.wrappedValue = .automations
-      },
-      plan: { detail in
-        connection.creation()?.workflowLaunch = .plan(
-          target(detail.workflow), prompt: editWorkflowPlanPrompt(workflow: detail))
-        selection.wrappedValue = .newSession
-      },
-      chat: { id in
-        let host = NativeSlot(content: nil)
-        host.content =
-          chat(id)?.makeView(in: context) ?? LoadingCaptionView(title: "Opening the session…")
-        host.attachmentDidChange = { attached in
-          if attached {
-            tabs.quickViewSessionID = id
-          } else if tabs.quickViewSessionID == id {
-            tabs.quickViewSessionID = nil
-          }
-        }
-        return host
-      })
-  }
   func openNestPicker(for session: OmnigentUIComponents.SessionSummary) {
     let list = connection.sessionList
     sidebarModel.nestPicker = NestPickerFlow(
@@ -574,19 +567,21 @@ public struct ConnectedServerView {
       close()
       moveToNest(flow.session.id, destination: $0)
     }
-    let leaveAction: (@MainActor () -> Void)? =
-      if flow.session.family != nil { { move(nil) } } else { nil }
     return NestPickerSheet(
       session: flow.session, local: state.list.sessions,
       isShared: { state.rowInfo[$0]?.isShared == true }, results: flow.results,
       query: NativeValue.bind(flow, \.query),
       actions: NestPickerActions(
-        join: { move($0.id) }, leave: leaveAction, more: flow.more, dismiss: close))
+        join: { move($0.id) },
+        leave: flow.session.family != nil ? { @MainActor in move(nil) } : nil,
+        more: flow.more, dismiss: close))
   }
   func withProjectActions(_ actions: SidebarActions) -> SidebarActions {
     var actions = actions
     let (list, model) = (connection.sessionList, sidebarModel)
-    actions.repositoryProjects = repositoryProjectActions()
+    (actions.repositoryProjects, actions.newSessionInProject) = (
+      repositoryProjectActions(), newSession(in:)
+    )
     actions.createProject = asyncAction { name, icon, moving in
       if let project = await list.createProject(named: name, icon: icon), let moving {
         await list.move(moving.id, to: project)
@@ -594,6 +589,13 @@ public struct ConnectedServerView {
     }
     actions.renameProject = asyncAction {
       await list.editProject(ProjectSummary($0), name: $1, icon: $2)
+    }
+    actions.reorderProjects = asyncAction {
+      await list.saveProjectOrder($0.map(ProjectSummary.init))
+    }
+    actions.setProjectSort = asyncAction {
+      await list.setProjectSortMode(
+        $0 == .manual ? .manual : .alphabetical, projects: list.projects)
     }
     if connection.pages?.offered?.projectMute == true {
       actions.setProjectMuted = asyncAction { await list.setProjectMuted(ProjectSummary($0), $1) }
@@ -608,14 +610,6 @@ public struct ConnectedServerView {
         await list.deleteProject(summary)
       }
     }
-    actions.reorderProjects = asyncAction {
-      await list.saveProjectOrder($0.map(ProjectSummary.init))
-    }
-    actions.setProjectSort = asyncAction {
-      await list.setProjectSortMode(
-        $0 == .manual ? .manual : .alphabetical, projects: list.projects)
-    }
-    actions.newSessionInProject = newSession(in:)
     actions.openProjectSettings = { project in
       if let store = connection.projectSettings(ProjectSummary(project)) {
         model.projectSettings = ProjectSettingsFlow(
@@ -666,10 +660,9 @@ public struct ConnectedServerView {
     actions.create = { name, icon, draft in
       guard let targetID = draft.targetID else { return "Choose where to run the repository." }
       let target: ProjectRunTarget =
-        if targetID.hasPrefix(Self.sandboxChoicePrefix) {
-          .sandbox(
-            provider: String(targetID.dropFirst(Self.sandboxChoicePrefix.count)).trimmedNonEmpty)
-        } else { .host(hostId: targetID) }
+        targetID.strippingPrefix(Self.sandboxChoicePrefix).map {
+          .sandbox(provider: $0.trimmedNonEmpty)
+        } ?? .host(hostId: targetID)
       return await connection.sessionList.createRepositoryProject(
         RepositoryProjectRequest(
           name: name, icon: icon, target: target, url: draft.url, branch: draft.branch,
@@ -683,12 +676,16 @@ public struct ConnectedServerView {
           workspace: draft.workspace.isEmpty ? nil : draft.workspace)
       ).errorMessage
     }
-    actions.createFolder = {
-      await connection.sessionList.createProjectFolder(hostID: $0, name: $1).mapError(
-        FolderBrowseError.init)
-    }
-    actions.browse = browseProjectFolders
-    actions.problem = { projectRepositoryProblem(url: $0, branch: $1) }
+    (
+      actions.createFolder, actions.browse, actions.problem, actions.repositoryPickerActions,
+      actions.cloneDestination
+    ) = (
+      {
+        await connection.sessionList.createProjectFolder(hostID: $0, name: $1).mapError(
+          FolderBrowseError.init)
+      }, browseProjectFolders, { projectRepositoryProblem(url: $0, branch: $1) },
+      { SandboxChoices.repositoryActions(sandboxes, set: $0) }, { defaultCloneDestination(url: $0) }
+    )
     actions.repositoryPicker = { repos in
       var choices = SandboxChoices()
       choices.repos = repos
@@ -697,8 +694,6 @@ public struct ConnectedServerView {
       state.maxRepos = 1
       return state
     }
-    actions.repositoryPickerActions = { SandboxChoices.repositoryActions(sandboxes, set: $0) }
-    actions.cloneDestination = { defaultCloneDestination(url: $0) }
     actions.loadChoices = asyncAction {
       if let creation = connection.creation(), creation.catalog.value == nil {
         await creation.loadCatalog()
@@ -960,12 +955,10 @@ private struct GridCellPage: PageContent {
           tabs.setViewMode($0, for: cell.id)
         }, expand: { tabs.showChat(cell.id) }, remove: { tabs.removeGridCell(cell.id) }),
       in: context)
-    if let view = column.main.content, column.conversation === chat.conversation {
-      chat.update(view, in: context)
-    } else {
-      column.conversation = chat.conversation
-      column.main.content = chat.makeView(in: context)
+    if column.conversation !== chat.conversation {
+      (column.conversation, column.main.content) = (chat.conversation, nil)
     }
+    column.main.mount(chat, in: context)
     drop.configure(
       account: tabs.gridAccount, grid: page.grid.id, acceptsSessions: page.cells.count < 4,
       move: { tabs.moveGridCell($0, beside: cell.id, edge: $1) },

@@ -8,7 +8,6 @@ import QuartzCore
 #else
   public import UIKit
 #endif
-
 /// Toolbar control that opens the live Arrange Panes layout editor.
 public struct PaneArrangerButton {
   let layout: PaneLayout<String>
@@ -22,7 +21,6 @@ public struct PaneArrangerButton {
   let hide: ((String) -> Void)?
   let closeTitle: LocalizedStringResource
   let closeTab: ((String) -> Void)?
-
   /// Creates the layout control for the currently visible panes.
   public init(
     layout: PaneLayout<String>, focused: String, title: @escaping (String) -> String,
@@ -34,15 +32,9 @@ public struct PaneArrangerButton {
     (self.layout, self.focused, self.available, self.closeTitle) = (
       layout, focused, available, closeTitle
     )
-    self.title = title
-    self.select = select
-    self.apply = apply
-    self.split = split
-    self.insert = insert
-    self.hide = hide
-    self.closeTab = closeTab
+    (self.title, self.select, self.apply) = (title, select, apply)
+    (self.split, self.insert, self.hide, self.closeTab) = (split, insert, hide, closeTab)
   }
-
   /// Creates the layout button and its window-bound editor anchor.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let anchor = PaneArrangementAnchor(frame: .zero)
@@ -55,14 +47,12 @@ public struct PaneArrangerButton {
     anchor.show(self, in: context)
     return button
   }
-
   /// Updates the open editor when panes change.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     view.subviews.compactMap { $0 as? PaneArrangementAnchor }.first?.show(self, in: context)
     (view as? ContentAction)?.isEnabled = context.isEnabled
   }
 }
-
 final class PaneArrangementAnchor: NativeSlot {
   private var source: PaneArrangerButton?
   private var context = NativeViewContext()
@@ -71,7 +61,6 @@ final class PaneArrangementAnchor: NativeSlot {
     private weak var editor: BoundControl<MobilePaneLayoutEditor>?
     private var afterDismiss: (() -> Void)?
   #endif
-
   func show(_ model: PaneArrangerButton?, in context: NativeViewContext) {
     (source, self.context) = (model, context)
     self.context.presentationAnchor = self
@@ -85,7 +74,6 @@ final class PaneArrangementAnchor: NativeSlot {
       editor?.apply(controller(for: model), in: context)
     #endif
   }
-
   func open() {
     #if os(macOS)
       guard let source else { return }
@@ -99,8 +87,7 @@ final class PaneArrangementAnchor: NativeSlot {
         onDismiss: { [weak self] in
           guard let self else { return }
           let action = afterDismiss
-          sheet = nil
-          afterDismiss = nil
+          (sheet, afterDismiss) = (nil, nil)
           action?()
         },
         content: { environment in
@@ -110,7 +97,6 @@ final class PaneArrangementAnchor: NativeSlot {
         })
     #endif
   }
-
   #if os(iOS)
     private func controller(for source: PaneArrangerButton) -> MobilePaneLayoutEditor {
       var close: ((String) -> Void)?
@@ -125,38 +111,34 @@ final class PaneArrangementAnchor: NativeSlot {
     }
   #endif
 }
-
 struct PaneArrangementPreview: NativeControlConfiguration {
   let layout: PaneLayout<String>
   let focused: String
   let title: (String) -> String
   let select: (String) -> Void
   let move: (String, String, TabPaneEdge?) -> Void
-  typealias Coordinator = Void
   typealias Control = PanePreviewView
+  typealias Coordinator = Void
   func makeControl(context: Context) -> PanePreviewView { PanePreviewView(frame: .zero) }
-  func refresh(_ view: PanePreviewView, context: Context) { view.show(self, in: context.environment) }
+  func refresh(_ view: PanePreviewView, context: Context) {
+    view.show(self, in: context.environment)
+  }
 }
-
 final class PanePreviewView: NativeLayoutView {
-  private var tree: PaneLayout<String>?
-  private var frames: [PaneGeometry<String>.Pane] = []
+  private var (tree, frames): (PaneLayout<String>?, [PaneGeometry<String>.Pane]) = (nil, [])
   private var measured: CGRect?
   private(set) var buttons: [String: PanePreviewButton] = [:]
   private let highlight = CALayer()
   private(set) var highlightedRegion: CGRect?
   private var select: ((String) -> Void)?
   private var move: ((String, String, TabPaneEdge?) -> Void)?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     (highlight.cornerRadius, highlight.isHidden, highlight.zPosition) = (5, true, 1)
     addOverlayLayer(highlight)
   }
-
   func show(_ preview: PaneArrangementPreview, in environment: NativeViewContext) {
-    select = preview.select
-    move = preview.move
+    (select, move) = (preview.select, preview.move)
     let keys = preview.layout.keys
     if tree != preview.layout {
       endDrag()
@@ -181,9 +163,7 @@ final class PanePreviewView: NativeLayoutView {
         selected: key == preview.focused, style: style)
     }
   }
-
   func activate(_ key: String) { if buttons[key] != nil { select?(key) } }
-
   func drag(_ source: String, to location: CGPoint, commit: Bool) {
     placeButtons()
     guard buttons[source] != nil, let hit = TabTileDrop.find(in: frames, at: location),
@@ -199,9 +179,7 @@ final class PanePreviewView: NativeLayoutView {
       setHighlight(hit.highlight)
     }
   }
-
   func endDrag() { setHighlight(nil) }
-
   private func setHighlight(_ region: CGRect?) {
     guard highlightedRegion != region else { return }
     highlightedRegion = region
@@ -210,7 +188,6 @@ final class PanePreviewView: NativeLayoutView {
       highlight.isHidden = region == nil
     }
   }
-
   private func placeButtons() {
     guard measured != bounds, let tree else { return }
     measured = bounds
@@ -222,10 +199,8 @@ final class PanePreviewView: NativeLayoutView {
         in: frame.insetBy(dx: min(2, frame.width / 2), dy: min(2, frame.height / 2)))
     }
   }
-
   override func arrange(in rect: CGRect) { placeButtons() }
 }
-
 final class PanePreviewButton: ContentButton {
   let key: String
   private weak var owner: PanePreviewView?
@@ -234,7 +209,6 @@ final class PanePreviewButton: ContentButton {
     private var pressedAt: CGPoint?
     private var dragging = false
   #endif
-
   init(key: String, owner: PanePreviewView) {
     (self.key, self.owner) = (key, owner)
     super.init(frame: .zero)
@@ -253,7 +227,6 @@ final class PanePreviewButton: ContentButton {
   }
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
   @objc private func activate() { owner?.activate(key) }
-
   struct Style: Equatable {
     let primary: NativeColor
     let secondary: NativeColor
@@ -263,7 +236,6 @@ final class PanePreviewButton: ContentButton {
     let badgeSize: CGFloat
     let bold: Bool
     let locale: Locale
-
     init(_ environment: NativeViewContext) {
       (primary, secondary, accent, badgeFill, bold, locale, fontSize, badgeSize) = (
         NativeColor.primaryText.resolved(in: environment),
@@ -275,13 +247,11 @@ final class PanePreviewButton: ContentButton {
       )
     }
   }
-
   private struct Presentation: Equatable {
     let title: String
     let number: Int?
     let selected: Bool
     let style: Style
-
     var label: NSAttributedString {
       let text = NSMutableAttributedString(string: "")
       if let number {
@@ -305,7 +275,6 @@ final class PanePreviewButton: ContentButton {
       return text
     }
   }
-
   func show(title: String, number: Int?, selected: Bool, style: Style) {
     let next = Presentation(title: title, number: number, selected: selected, style: style)
     guard next != presentation else { return }
@@ -321,13 +290,11 @@ final class PanePreviewButton: ContentButton {
     setAttributedLabel(next.label)
     setToolTip(title)
   }
-
   #if os(macOS)
     override func mouseDown(with event: NSEvent) {
       (pressedAt, dragging) = (event.locationInWindow, false)
       highlight(true)
     }
-
     override func mouseDragged(with event: NSEvent) {
       guard let start = pressedAt, let owner else { return }
       let point = event.locationInWindow
@@ -337,7 +304,6 @@ final class PanePreviewButton: ContentButton {
       }
       if dragging { owner.drag(key, to: owner.convert(point, from: nil), commit: false) }
     }
-
     override func mouseUp(with event: NSEvent) {
       guard pressedAt != nil, let owner else { return }
       pressedAt = nil
@@ -350,7 +316,6 @@ final class PanePreviewButton: ContentButton {
         activate()
       }
     }
-
     override func cancelOperation(_ sender: Any?) {
       (pressedAt, dragging) = (nil, false)
       highlight(false)
@@ -367,7 +332,6 @@ final class PanePreviewButton: ContentButton {
     }
   #endif
 }
-
 final class PaneEditorView: NativeLayoutView {
   private static let swapOptionID = "\u{0}swap"
   private static let newTabOptionID = "\u{0}new-tab"
@@ -375,11 +339,8 @@ final class PaneEditorView: NativeLayoutView {
   var closeOverride: ((String) -> Void)?
   private var source: PaneArrangerButton?
   private var environment = NativeViewContext()
-  private var moveSource: String?
-  private var placement: TabPaneEdge?
-  private var partner: String?
-  private var placementSignature: String?
-  private var partnerSignature: String?
+  private var (moveSource, placement, partner): (String?, TabPaneEdge?, String?) = (nil, nil, nil)
+  private var (placementSignature, partnerSignature): (String?, String?) = (nil, nil)
   let done = NativeButton("", role: .primary, id: "arrange-done")
   private let heading = NativeLabel(
     font: NativeFont.preferredFont(forTextStyle: .title2).boldVariant())
@@ -387,10 +348,8 @@ final class PaneEditorView: NativeLayoutView {
   private let instruction = NativeLabel(font: .preferredFont(forTextStyle: .callout))
   private let moveLabel = NativeLabel(font: .preferredFont(forTextStyle: .body))
   private let partnerLabel = NativeLabel(font: .preferredFont(forTextStyle: .body))
-  private let preview = PanePreviewView(frame: .zero)
-  private let presetsRow = NativeWrapRow(spacing: 8)
-  private let operationsRow = NativeWrapRow(spacing: 8)
-  private let splitRow = NativeWrapRow(spacing: 8)
+  private let (preview, presetsRow) = (PanePreviewView(frame: .zero), NativeWrapRow(spacing: 8))
+  private let (operationsRow, splitRow) = (NativeWrapRow(spacing: 8), NativeWrapRow(spacing: 8))
   private let moveRow = NativeStack(.horizontal, spacing: 8, alignment: .center)
   private let cancelRow = NativeStack(.horizontal, spacing: 8, alignment: .center)
   private let selectionStack = NativeStack(.vertical, spacing: 8)
@@ -406,13 +365,11 @@ final class PaneEditorView: NativeLayoutView {
   private let placementPicker = NativeChoicePicker(id: "arrange-placement")
   private let partnerPicker = NativeChoicePicker(id: TabPlatform.partnerPickerID)
   private var presetButtons: [PaneArrangement: NativeButton] = [:]
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     (heading.isHeading, selected.isHeading) = (true, true)
     let handlers: [(NativeButton, @MainActor () -> Void)] = [
-      (done, { [weak self] in self?.dismiss?(nil) }),
-      (move, { [weak self] in self?.beginMove() }),
+      (done, { [weak self] in self?.dismiss?(nil) }), (move, { [weak self] in self?.beginMove() }),
       (hide, { [weak self] in if let source = self?.source { source.hide?(source.focused) } }),
       (close, { [weak self] in self?.closePane() }),
       (cancel, { [weak self] in self?.cancelMove() }),
@@ -458,18 +415,15 @@ final class PaneEditorView: NativeLayoutView {
     }
     addSubview(rootStack)
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     rootStack.preferredSize(in: limit)
   }
   override func arrange(in rect: CGRect) { rootStack.place(in: rect) }
-
   private func text(_ resource: LocalizedStringResource) -> String {
     var copy = resource
     copy.locale = environment.locale
     return String(localized: copy)
   }
-
   func show(_ source: PaneArrangerButton, in environment: NativeViewContext) {
     (self.source, self.environment) = (source, environment)
     setLayoutDirectionRTL(environment.isRightToLeft)
@@ -478,7 +432,6 @@ final class PaneEditorView: NativeLayoutView {
     if let partner, !source.available.contains(where: { $0.id == partner }) { self.partner = nil }
     refresh()
   }
-
   private func refresh() {
     guard let source else { return }
     let (count, isMoving, focusedTitle) = (
@@ -538,14 +491,12 @@ final class PaneEditorView: NativeLayoutView {
       PaneArrangementPreview(
         layout: source.layout, focused: moveSource ?? source.focused, title: source.title,
         select: { [weak self] in self?.choose($0) },
-        move: { [weak self] in self?.applyMove($0, to: $1, edge: $2) }),
-      in: environment)
+        move: { [weak self] in self?.applyMove($0, to: $1, edge: $2) }), in: environment)
     invalidateMeasurement()
   }
-
   private func syncPicker(
-    _ picker: NativeChoicePicker, signature: inout String?,
-    options: [(id: String, title: String)], selected: String, label: String
+    _ picker: NativeChoicePicker, signature: inout String?, options: [(id: String, title: String)],
+    selected: String, label: String
   ) {
     let next = options.map { "\($0.id)\u{1F}\($0.title)" }.joined(separator: "\u{1E}")
     if signature != next {
@@ -555,7 +506,6 @@ final class PaneEditorView: NativeLayoutView {
     picker.selectedID = selected
     picker.configureAccessibility(label: label, value: picker.selectedTitle)
   }
-
   private func addSplit(_ edge: TabPaneEdge) {
     guard let source else { return }
     let chosenPartner = partner
@@ -569,7 +519,6 @@ final class PaneEditorView: NativeLayoutView {
     }
     refresh()
   }
-
   private func closePane() {
     guard let source else { return }
     if let closeOverride {
@@ -578,26 +527,22 @@ final class PaneEditorView: NativeLayoutView {
       dismiss? { closeTab(source.focused) }
     }
   }
-
   private func applyPreset(_ preset: PaneArrangement) {
     guard let source else { return }
     moveSource = nil
     source.apply(source.layout.arranged(preset), source.focused)
     refresh()
   }
-
   private func beginMove() {
     (moveSource, placement) = (source?.focused, nil)
     refresh()
     announceLayoutChange(focusing: placementPicker)
   }
-
   private func cancelMove() {
     moveSource = nil
     refresh()
     announceLayoutChange(focusing: move)
   }
-
   private func choose(_ id: String) {
     if let moveSource {
       if moveSource != id { applyMove(moveSource, to: id, edge: placement) }
@@ -605,7 +550,6 @@ final class PaneEditorView: NativeLayoutView {
       source?.select(id)
     }
   }
-
   private func applyMove(_ id: String, to target: String, edge: TabPaneEdge?) {
     guard let source else { return }
     moveSource = nil
@@ -613,7 +557,6 @@ final class PaneEditorView: NativeLayoutView {
     refresh()
   }
 }
-
 private final class PanePreviewSlot: NativeLayoutView {
   private let preview: PanePreviewView
   init(preview: PanePreviewView) {
@@ -621,18 +564,15 @@ private final class PanePreviewSlot: NativeLayoutView {
     super.init(frame: .zero)
     addSubview(preview)
   }
-  @available(*, unavailable) required init?(coder: NSCoder) { nil }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     CGSize(width: limit.width ?? 490, height: max(110, limit.height ?? 156))
   }
   override func arrange(in rect: CGRect) { preview.place(in: rect) }
 }
-
 #if os(macOS)
   struct MacPaneEditorSheet {
     let source: PaneArrangerButton
     let dismissed: () -> Void
-
     var panel: MacAttachedPanel<Panel> {
       MacAttachedPanel<Panel> { dismiss in
         let panel = Panel()
@@ -640,18 +580,19 @@ private final class PanePreviewSlot: NativeLayoutView {
         return panel
       } update: { panel, environment in
         panel.editor.show(source, in: environment)
-      } dismissed: { dismissed() }
+      } dismissed: {
+        dismissed()
+      }
     }
-
     final class Panel: NSPanel {
       let editor = PaneEditorView(frame: .zero)
-
       init() {
         super.init(
-          contentRect: CGRect(x: 0, y: 0, width: 530, height: 445),
-          styleMask: [.titled], backing: .buffered, defer: false)
-        (isReleasedWhenClosed, isRestorable, contentView, defaultButtonCell, initialFirstResponder) =
-          (false, false, editor, editor.done.cell as? NSButtonCell, editor.done)
+          contentRect: CGRect(x: 0, y: 0, width: 530, height: 445), styleMask: [.titled],
+          backing: .buffered, defer: false)
+        (
+          isReleasedWhenClosed, isRestorable, contentView, defaultButtonCell, initialFirstResponder
+        ) = (false, false, editor, editor.done.cell as? NSButtonCell, editor.done)
         setAccessibilityIdentifier("arrange-panes-sheet")
       }
       override func cancelOperation(_ sender: Any?) { sheetParent?.endSheet(self) }
@@ -662,23 +603,25 @@ private final class PanePreviewSlot: NativeLayoutView {
     let source: PaneArrangerButton
     let dismiss: () -> Void
     let close: ((String) -> Void)?
-    typealias Coordinator = Void
     typealias Control = MobilePaneEditorController
-    func makeControl(context: Context) -> MobilePaneEditorController { MobilePaneEditorController() }
+    typealias Coordinator = Void
+    func makeControl(context: Context) -> MobilePaneEditorController {
+      MobilePaneEditorController()
+    }
     func refresh(_ controller: MobilePaneEditorController, context: Context) {
       controller.show(self, in: context.environment)
     }
   }
-
   final class MobilePaneEditorController: UIViewController {
     private let editorView = PaneEditorView(frame: .zero)
     private lazy var scrollPane = NativeScrollPane(content: editorView)
     private var configuration: MobilePaneLayoutEditor?
     override var canBecomeFirstResponder: Bool { true }
-
     override func viewDidLoad() {
       super.viewDidLoad()
-      (view.backgroundColor, scrollPane.scrollView.alwaysBounceVertical) = (.systemBackground, false)
+      (view.backgroundColor, scrollPane.scrollView.alwaysBounceVertical) = (
+        .systemBackground, false
+      )
       scrollPane.scrollView.identify("arrange-scroll")
       view.addSubview(scrollPane)
       for input in [UIKeyCommand.inputEscape, "\r"] {
@@ -686,17 +629,14 @@ private final class PanePreviewSlot: NativeLayoutView {
           UIKeyCommand(input: input, modifierFlags: [], action: #selector(dismissFromKey(_:))))
       }
     }
-
     override func viewDidLayoutSubviews() {
       super.viewDidLayoutSubviews()
       scrollPane.place(in: view.safeAreaLayoutGuide.layoutFrame)
     }
-
     override func viewDidAppear(_ animated: Bool) {
       super.viewDidAppear(animated)
       becomeFirstResponder()
     }
-
     func show(_ next: MobilePaneLayoutEditor, in environment: NativeViewContext) {
       loadViewIfNeeded()
       configuration = next
@@ -707,7 +647,6 @@ private final class PanePreviewSlot: NativeLayoutView {
       editorView.closeOverride = next.close
       editorView.show(next.source, in: environment)
     }
-
     @objc private func dismissFromKey(_ command: UIKeyCommand) { configuration?.dismiss() }
     override func accessibilityPerformEscape() -> Bool {
       configuration?.dismiss()

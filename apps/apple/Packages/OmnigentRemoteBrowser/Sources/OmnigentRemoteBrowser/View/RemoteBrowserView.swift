@@ -44,22 +44,17 @@ public final class RemoteBrowserView: RemotePlatformView {
   public init(store: RemoteBrowserStore) {
     self.store = store
     super.init(frame: CGRect(x: 0, y: 0, width: 800, height: 500))
-    configureAccessibility(
-      id: "remote-browser.surface", label: "Remote page", role: .group, isElement: true)
+    configureAccessibility(id: "remote-browser.surface", label: "Remote page", role: .group, isElement: true)
     #if os(macOS)
-      wantsLayer = true
+      (wantsLayer, textComposer.sink) = (true, self)
       layer?.masksToBounds = true
       for sublayer in [stillLayer, renderer.layer] { layer?.addSublayer(sublayer) }
-      textComposer.sink = self
     #else
       clipsToBounds = true
       for sublayer in [stillLayer, renderer.layer, indicatorLayer] { layer.addSublayer(sublayer) }
       installGestures()
     #endif
-    indicatorLayer.backgroundColor = CGColor(gray: 0.35, alpha: 0.6)
-    indicatorLayer.cornerRadius = RemoteScrollIndicator.width / 2
-    indicatorLayer.opacity = 0
-    stillLayer.contentsGravity = .resize
+    (indicatorLayer.backgroundColor, indicatorLayer.cornerRadius, indicatorLayer.opacity, stillLayer.contentsGravity) = (CGColor(gray: 0.35, alpha: 0.6), RemoteScrollIndicator.width / 2, 0, .resize)
     renderer.showPicture = { [weak self] image, resized in
       guard let self else { return }
       CATransaction.begin()
@@ -82,10 +77,8 @@ public final class RemoteBrowserView: RemotePlatformView {
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
   /// The current fit of the viewport in the view, once its size is known.
   public var geometry: RemoteViewportGeometry? {
-    let viewport = store.isChrome ? store.picture?.viewport : store.snapshot.viewport
-        ?? renderer.videoSize.map { RemoteViewportGeometry.viewport(videoSize: $0) }
-    guard var fit = viewport.flatMap({ RemoteViewportGeometry(viewport: $0, bounds: bounds.size) })
-    else { return nil }
+    let viewport = store.isChrome ? store.picture?.viewport : store.snapshot.viewport ?? renderer.videoSize.map { RemoteViewportGeometry.viewport(videoSize: $0) }
+    guard var fit = viewport.flatMap({ RemoteViewportGeometry(viewport: $0, bounds: bounds.size) }) else { return nil }
     if store.viewportMode.followsView && !store.isChrome { fit.contentRect.origin = .zero }
     return fit
   }
@@ -113,50 +106,33 @@ public final class RemoteBrowserView: RemotePlatformView {
     if animated { CATransaction.setAnimationDuration(0.25) }
     let band = rubberBand.x.isFinite && rubberBand.y.isFinite ? rubberBand : .zero
     let rect = (displayGeometry?.contentRect ?? bounds).offsetBy(dx: band.x, dy: band.y)
-    (renderer.layer.frame, stillLayer.frame) = (rect, rect)
-    (stillLayer.isHidden, renderer.layer.isHidden) = (showsVideo, !showsVideo)
+    (renderer.layer.frame, stillLayer.frame, stillLayer.isHidden, renderer.layer.isHidden) = (rect, rect, showsVideo, !showsVideo)
     updateIndicator(content: rect)
     CATransaction.commit()
     cursorChanged()
     store.viewChanged(size: bounds.size, scale: Double(displayScale))
-    var value = store.navigation.title
     let percent = zoom.isZoomed ? Int((zoom.scale * 100).rounded()) : nil
-    if let percent { value += ", zoomed \(percent)%" }
     if store.zoomPercent != percent { store.zoomPercent = percent }
-    configureAccessibility(value: value)
+    configureAccessibility(value: store.navigation.title + (percent.map { ", zoomed \($0)%" } ?? ""))
   }
   private func updateIndicator(content: CGRect) {
-    guard store.viewportMode.isMobile, let metrics = store.snapshot.scroll,
-      let indicator = RemoteScrollIndicator(metrics: metrics, content: content) else {
-      indicatorLayer.opacity = 0
-      return
-    }
-    indicatorLayer.frame = indicator.thumb
+    if store.viewportMode.isMobile, let metrics = store.snapshot.scroll, let ind = RemoteScrollIndicator(metrics: metrics, content: content) { indicatorLayer.frame = ind.thumb }
+    else { indicatorLayer.opacity = 0 }
   }
-  var scrollIndicator: RemoteScrollIndicator? {
-    guard let metrics = store.snapshot.scroll, let rect = displayGeometry?.contentRect else {
-      return nil
-    }
-    return RemoteScrollIndicator(metrics: metrics, content: rect)
-  }
+  var scrollIndicator: RemoteScrollIndicator? { store.snapshot.scroll.flatMap { metrics in displayGeometry.flatMap { RemoteScrollIndicator(metrics: metrics, content: $0.contentRect) } } }
   func flashIndicator() {
     guard store.viewportMode.isMobile, scrollIndicator != nil else { return }
     indicatorLayer.opacity = 1
     indicatorFade?.cancel()
-    indicatorFade = Task { [weak self] in
-      guard (try? await Task.sleep(for: .seconds(1.2))) != nil else { return }
-      self?.indicatorLayer.opacity = 0
-    }
+    indicatorFade = Task { [weak self] in if (try? await Task.sleep(for: .seconds(1.2))) != nil { self?.indicatorLayer.opacity = 0 } }
   }
   private func observeStore() {
     observation.observe { [weak self] in
       guard let self else { return }
-      _ = (store.snapshot.viewport, store.snapshot.nav, store.snapshot.cursor,
-        store.snapshot.scroll, store.snapshot.textInput, store.viewportMode, store.still)
-      let resetZoom = store.zoomResets != zoomResets
-      if resetZoom { (zoomResets, zoom) = (store.zoomResets, RemoteZoomState()) }
-      let scrolled = store.snapshot.scroll != lastScroll
-      lastScroll = store.snapshot.scroll
+      _ = (store.snapshot.viewport, store.snapshot.nav, store.snapshot.cursor, store.snapshot.scroll, store.snapshot.textInput, store.viewportMode, store.still)
+      let resetZoom = exchange(&zoomResets, store.zoomResets) != store.zoomResets
+      if resetZoom { zoom = RemoteZoomState() }
+      let scrolled = exchange(&lastScroll, store.snapshot.scroll) != store.snapshot.scroll
       updateStill()
       relayout(animated: resetZoom)
       if scrolled { flashIndicator() }
@@ -168,8 +144,7 @@ public final class RemoteBrowserView: RemotePlatformView {
   private func updateStill() {
     guard let still = store.still, still != lastStill else { return }
     lastStill = still
-    guard let source = CGImageSourceCreateWithData(still.jpeg as CFData, nil),
-      let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+    guard let src = CGImageSourceCreateWithData(still.jpeg as CFData, nil), let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
       Self.log.error("A remote still (\(still.jpeg.count) bytes) is not a decodable JPEG.")
       return
     }
@@ -186,19 +161,15 @@ public final class RemoteBrowserView: RemotePlatformView {
     override public func updateTrackingAreas() {
       super.updateTrackingAreas()
       if let trackingArea { removeTrackingArea(trackingArea) }
-      let area = NSTrackingArea(rect: .zero,
-        options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-        owner: self)
+      let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
       addTrackingArea(area)
       trackingArea = area
     }
     private func forwardMouse(_ event: NSEvent, focus: Bool = false) {
       if focus { hostWindow?.makeFirstResponder(self) }
-      guard let geometry, let pointer = InputTranslator.pointerInput(
-          for: event, location: convert(event.locationInWindow, from: nil)) else { return }
+      guard let geometry, let pointer = InputTranslator.pointerInput(for: event, location: convert(event.locationInWindow, from: nil)) else { return }
       guard let input = RemoteInputMapping.mouse(pointer, geometry: geometry) else {
-        if pointerInside, pointer.kind == .move {
-          pointerInside = false
+        if pointer.kind == .move, exchange(&pointerInside, false) {
           var leave = pointer
           leave.kind = .leave
           RemoteInputMapping.mouse(leave, geometry: geometry).map(store.send)
@@ -222,56 +193,37 @@ public final class RemoteBrowserView: RemotePlatformView {
     override public func otherMouseDragged(with event: NSEvent) { forwardMouse(event) }
     override public func scrollWheel(with event: NSEvent) { forwardMouse(event) }
     override public func keyDown(with event: NSEvent) {
-      if event.modifierFlags.contains(.command) {
-        forwardKeyEvent(event)
-      } else { textComposer.keyDown(event, context: inputContext) }
+      if event.modifierFlags.contains(.command) { forwardKeyEvent(event) } else { textComposer.keyDown(event, context: inputContext) }
     }
     override public func keyUp(with event: NSEvent) { sendKeys(event) }
     override public func flagsChanged(with event: NSEvent) { sendKeys(event) }
     override public func performKeyEquivalent(with event: NSEvent) -> Bool {
       guard event.type == .keyDown, hostWindow?.firstResponder === self, store.canSendInput,
         event.modifierFlags.intersection([.command, .control, .option]) == .command,
-        let key = event.charactersIgnoringModifiers?.lowercased(),
-        Self.pageEditingKeys.contains(key) else { return super.performKeyEquivalent(with: event) }
-      if store.isChrome && key == "v" {
-        store.paste()
-        return true
-      }
-      guard store.canEdit else {
-        forwardKeyEvent(event)
-        return true
-      }
-      switch key {
-      case "c": store.copy()
-      case "x": store.cut()
-      case "v": store.paste()
-      case "a": store.selectAll()
-      default: store.edit(event.modifierFlags.contains(.shift) ? .redo : .undo)
-      }
+        let key = event.charactersIgnoringModifiers?.lowercased(), Self.pageEditingKeys.contains(key)
+      else { return super.performKeyEquivalent(with: event) }
+      if store.isChrome && key == "v" { store.paste() }
+      else if !store.canEdit { forwardKeyEvent(event) }
+      else if let edit = Self.editCommands[key] { edit(store) }
+      else { store.edit(event.modifierFlags.contains(.shift) ? .redo : .undo) }
       return true
     }
     private static let pageEditingKeys: Set<String> = ["a", "c", "v", "x", "z"]
+    private static let editCommands: [String: @MainActor (RemoteBrowserStore) -> Void] = ["c": { $0.copy() }, "x": { $0.cut() }, "v": { $0.paste() }, "a": { $0.selectAll() }]
     private func sendKeys(_ event: NSEvent) {
-      let characters = event.type == .flagsChanged ? "" : (event.characters ?? "")
-      for key in RemoteInputMapping.keys(InputTranslator.keyInputs(for: event), characters: characters) {
-        store.send(key)
-      }
+      for key in RemoteInputMapping.keys(InputTranslator.keyInputs(for: event), characters: event.type == .flagsChanged ? "" : (event.characters ?? "")) { store.send(key) }
     }
-    override public func resetCursorRects() {
-      if let geometry { addCursorRect(geometry.contentRect, cursor: currentCursor) }
-    }
+    override public func resetCursorRects() { if let geometry { addCursorRect(geometry.contentRect, cursor: currentCursor) } }
     func cursorChanged() {
       guard let window = hostWindow else { return }
       window.invalidateCursorRects(for: self)
-      let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-      if geometry?.contentRect.contains(point) == true { currentCursor.set() }
+      if geometry?.contentRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) == true { currentCursor.set() }
     }
     private var currentCursor: NSCursor {
       if let custom = store.snapshot.cursor.custom, let image = NSImage(data: custom.png) {
         let factor = (geometry?.scale ?? 1) / max(custom.scale, 1)
         image.size = NSSize(width: image.size.width * factor, height: image.size.height * factor)
-        return NSCursor(
-          image: image, hotSpot: NSPoint(x: custom.hotspotX * factor, y: custom.hotspotY * factor))
+        return NSCursor(image: image, hotSpot: NSPoint(x: custom.hotspotX * factor, y: custom.hotspotY * factor))
       }
       return store.snapshot.cursor.pageCursor.nsCursor
     }
@@ -280,33 +232,19 @@ public final class RemoteBrowserView: RemotePlatformView {
     /// Sends a plain key.
     public func forwardKeyEvent(_ event: NSEvent) { sendKeys(event) }
     /// Sends committed text.
-    public func commitText(_ text: String, replacementRange: NSRange) {
-      store.send(
-        ImeInput(op: .commit, text: text, selection: nil, replacement: ImeRange(replacementRange)))
-    }
+    public func commitText(_ text: String, replacementRange: NSRange) { store.send(ImeInput(op: .commit, text: text, selection: nil, replacement: ImeRange(replacementRange))) }
     /// Sends marked text.
-    public func setComposition(_ text: String, selectedRange: NSRange, replacementRange: NSRange) {
-      store.send(ImeInput(op: .setComposition, text: text, selection: ImeRange(selectedRange),
-          replacement: ImeRange(replacementRange)))
-    }
+    public func setComposition(_ text: String, selectedRange: NSRange, replacementRange: NSRange) { store.send(ImeInput(op: .setComposition, text: text, selection: ImeRange(selectedRange), replacement: ImeRange(replacementRange))) }
     /// Commits the composition.
-    public func finishComposing(keepSelection: Bool) {
-      store.send(ImeInput(op: .finish, text: nil, selection: nil, replacement: nil))
-    }
+    public func finishComposing(keepSelection: Bool) { store.send(ImeInput(op: .finish, text: nil, selection: nil, replacement: nil)) }
     /// Drops the composition.
-    public func cancelComposition() {
-      store.send(ImeInput(op: .cancel, text: nil, selection: nil, replacement: nil))
-    }
+    public func cancelComposition() { store.send(ImeInput(op: .cancel, text: nil, selection: nil, replacement: nil)) }
   }
   extension RemoteBrowserView: NSTextInputClient {
     /// `NSTextInputClient`: inserted text.
-    public func insertText(_ string: Any, replacementRange: NSRange) {
-      textComposer.insertText(string, replacementRange: replacementRange)
-    }
+    public func insertText(_ string: Any, replacementRange: NSRange) { textComposer.insertText(string, replacementRange: replacementRange) }
     /// `NSTextInputClient`: marked text.
-    public func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-      textComposer.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
-    }
+    public func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) { textComposer.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange) }
     /// `NSTextInputClient`: commit marked text.
     public func unmarkText() { textComposer.unmarkText() }
     /// `NSTextInputClient`: whether text is marked.
@@ -316,12 +254,9 @@ public final class RemoteBrowserView: RemotePlatformView {
     /// `NSTextInputClient`: no selection is mirrored from the page.
     public func selectedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
     /// `NSTextInputClient`: underline and background.
-    public func validAttributesForMarkedText() -> [NSAttributedString.Key] {
-      TextInputComposer.validAttributesForMarkedText
-    }
+    public func validAttributesForMarkedText() -> [NSAttributedString.Key] { TextInputComposer.validAttributesForMarkedText }
     /// `NSTextInputClient`: page text is not mirrored.
-    public func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?
-    ) -> NSAttributedString? { nil }
+    public func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? { nil }
     /// `NSTextInputClient`: not available for a remote page.
     public func characterIndex(for point: NSPoint) -> Int { NSNotFound }
     /// Places the input method at the visible remote caret, accounting for the letterbox.
@@ -330,11 +265,8 @@ public final class RemoteBrowserView: RemotePlatformView {
       let rect = geometry?.contentRect ?? bounds
       var local = CGRect(x: rect.minX, y: rect.maxY, width: 0, height: 0)
       if let geometry, let caret = store.snapshot.textInput.caret,
-        caret.x.isFinite, caret.y.isFinite, caret.width.isFinite, caret.height.isFinite,
-        caret.width >= 0, caret.height >= 0 {
-        let visible = CGRect(origin: geometry.viewPoint(for: CGPoint(x: caret.x, y: caret.y)),
-          size: CGSize(width: caret.width * geometry.scale, height: caret.height * geometry.scale)
-        ).intersection(rect)
+        caret.x.isFinite, caret.y.isFinite, caret.width.isFinite, caret.height.isFinite, caret.width >= 0, caret.height >= 0 {
+        let visible = CGRect(origin: geometry.viewPoint(for: CGPoint(x: caret.x, y: caret.y)), size: CGSize(width: caret.width * geometry.scale, height: caret.height * geometry.scale)).intersection(rect)
         if !visible.isNull { local = visible }
       }
       return window.convertToScreen(convert(local, to: nil))
@@ -344,8 +276,7 @@ public final class RemoteBrowserView: RemotePlatformView {
 #else
   extension RemoteBrowserView {
     func installGestures() {
-      touchInput = RemoteTouchController(view: self)
-      (keyboardProxy.owner, keyboardProxy.frame) = (self, CGRect(x: 0, y: 0, width: 1, height: 1))
+      (touchInput, keyboardProxy.owner, keyboardProxy.frame) = (RemoteTouchController(view: self), self, CGRect(x: 0, y: 0, width: 1, height: 1))
       addSubview(keyboardProxy)
     }
     override public var canBecomeFirstResponder: Bool { true }
@@ -357,8 +288,7 @@ public final class RemoteBrowserView: RemotePlatformView {
         return
       }
       let toolbar = UIToolbar()
-      toolbar.items = [.flexibleSpace(), UIBarButtonItem(systemItem: .done,
-          primaryAction: UIAction { [weak self] _ in self?.keyboardProxy.resignFirstResponder() })]
+      toolbar.items = [.flexibleSpace(), UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.keyboardProxy.resignFirstResponder() })]
       toolbar.sizeToFit()
       keyboardProxy.inputAccessoryView = toolbar
       keyboardProxy.becomeFirstResponder()
@@ -374,15 +304,9 @@ public final class RemoteBrowserView: RemotePlatformView {
         hideKeyboardIfStillUnfocused()
         return
       }
-      keyboardHide?.cancel()
-      keyboardHide = nil
-      if keyboardProxy.configure(for: mode), keyboardProxy.isFirstResponder {
-        keyboardProxy.reloadInputViews()
-      }
-      let recent = [lastTapAt, keyboardHiddenAt].compactMap(\.self).contains {
-        ContinuousClock.now - $0 < .seconds(2)
-      }
-      if recent, !keyboardProxy.isFirstResponder { keyboardProxy.becomeFirstResponder() }
+      exchange(&keyboardHide, nil)?.cancel()
+      if keyboardProxy.configure(for: mode), keyboardProxy.isFirstResponder { keyboardProxy.reloadInputViews() }
+      if [lastTapAt, keyboardHiddenAt].compactMap(\.self).contains(where: { ContinuousClock.now - $0 < .seconds(2) }), !keyboardProxy.isFirstResponder { keyboardProxy.becomeFirstResponder() }
     }
     private func hideKeyboardIfStillUnfocused() {
       guard keyboardProxy.isFirstResponder, keyboardHide == nil else { return }
@@ -398,96 +322,69 @@ public final class RemoteBrowserView: RemotePlatformView {
       var pending = ""
       func flush() {
         guard !pending.isEmpty else { return }
-        store.send(ImeInput(op: .commit, text: pending, selection: nil, replacement: nil))
-        pending = ""
+        store.send(ImeInput(op: .commit, text: exchange(&pending, ""), selection: nil, replacement: nil))
       }
-      for character in text {
-        switch character {
-        case "\n", "\r":
+      for char in text {
+        if char == "\n" || char == "\r" {
           flush()
           pressNamedKey("Enter", hidUsage: 0x28, text: "\r")
-        case "\t":
+        } else if char == "\t" {
           flush()
           pressNamedKey("Tab", hidUsage: 0x2B)
-        default: pending.append(character)
-        }
+        } else { pending.append(char) }
       }
       flush()
     }
+    private func sendKey(_ kind: KeyKind, usage: UInt32, key: String, text: String? = nil, modifiers: UInt32 = 0) {
+      store.send(KeyInput(kind: kind, macKeyCode: nil, hidUsage: usage, code: nil, key: key, text: text, modifiers: modifiers, repeat: false))
+    }
     func pressNamedKey(_ name: String, hidUsage: UInt32, text: String? = nil) {
-      let base = KeyInput(
-        kind: .rawKeyDown, macKeyCode: nil, hidUsage: hidUsage, code: nil, key: name, text: nil,
-        modifiers: 0, repeat: false)
-      store.send(base)
-      if let text {
-        var typed = base
-        (typed.kind, typed.text) = (.char, text)
-        store.send(typed)
-      }
-      var release = base
-      release.kind = .keyUp
-      store.send(release)
+      sendKey(.rawKeyDown, usage: hidUsage, key: name)
+      if let text { sendKey(.char, usage: hidUsage, key: name, text: text) }
+      sendKey(.keyUp, usage: hidUsage, key: name)
     }
-    override public func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-      if !sendKeys(presses, down: true) { super.pressesBegan(presses, with: event) }
-    }
-    override public func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-      if !sendKeys(presses, down: false) { super.pressesEnded(presses, with: event) }
-    }
+    override public func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) { if !sendKeys(presses, down: true) { super.pressesBegan(presses, with: event) } }
+    override public func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) { if !sendKeys(presses, down: false) { super.pressesEnded(presses, with: event) } }
     func sendKeys(_ presses: Set<UIPress>, down: Bool) -> Bool {
       guard store.canSendInput else { return false }
       var handled = false
       for press in presses {
         guard let key = press.key else { continue }
-        if store.canEdit, key.modifierFlags.contains(.command),
-          Self.editChords.contains(key.charactersIgnoringModifiers.lowercased())
-        { continue }
+        if store.canEdit, key.modifierFlags.contains(.command), Self.editChords.contains(key.charactersIgnoringModifiers.lowercased()) { continue }
         handled = true
-        let usage = UInt32(key.keyCode.rawValue)
-        let modifiers = Self.modifiers(key.modifierFlags).rawValue
-        let name = RemoteInputMapping.namedKey(hidUsage: usage)
-          ?? (key.characters.isEmpty ? "Unidentified" : key.characters)
-        store.send(KeyInput(
-            kind: down ? .rawKeyDown : .keyUp, macKeyCode: nil, hidUsage: usage, code: nil,
-            key: name, text: nil, modifiers: modifiers, repeat: false))
+        let (usage, mods) = (UInt32(key.keyCode.rawValue), Self.modifiers(key.modifierFlags).rawValue)
+        let name = RemoteInputMapping.namedKey(hidUsage: usage) ?? (key.characters.isEmpty ? "Unidentified" : key.characters)
+        sendKey(down ? .rawKeyDown : .keyUp, usage: usage, key: name, modifiers: mods)
         guard down, !key.modifierFlags.contains(.command) else { continue }
         let text = name == "Enter" ? "\r" : (name == key.characters ? key.characters : "")
-        if !text.isEmpty {
-          store.send(KeyInput(
-              kind: .char, macKeyCode: nil, hidUsage: usage, code: nil, key: name, text: text,
-              modifiers: modifiers, repeat: false))
-        }
+        if !text.isEmpty { sendKey(.char, usage: usage, key: name, text: text, modifiers: mods) }
       }
       return handled
     }
     private static let editChords: Set<String> = ["a", "c", "v", "x", "z"]
     private static func modifiers(_ flags: UIKeyModifierFlags) -> RemoteModifiers {
-      let pairs: [(UIKeyModifierFlags, RemoteModifiers)] = [
-        (.shift, .shift), (.control, .control), (.alternate, .alt), (.command, .meta),
-        (.alphaShift, .capsLock)]
-      return pairs.reduce(into: []) { if flags.contains($1.0) { $0.insert($1.1) } }
+      [(.shift, .shift), (.control, .control), (.alternate, .alt), (.command, .meta), (.alphaShift, .capsLock)]
+        .reduce(into: RemoteModifiers()) { (out: inout RemoteModifiers, pair: (UIKeyModifierFlags, RemoteModifiers)) in if flags.contains(pair.0) { out.insert(pair.1) } }
     }
     // swiftlint:disable:next discouraged_optional_collection
     override public var keyCommands: [UIKeyCommand]? {
-      guard store.canEdit else { return [] }
-      return [
+      store.canEdit ? [
         UIKeyCommand(title: "Undo", action: #selector(remoteUndo), input: "z", modifierFlags: .command),
-        UIKeyCommand(title: "Redo", action: #selector(remoteRedo), input: "z",
-          modifierFlags: [.command, .shift])]
+        UIKeyCommand(title: "Redo", action: #selector(remoteRedo), input: "z", modifierFlags: [.command, .shift]),
+      ] : []
     }
     @objc private func remoteUndo() { store.edit(.undo) }
     @objc private func remoteRedo() { store.edit(.redo) }
     override public func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
       guard store.canEdit else { return super.canPerformAction(action, withSender: sender) }
       let selection = store.snapshot.selection
-      let editable = selection?.editable ?? (store.snapshot.textInput.mode != .none)
-      let selected = selection.map { !$0.collapsed } ?? true
-      switch action {
-      case #selector(copy(_:)): return selected
-      case #selector(cut(_:)): return selected && editable
-      case #selector(paste(_:)): return editable && UIPasteboard.general.hasStrings
-      case #selector(selectAll(_:)): return true
-      default: return super.canPerformAction(action, withSender: sender)
+      let (editable, selected) = (selection?.editable ?? (store.snapshot.textInput.mode != .none), selection.map { !$0.collapsed } ?? true)
+      return switch action {
+      case #selector(copy(_:)): selected
+      case #selector(cut(_:)): selected && editable
+      case #selector(paste(_:)): editable && UIPasteboard.general.hasStrings
+      case #selector(selectAll(_:)): true
+      default: super.canPerformAction(action, withSender: sender)
       }
     }
     override public func copy(_ sender: Any?) { store.copy() }

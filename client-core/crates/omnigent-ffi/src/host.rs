@@ -85,14 +85,12 @@ impl CoreTask {
     }
 }
 
-export_impl!(CoreTask {
+export_impl! { CoreTask {
     async fn run() -> () => |this| {
         let future = crate::engine::lock(&this.future).take();
-        if let Some(future) = future {
-            future.await;
-        }
+        if let Some(future) = future { future.await; }
     };
-});
+} }
 
 #[uniffi::export(with_foreign)]
 #[async_trait::async_trait]
@@ -172,68 +170,61 @@ callback_sink! {
     pub struct MessageSink(SocketEvent);
 }
 
-export_impl!(ByteSink {
+export_impl! { ByteSink {
     fn response(status: u16, headers: Vec<HttpHeader>) -> () => |this|
         (this.deliver)(SinkEvent::Response(core::realtime::StreamResponseHead { status, headers }));
     fn chunk(bytes: Vec<u8>) -> () => |this| (this.deliver)(SinkEvent::Chunk(bytes));
     fn finish(failure: Option<ConnectionFailure>) -> () => |this|
         (this.deliver)(SinkEvent::Finished(failure.map_or(Ok(()), |f| Err(f.into()))));
-});
+} }
 
-export_impl!(MessageSink {
+export_impl! { MessageSink {
     fn opened() -> () => |this| (this.deliver)(SocketEvent::Opened);
     fn message(message: SocketMessage) -> () => |this| (this.deliver)(SocketEvent::Message(message));
     fn ended(end: SocketEnd) -> () => |this| (this.deliver)(SocketEvent::Ended(end.into()));
-});
+} }
 
-enum_from!(ConnectionFailure => core::realtime::ConnectionFailure {
-    S::Offline { message } => Self::Transport(TransportError::Offline { message }),
-    S::Timeout { message } => Self::Transport(TransportError::Timeout { message }),
-    S::Cancelled => Self::Transport(TransportError::Cancelled),
-    S::Tls { message } => Self::Transport(TransportError::Tls { message }),
-    S::Other { message } => Self::Transport(TransportError::Other { message }),
-    S::AuthenticationRequired { message } => Self::AuthenticationRequired { message },
-});
-
-enum_from!(SocketEnd => core::realtime::SocketEnd {
-    S::Closed { code, reason } => Self::Closed { code, reason },
-    S::HandshakeRejected { status } => Self::HandshakeRejected { status },
-    S::Failed { failure } => Self::Failed(failure.into()),
-});
-
-#[derive(Clone)]
-pub(crate) struct ForeignHttp(pub(crate) Arc<dyn HttpTransport>);
-impl core::http::HttpTransport for ForeignHttp {
-    fn send(
-        &self,
-        request: HttpRequest,
-    ) -> impl Future<Output = Result<HttpResponse, TransportError>> {
-        let t = Arc::clone(&self.0);
-        async move { t.send(request).await }
-    }
+enum_from! {
+    ConnectionFailure => core::realtime::ConnectionFailure {
+        S::Offline { message } => Self::Transport(TransportError::Offline { message }),
+        S::Timeout { message } => Self::Transport(TransportError::Timeout { message }),
+        S::Cancelled => Self::Transport(TransportError::Cancelled),
+        S::Tls { message } => Self::Transport(TransportError::Tls { message }),
+        S::Other { message } => Self::Transport(TransportError::Other { message }),
+        S::AuthenticationRequired { message } => Self::AuthenticationRequired { message },
+    };
+    SocketEnd => core::realtime::SocketEnd {
+        S::Closed { code, reason } => Self::Closed { code, reason },
+        S::HandshakeRejected { status } => Self::HandshakeRejected { status },
+        S::Failed { failure } => Self::Failed(failure.into()),
+    };
 }
 
-#[derive(Clone)]
-pub(crate) struct ForeignStore(pub(crate) Arc<dyn SecureStore>);
-impl core::auth::SecureStore for ForeignStore {
-    fn get(
-        &self,
-        key: SecureStoreKey,
-    ) -> impl Future<Output = Result<Option<Vec<u8>>, SecureStoreError>> {
-        let s = Arc::clone(&self.0);
-        async move { s.get(key).await }
+macro_rules! foreign_async {
+    ($( $Wrap:ident($Dyn:ident) : $Trait:path {
+        $( fn $m:ident($($a:ident : $t:ty),*) -> $r:ty; )+
+    } )+) => {
+        $(
+            #[derive(Clone)]
+            pub(crate) struct $Wrap(pub(crate) Arc<dyn $Dyn>);
+            impl $Trait for $Wrap {
+                $( fn $m(&self, $($a: $t),*) -> impl Future<Output = $r> {
+                    let inner = Arc::clone(&self.0);
+                    async move { inner.$m($($a),*).await }
+                } )+
+            }
+        )+
+    };
+}
+
+foreign_async! {
+    ForeignHttp(HttpTransport): core::http::HttpTransport {
+        fn send(request: HttpRequest) -> Result<HttpResponse, TransportError>;
     }
-    fn set(
-        &self,
-        key: SecureStoreKey,
-        value: Vec<u8>,
-    ) -> impl Future<Output = Result<(), SecureStoreError>> {
-        let s = Arc::clone(&self.0);
-        async move { s.set(key, value).await }
-    }
-    fn delete(&self, key: SecureStoreKey) -> impl Future<Output = Result<(), SecureStoreError>> {
-        let s = Arc::clone(&self.0);
-        async move { s.delete(key).await }
+    ForeignStore(SecureStore): core::auth::SecureStore {
+        fn get(key: SecureStoreKey) -> Result<Option<Vec<u8>>, SecureStoreError>;
+        fn set(key: SecureStoreKey, value: Vec<u8>) -> Result<(), SecureStoreError>;
+        fn delete(key: SecureStoreKey) -> Result<(), SecureStoreError>;
     }
 }
 
@@ -250,26 +241,26 @@ impl core::auth::EntropySource for ForeignEntropy {
                 core::auth::EntropyError::Unavailable { message }
             }
         })?;
-        if bytes.len() == len {
-            Ok(bytes)
-        } else {
-            Err(core::auth::EntropyError::ShortRead {
+        let received = bytes.len();
+        (received == len)
+            .then_some(bytes)
+            .ok_or(core::auth::EntropyError::ShortRead {
                 requested: len,
-                received: bytes.len(),
+                received,
             })
-        }
     }
 }
 
 impl ForeignEntropy {
     pub(crate) fn seed(&self) -> Result<u64, core::auth::EntropyError> {
-        let mut seed = [0_u8; 8];
-        for (slot, byte) in seed
-            .iter_mut()
-            .zip(core::auth::EntropySource::random_bytes(self, 8)?)
-        {
-            *slot = byte;
-        }
+        let bytes = core::auth::EntropySource::random_bytes(self, 8)?;
+        let seed: [u8; 8] =
+            bytes
+                .try_into()
+                .map_err(|v: Vec<u8>| core::auth::EntropyError::ShortRead {
+                    requested: 8,
+                    received: v.len(),
+                })?;
         Ok(u64::from_le_bytes(seed))
     }
 }

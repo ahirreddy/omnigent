@@ -19,12 +19,9 @@ use crate::macros::pub_structs;
 pub const MAX_SIDEBAR_FOLDERS: usize = 16;
 
 pub_structs! {
-    #[derive(Debug)] pub struct SidebarSnapshot => "The initial pages, plus the owner's project index and ordering." {
-        pub sessions: SessionPage => "The first page of the session list.",
-        pub pinned: SessionPage => "Pinned rows and family members.",
-        pub projects: Vec<ProjectSummary> => "Owned projects, in the owner's preferred order.",
-        pub sort_mode: ProjectSortMode => "The user's project ordering choice.",
-        pub folders: BTreeMap<String, SessionPage> => "First pages of requested, currently owned folders, keyed by their stable folder ID.",
+    #[derive(Debug)] pub struct SidebarSnapshot => "Initial sidebar pages, projects, and sort mode." {
+        pub sessions: SessionPage, pub pinned: SessionPage, pub projects: Vec<ProjectSummary>,
+        pub sort_mode: ProjectSortMode, pub folders: BTreeMap<String, SessionPage>,
     }
 }
 
@@ -39,8 +36,6 @@ struct WireSidebar {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Reads and projects the requested first pages for the account that scheduled the read.
-    /// # Errors
-    /// Returns the HTTP or decoding error, or `NotConnected` if the account changed.
     pub async fn sidebar_snapshot(
         &self,
         scope: &ServerIdentityScope,
@@ -72,9 +67,7 @@ impl<T: HttpTransport> ClientCore<T> {
             }
             state.metadata_epochs.clone()
         };
-        let result = self.read(prepared).await;
-        self.dispatch();
-        let response = result?;
+        let response = dispatch!(self, self.read(prepared).await)?;
         let bad = malformed("/v1/sidebar");
         let wire: WireSidebar =
             serde_json::from_slice(&response.body).map_err(|error| bad(error.to_string()))?;

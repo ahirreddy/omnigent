@@ -3,7 +3,7 @@
 use serde_json::{Map, Value};
 
 use super::PullRequestDetail;
-use crate::client::json::{opt_bool, opt_object, opt_str};
+use crate::client::json::Obj;
 use crate::client::pull_requests::{PullRequestStatus, SessionPullRequest};
 use crate::macros::pub_structs;
 
@@ -18,10 +18,8 @@ pub const HOST_OFFLINE_RETRIES: u32 = 12;
 const HOST_OFFLINE_MAX_DELAY_MS: u64 = 15_000;
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestPolling => "The poll intervals for one `session.github.info`, in milliseconds." {
-        pub panel_ms: Option<u64> => "The open panel showing this PR's detail.",
-        pub list_ms: Option<u64> => "A list row watching this PR.",
-        pub linked_ms: Option<u64> => "The composer watching the session's linked PRs (this info's selected PR among them).",
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestPolling => "Poll intervals for `session.github.info` in milliseconds." {
+        pub panel_ms: Option<u64>, pub list_ms: Option<u64>, pub linked_ms: Option<u64>,
     }
 }
 
@@ -38,26 +36,24 @@ impl PullRequestPolling {
         pull_request: Option<&PullRequestDetail>,
         linked: &[SessionPullRequest],
     ) -> Result<Self, String> {
-        let open = pull_request.map(|pr| is_open(pr.status));
-        let list_ms = match open {
-            Some(false) => None,
-            _ => Some(PULL_REQUEST_LIST_POLL_MS),
-        };
-        let panel_ms = if opt_bool(object, "tracking_available")?.unwrap_or(false) {
+        let obj = Obj(object);
+        let list_ms = pull_request
+            .is_none_or(|pr| is_open(pr.status))
+            .then_some(PULL_REQUEST_LIST_POLL_MS);
+        let panel_ms = if obj.bool("tracking_available")? {
             Some(PULL_REQUEST_TRACKING_POLL_MS)
         } else {
-            panel_interval(object, pull_request)?
+            panel_interval(obj, pull_request)?
         };
         let selected = pull_request.map(|pr| pr.url.as_str());
         let others = linked
             .iter()
             .filter(|row| Some(row.url.as_str()) != selected)
             .map(|row| row.status);
-        let linked_ms = linked_poll_ms(others.chain(pull_request.map(|pr| pr.status)));
         Ok(Self {
             panel_ms,
             list_ms,
-            linked_ms,
+            linked_ms: linked_poll_ms(others.chain(pull_request.map(|pr| pr.status))),
         })
     }
 }
@@ -67,40 +63,30 @@ const fn is_open(status: PullRequestStatus) -> bool {
 }
 
 fn panel_interval(
-    object: &Map<String, Value>,
+    obj: Obj<'_>,
     pull_request: Option<&PullRequestDetail>,
 ) -> Result<Option<u64>, String> {
     let poll = Some(PULL_REQUEST_POLL_MS);
-    let available = opt_bool(object, "available")?.unwrap_or(false);
+    let available = obj.bool("available")?;
     // Hosts before `auth` send the legacy GitHub fields; only an explicit false signs out.
-    let authenticated = match opt_object(object, "auth")? {
-        Some(auth) => opt_bool(auth, "authenticated")?.unwrap_or(false),
-        None => {
-            opt_bool(object, "authenticated")? != Some(false)
-                && opt_bool(object, "gh_available")? != Some(false)
-        }
-    };
-    let repository = opt_object(object, "repo")?
-        .map(|repo| opt_str(repo, "name_with_owner"))
-        .transpose()?
-        .flatten();
-    if !available || !authenticated || repository.is_none() {
+    let authenticated = super::is_authenticated(obj, obj.obj("auth")?)?;
+    if !available || !authenticated || obj.nested("repo", "name_with_owner")?.is_none() {
         return Ok(poll);
     }
     let Some(pr) = pull_request else {
         return Ok(poll);
     };
-    let warned = object
+    let warned = obj
         .get("warnings")
         .and_then(Value::as_array)
         .is_some_and(|warnings| !warnings.is_empty());
     if warned || pr.checks.partial || pr.comments_partial {
         return Ok(poll);
     }
-    if !is_open(pr.status) {
-        return Ok(None);
-    }
-    Ok((pr.checks.pending > 0 || pr.checks.total == 0).then_some(PULL_REQUEST_POLL_MS))
+    Ok(
+        (is_open(pr.status) && (pr.checks.pending > 0 || pr.checks.total == 0))
+            .then_some(PULL_REQUEST_POLL_MS),
+    )
 }
 
 /// The composer's cadence over the session's linked PRs: the list cadence while any of them can still change (an unknown state counts), rest once all are merged or closed.

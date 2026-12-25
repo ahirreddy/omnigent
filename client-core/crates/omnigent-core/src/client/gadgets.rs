@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 
-use super::requests::validate_identifier;
+use super::requests::{malformed, resource_path, validate_identifier};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 use crate::macros::pub_structs;
@@ -10,26 +10,19 @@ use crate::macros::pub_structs;
 /// Which of the viewer's gadget directories to read.
 #[derive(Debug, Clone, Copy)]
 pub enum GadgetDirectory<'a> {
-    /// Gadgets created by this viewer.
     Owned,
-    /// Gadgets shared with this viewer or their groups.
     Shared,
-    /// The viewer's pinned gadgets, already filtered by server access.
     Pinned,
-    /// Gadgets linked to this session for the viewer.
     Session(&'a str),
 }
 
 pub_structs! {
     #[derive(Debug, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct GadgetEntry => "A gadget this viewer may open." {
-        pub id: String => "The ID used to open its server-hosted page.",
-        pub name: String => "Its displayed name.",
-        pub write_data: Option<bool> => "The viewer can update its data; the pin list omits this permission.",
-        #[cfg_attr(feature = "uniffi", uniffi(default = None))] pub shared_subtitle: Option<String> => "Describes who shared this gadget with the viewer.",
+        pub id: String, pub name: String, pub write_data: Option<bool>,
+        #[cfg_attr(feature = "uniffi", uniffi(default = None))] pub shared_subtitle: Option<String>,
     }
-    #[derive(Debug)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct GadgetDirectoryPage => "One cursor page of the directory." {
-        pub entries: Vec<GadgetEntry> => "Readable entries, in server order.",
-        pub next_cursor: Option<String> => "Continue after this page.",
+    #[derive(Debug)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct GadgetDirectoryPage => "One cursor page of the gadget directory." {
+        pub entries: Vec<GadgetEntry>, pub next_cursor: Option<String>,
     }
 }
 
@@ -68,8 +61,6 @@ struct Permissions {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Reads a page as the connected viewer.
-    /// # Errors
-    /// Refuses invalid session IDs, malformed rows, and unsuccessful server responses.
     pub async fn gadget_directory(
         &self,
         directory: GadgetDirectory<'_>,
@@ -79,23 +70,16 @@ impl<T: HttpTransport> ClientCore<T> {
             GadgetDirectory::Owned => ("/v1/gadgets".to_owned(), 100),
             GadgetDirectory::Pinned => ("/v1/gadgets/shelf".to_owned(), 50),
             GadgetDirectory::Shared => ("/v1/gadgets/shared".to_owned(), 100),
-            GadgetDirectory::Session(id) => {
-                validate_identifier(id)?;
-                (format!("/v1/gadgets/sessions/{id}"), 20)
-            }
+            GadgetDirectory::Session(id) => (resource_path("/v1/gadgets/sessions", id, "")?, 20),
         };
         let mut query = vec![("limit", limit.to_string())];
         if let Some(after) = after {
             query.push(("cursor", after.to_owned()));
         }
-        let response = self.get_json(&path, &query).await;
-        self.dispatch();
-        let response = response?;
-        let malformed = |error: serde_json::Error| SessionError::MalformedResponse {
-            detail: format!("{path}: {error}"),
-        };
+        let response = dispatch!(self, self.get_json(&path, &query).await)?;
+        let bad = |error: serde_json::Error| malformed(&path)(error.to_string());
         let (entries, next_cursor) = if matches!(directory, GadgetDirectory::Pinned) {
-            let page: ShelfPage = serde_json::from_value(response).map_err(malformed)?;
+            let page: ShelfPage = serde_json::from_value(response).map_err(bad)?;
             (
                 page.pinned
                     .into_iter()
@@ -109,7 +93,7 @@ impl<T: HttpTransport> ClientCore<T> {
                 page.next_cursor,
             )
         } else {
-            let page: WirePage = serde_json::from_value(response).map_err(malformed)?;
+            let page: WirePage = serde_json::from_value(response).map_err(bad)?;
             (
                 page.items
                     .into_iter()
@@ -144,8 +128,7 @@ impl<T: HttpTransport> ClientCore<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::test_support::{RouteTransport, connected, path_of, query_value};
-    use futures::executor::block_on;
+    use crate::client::test_support::prelude::*;
 
     #[test]
     fn gadget_directory_uses_viewer_scoped_routes_and_requires_read_access() {
@@ -161,31 +144,30 @@ mod tests {
             ),
         ] {
             core.transport().ok(path, page_json);
-            let page = block_on(core.gadget_directory(scope, Some("next page"))).unwrap();
-            assert_eq!(page.next_cursor.as_deref(), Some("more"));
-            let sub = matches!(scope, GadgetDirectory::Shared).then(|| "Shared by someone".into());
+            let page = run(core.gadget_directory(scope, Some("next page"))).unwrap();
+            let reqs = core.transport().requests.borrow();
+            let req = reqs.last().unwrap();
             let want = GadgetEntry {
                 id: "readable".into(),
                 name: "Tasks".into(),
                 write_data: Some(false),
-                shared_subtitle: sub,
+                shared_subtitle: matches!(scope, GadgetDirectory::Shared)
+                    .then(|| "Shared by someone".into()),
             };
-            assert_eq!(page.entries, [want]);
-            let reqs = core.transport().requests.borrow();
-            let req = reqs.last().unwrap();
-            assert_eq!(path_of(req), path);
-            assert_eq!(query_value(req, "cursor").as_deref(), Some("next page"));
-            assert_eq!(query_value(req, "limit").as_deref(), Some(limit));
+            eqs! {
+                (page.next_cursor.as_deref(), page.entries) => (Some("more"), vec![want]);
+                (path_of(req).as_str(), query_value(req, "cursor").as_deref(), query_value(req, "limit").as_deref()) => (path, Some("next page"), Some(limit));
+            }
         }
-        let shelf_json = r#"{"pinned":[{"id":"keep","name":"Pinned"}],"next_cursor":null}"#;
-        core.transport().ok("/v1/gadgets/shelf", shelf_json);
-        let shelf = block_on(core.gadget_directory(GadgetDirectory::Pinned, None)).unwrap();
+        core.transport().ok(
+            "/v1/gadgets/shelf",
+            r#"{"pinned":[{"id":"keep","name":"Pinned"}],"next_cursor":null}"#,
+        );
+        let shelf = run(core.gadget_directory(GadgetDirectory::Pinned, None)).unwrap();
         assert_eq!(
             (shelf.entries[0].id.as_str(), shelf.entries[0].write_data),
             ("keep", None)
         );
-        assert!(
-            block_on(core.gadget_directory(GadgetDirectory::Session("../sample"), None)).is_err()
-        );
+        assert!(run(core.gadget_directory(GadgetDirectory::Session("../sample"), None)).is_err());
     }
 }

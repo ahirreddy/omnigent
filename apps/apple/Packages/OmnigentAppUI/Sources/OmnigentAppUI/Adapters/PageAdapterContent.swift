@@ -80,6 +80,9 @@ nonisolated extension String {
     let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
     return trimmed.isEmpty ? nil : trimmed
   }
+  func strippingPrefix(_ prefix: String) -> String? {
+    hasPrefix(prefix) ? String(dropFirst(prefix.count)) : nil
+  }
 }
 nonisolated extension Sequence {
   func keyed<Key: Hashable>(by key: (Element) -> Key) -> [Key: Element] {
@@ -159,13 +162,17 @@ extension NativeViewContext {
   }
   private func styleDialogButtons(_ cancel: ContentAction, _ save: ContentAction) {}
 #endif
+extension PageContent {
+  func update(_ view: NativeView, in context: NativeViewContext) {}
+  func mount(in existing: NativeView?, context: NativeViewContext) -> NativeView {
+    guard let existing else { return makeView(in: context) }
+    update(existing, in: context)
+    return existing
+  }
+}
 extension NativeSlot {
   func mount<Screen: PageContent>(_ screen: Screen, in context: NativeViewContext) {
-    if let view = content {
-      screen.update(view, in: context)
-    } else {
-      content = screen.makeView(in: context)
-    }
+    content = screen.mount(in: content, context: context)
   }
 }
 extension NativeStack {
@@ -210,9 +217,7 @@ extension SessionPanelStore {
 extension CreationLoad {
   var error: CoreError? { if case .failed(let error) = self { error } else { nil } }
   var isLoading: Bool { if case .loading = self { true } else { false } }
-  var isPending: Bool {
-    if case .idle = self { true } else if case .loading = self { true } else { false }
-  }
+  var isPending: Bool { if case .idle = self { true } else { isLoading } }
   var errorMessage: String? { error?.message }
   func project<Target>(loading: Target, failed: (CoreError) -> Target, loaded: (Value) -> Target)
     -> Target
@@ -449,7 +454,7 @@ final class PageAdapterSheet {
 }
 struct CanvasAdapter: PageAdapter {
   let connection: ConnectionStore
-  let open: (String) -> Void
+  let open: @MainActor (String) -> Void
   let newSession: (SessionProject?) -> Void
   var tabs: SessionTabGroups?
   var chat: ((String) -> NativeView)?
@@ -524,18 +529,23 @@ struct CanvasAdapter: PageAdapter {
       open(id)
     }
     if let tabs, !local.compact { actions.quickView = { tabs.quickViewSessionID = $0 } }
-    actions.selectBoard = { canvas.select(board: $0) }
-    actions.move = { canvas.move($0, left: Int64($1), top: Int64($2)) }
-    actions.resetLayout = { canvas.resetLayout() }
-    actions.newSession = {
-      newSession(
-        CanvasMapping.project(of: canvas.activeBoard, canvas: canvas, list: connection.sessionList))
-    }
-    actions.retry = asyncAction {
-      await canvas.load(
-        viewerID: connection.sessionList.viewerID,
-        preview: CanvasMapping.preview(connection.sessionList))
-    }
+    (actions.selectBoard, actions.move, actions.resetLayout) = (
+      { canvas.select(board: $0) }, { canvas.move($0, left: Int64($1), top: Int64($2)) },
+      canvas.resetLayout
+    )
+    (actions.newSession, actions.retry) = (
+      {
+        newSession(
+          CanvasMapping.project(
+            of: canvas.activeBoard, canvas: canvas, list: connection.sessionList)
+        )
+      },
+      asyncAction {
+        await canvas.load(
+          viewerID: connection.sessionList.viewerID,
+          preview: CanvasMapping.preview(connection.sessionList))
+      }
+    )
     return actions
   }
 }
@@ -621,7 +631,7 @@ enum CanvasMapping {
 }
 struct UsageAdapter: PageAdapter {
   let connection: ConnectionStore
-  let open: (String) -> Void
+  let open: @MainActor (String) -> Void
   var local = NativeValue.local(UsageMapping.Window(range: .month, start: nil, end: nil))
   var identity: AnyHashable { ObjectIdentifier(connection) }
   func render(in page: PageAdapterContent<Self>) {
@@ -637,9 +647,10 @@ struct UsageAdapter: PageAdapter {
   }
   func actions(_ pages: PagesStore) -> UsageActions {
     var actions = UsageActions()
-    actions.setRange = { local.value = UsageMapping.Window(range: $0, start: $1, end: $2) }
-    actions.openSession = { open($0) }
-    actions.retry = asyncAction(pages.loadUsage)
+    (actions.setRange, actions.openSession, actions.retry) = (
+      { local.value = UsageMapping.Window(range: $0, start: $1, end: $2) }, open,
+      asyncAction(pages.loadUsage)
+    )
     return actions
   }
 }

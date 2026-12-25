@@ -1,7 +1,6 @@
 #if os(macOS)
   import AppKit
   public import OmnigentPlatform
-
   struct MacComposerTextEditor: NativeControlConfiguration {
     @NativeValue var text: String
     let source: ComposerTokenSource
@@ -16,16 +15,15 @@
     let shortcut: (ShortcutKey, ShortcutModifiers, Bool, UndoManager?) -> ShortcutResult
     var accent = NativeColor.systemAccent
     var references: ComposerPasteReferences?
-
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     typealias Control = NSScrollView
-
     func makeControl(context: Context) -> NSScrollView {
       let scroll = Input.scrollableTextView()
       guard let input = scroll.documentView as? Input else { return scroll }
-      (scroll.drawsBackground, scroll.borderType, scroll.hasHorizontalScroller, scroll.autohidesScrollers) = (
-        false, .noBorder, false, true
-      )
+      (
+        scroll.drawsBackground, scroll.borderType, scroll.hasHorizontalScroller,
+        scroll.autohidesScrollers
+      ) = (false, .noBorder, false, true)
       (input.drawsBackground, input.isRichText, input.importsGraphics, input.allowsUndo) = (
         false, false, false, true
       )
@@ -36,7 +34,6 @@
       context.coordinator.attach(input)
       return scroll
     }
-
     func measure(_ proposal: ControlSizeLimit, control nsView: NSScrollView, context: Context)
       -> CGSize?
     {
@@ -44,7 +41,6 @@
         of: text, proposedWidth: proposal.width, style: style, minLines: minLines,
         maxLines: maxLines)
     }
-
     func refresh(_ scroll: NSScrollView, context: Context) {
       if let input = scroll.documentView as? Input {
         var binding =
@@ -57,24 +53,19 @@
       context.coordinator.parent.accent = context.environment.controlAccent
       context.coordinator.update(enabled: context.environment.isEnabled)
     }
-
     static func releaseControl(_ scroll: NSScrollView, coordinator: Coordinator) {
       coordinator.detach()
     }
-
     final class Coordinator: NSObject, NSTextViewDelegate {
       var parent: MacComposerTextEditor
       private weak var input: Input?
       private let undo = UndoManager()
       private var lastModel: String?
-      private var replacing = false
-      private var focusScheduled = false
+      private var (replacing, focusScheduled) = (false, false)
       private let shortcuts = MacComposerShortcuts()
       private var lastFocus = false
       private let styler = ComposerTextStyler()
-
       init(_ parent: MacComposerTextEditor) { self.parent = parent }
-
       func attach(_ input: Input) {
         self.input = input
         (input.delegate, input.owner) = (self, self)
@@ -83,7 +74,6 @@
             self, selector: #selector(undoChanged), name: name, object: undo)
         }
       }
-
       func detach() {
         for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
           NotificationCenter.default.removeObserver(self, name: name, object: undo)
@@ -92,10 +82,8 @@
         input?.owner = nil
         input = nil
       }
-
       func undoManager(for view: NSTextView) -> UndoManager? { undo }
       @objc private func undoChanged() { edited(isUndoOrRedo: true) }
-
       func update(enabled: Bool) {
         guard let input else { return }
         if input.isEditable != enabled { input.isEditable = enabled }
@@ -121,12 +109,9 @@
           scheduleFocus()
         }
       }
-
       func textDidChange(_ notification: Notification) { edited() }
-
       func textView(
-        _ textView: NSTextView,
-        shouldChangeTypingAttributes oldTypingAttributes: [String: Any],
+        _ textView: NSTextView, shouldChangeTypingAttributes oldTypingAttributes: [String: Any],
         toAttributes newTypingAttributes: [NSAttributedString.Key: Any]
       ) -> [NSAttributedString.Key: Any] {
         guard let baseColor = styler.baseColor,
@@ -138,7 +123,6 @@
         attributes.removeValue(forKey: .backgroundColor)
         return attributes
       }
-
       func edited(isUndoOrRedo: Bool = false) {
         guard !replacing, let input, !input.hasMarkedText() else { return }
         let draft = ComposerDraft.editorText(input.string)
@@ -148,12 +132,10 @@
         if parent.text != draft { parent.text = draft }
         style(input, draft: draft)
       }
-
       func setFocus(_ focused: Bool) {
         lastFocus = focused
         if parent.focus != focused { parent.focus = focused }
       }
-
       func scheduleFocus() {
         guard !focusScheduled else { return }
         focusScheduled = true
@@ -171,7 +153,6 @@
           }
         }
       }
-
       private func style(_ input: Input, draft: String) {
         guard !input.hasMarkedText() else { return }
         let style = parent.style
@@ -201,7 +182,6 @@
           }
         }
       }
-
       func handle(_ event: NSEvent) -> Bool {
         guard let input else { return false }
         return shortcuts.handle(
@@ -221,7 +201,6 @@
         }
       }
     }
-
     final class Input: NSTextView {
       let measurement = ComposerDraftMeasurement()
       private var hintWidth: CGFloat = 0
@@ -231,16 +210,13 @@
       var compactPlaceholder: NSAttributedString?
       weak var owner: Coordinator?
       var focusBinding: MacComposerFocusBinding?
-
       override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil { focusBinding?.save(self) }
         super.viewWillMove(toWindow: newWindow)
       }
-
       func prompt(fitting width: CGFloat) -> NSAttributedString? {
         width < hintWidth ? (compactPlaceholder ?? placeholder) : placeholder
       }
-
       override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard string.isEmpty else { return }
@@ -249,24 +225,20 @@
           with: rect,
           options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine])
       }
-
       override func becomeFirstResponder() -> Bool {
         guard super.becomeFirstResponder() else { return false }
         owner?.setFocus(true)
         return true
       }
-
       override func resignFirstResponder() -> Bool {
         guard super.resignFirstResponder() else { return false }
         owner?.setFocus(false)
         return true
       }
-
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         owner?.scheduleFocus()
       }
-
       override func accessibilityCustomActions() -> [NSAccessibilityCustomAction] {
         guard let expansion = owner?.parent.expansion else {
           return super.accessibilityCustomActions() ?? []
@@ -282,7 +254,6 @@
         }
         return (super.accessibilityCustomActions() ?? []) + [action]
       }
-
       override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(paste(_:)), isEditable, owner?.parent.references != nil,
           let types = NSPasteboard.general.types,
@@ -292,21 +263,17 @@
         }
         return super.validateMenuItem(menuItem)
       }
-
       override func deleteBackward(_ sender: Any?) {
         if isEditable, !hasMarkedText(), owner?.parent.references?.backspace() == true { return }
         super.deleteBackward(sender)
       }
-
       override func paste(_ sender: Any?) {
         if isEditable, owner?.parent.paste(.general) == true { return }
         super.paste(sender)
       }
-
       override func keyDown(with event: NSEvent) {
         if owner?.handle(event) != true { super.keyDown(with: event) }
       }
-
       override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if unsafe window?.firstResponder === self, event.modifierFlags.contains(.command),
           owner?.handle(event) == true
@@ -315,21 +282,17 @@
         }
         return super.performKeyEquivalent(with: event)
       }
-
       override func unmarkText() {
         super.unmarkText()
         owner?.edited()
       }
     }
   }
-
-  /// Routes the first key-down for a composer command and consumes its subsequent repeats.
   final class MacComposerShortcuts {
     private static let keys: [UInt16: ShortcutKey] = [
       36: .return, 76: .return, 48: .tab, 51: .delete, 53: .escape, 125: .downArrow, 126: .upArrow,
     ]
     private var handledKey: UInt16?
-
     func handle(
       code: UInt16, flags: NSEvent.ModifierFlags, isRepeat: Bool, acceptsCommands: Bool,
       perform: (ShortcutKey, ShortcutModifiers) -> ShortcutResult
@@ -351,13 +314,11 @@
       return true
     }
   }
-
   /// The editor that was active when a server window's content host was removed.
   public final class MacWorkspaceComposerFocus {
     fileprivate var saved: Selection?
     /// Starts with no pending editor for this window.
     public init() {}
-
     fileprivate final class Selection {
       weak var input: NSTextView?
       weak var window: NSWindow?
@@ -367,7 +328,6 @@
       let text: String
       let ranges: [NSValue]
       var awaitingOtherPanes = false
-
       init(
         _ input: NSTextView, window: NSWindow, owner: AnyObject, host: MacComposerHost, tab: String?
       ) {
@@ -377,15 +337,12 @@
       }
     }
   }
-
   private final class MacComposerHost { var disappeared = false }
-
   struct MacComposerFocusBinding {
     let focus: MacWorkspaceComposerFocus
     fileprivate let host: MacComposerHost
     let tab: String?
     var owner: AnyObject?
-
     func save(_ input: NSTextView) {
       guard let owner, let window = unsafe input.window, window.firstResponder === input,
         input.isEditable, !input.hasMarkedText()
@@ -400,7 +357,6 @@
         }
       }
     }
-
     func restore(_ input: NSTextView, in window: NSWindow) -> Bool {
       guard let saved = focus.saved, saved.host !== host, saved.host.disappeared,
         saved.window === window, let owner
@@ -414,9 +370,7 @@
           saved.awaitingOtherPanes = true
           // Sibling editors already mounting in this pass may still claim the selection.
           RunLoop.main.perform(inModes: [.common]) { [weak focus, weak saved] in
-            MainActor.assumeIsolated {
-              if let saved, focus?.saved === saved { focus?.saved = nil }
-            }
+            MainActor.assumeIsolated { if let saved, focus?.saved === saved { focus?.saved = nil } }
           }
         }
         return false
@@ -433,7 +387,6 @@
       return true
     }
   }
-
   extension NativeViewContext {
     var workspaceComposerFocus: MacComposerFocusBinding? {
       get { self[WorkspaceComposerFocusOption.self] }
@@ -451,18 +404,14 @@
       static let defaultValue: AnyObject? = nil
     }
   }
-
   /// A single mounted workspace. Its editor may be replaced without replacing the window.
   @MainActor public final class MacWorkspaceComposerHost {
     private let focus: MacWorkspaceComposerFocus
     private let host = MacComposerHost()
-
     /// Uses the selection retained by the owning workspace.
     public init(_ focus: MacWorkspaceComposerFocus) { self.focus = focus }
-
     /// Marks editor removals during a whole-workspace replacement.
     public func attached(_ attached: Bool) { host.disappeared = !attached }
-
     /// Supplies this mount's identity to a pane, invalidating a previous tab's saved draft.
     public func update(_ context: inout NativeViewContext, selectedTab: String?) {
       if let saved = focus.saved, saved.tab != selectedTab { focus.saved = nil }

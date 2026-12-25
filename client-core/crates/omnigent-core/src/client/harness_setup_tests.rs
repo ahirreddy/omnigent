@@ -1,13 +1,10 @@
 //! Harness setup over REST: catalog, installs, credentials, device login, refresh, and startup.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
-use super::super::SessionError::{
-    DeliveryUncertain, Forbidden, InvalidInput, MalformedResponse, Rejected,
-};
-use super::super::test_support::{RouteTransport, connected, core_ok, json_str, path_of, run};
+use super::super::test_support::prelude::*;
 use crate::harness_accounts::{LoginStartOutcome, LoginState, StartupRead};
 use crate::harness_setup::CredentialInput;
 use crate::harness_setup::HarnessAvailability::{BinaryMissing, NeedsAuth, Ready};
+use SessionError as E;
 const HOSTS: &str = r#"{"hosts":[{"host_id":"off","name":"Old","status":"offline","configured_harnesses":null},{"host_id":"h1","name":"Mac","status":"online","configured_harnesses":{"codex-native":"binary-missing"}}]}"#;
 const BASE: &str = "/v1/hosts/h1/harnesses";
 
@@ -18,107 +15,61 @@ fn catalog_install_and_credential_contracts() {
     api.ok("/v1/info", r#"{"single_user":true,"features":{"harness_install":true},"installable_harnesses":["codex-native"]}"#)
         .ok("/v1/harnesses", r#"{"data":[{"id":"codex-native","label":"Codex","setup_steps":[]}]}"#);
     let cat = run(core.harness_setup_catalog()).unwrap();
-    assert!(cat.features.harness_install && cat.hosts[0].host_id == "h1");
-    assert_eq!(
-        cat.host("h1").unwrap().availability("codex-native"),
-        Some(&BinaryMissing)
-    );
     let older = core_ok("/v1/hosts", HOSTS);
-    assert!(
-        !run(older.harness_setup_catalog())
-            .unwrap()
-            .features
-            .harness_install
-    );
+    let old_install = run(older.harness_setup_catalog())
+        .unwrap()
+        .features
+        .harness_install;
     older.transport().ok("/v1/harnesses", r#"{"harnesses":7}"#);
-    assert!(matches!(
-        run(older.harness_setup_catalog()),
-        Err(MalformedResponse { .. })
-    ));
-    let r1 = r#"{"configured_harnesses":{"codex-native":true},"version":"0.50.0"}"#;
-    api.queue_ok(
-        "POST",
-        &format!("{BASE}/codex-native/install"),
-        [r1, r#"{"version":7}"#],
-    );
-    api.ok(
-        &format!("{BASE}/codex-native/credential"),
-        r#"{"configured_harnesses":{"codex-native":true}}"#,
-    );
-    api.ok("/v1/hosts/h1/credentials/detected", r#"{"credentials":[{"family":"openai","source":"$OPENAI_API_KEY","env_var":"OPENAI_API_KEY"}]}"#);
-    let blank = CredentialInput::Key { secret: " ".into() };
-    assert!(matches!(
-        run(core.store_harness_credential("h1", "codex-native", &blank)),
-        Err(InvalidInput { .. })
+    let bad_cat = run(older.harness_setup_catalog());
+    api.queue_ok("POST", &format!("{BASE}/codex-native/install"), [r#"{"configured_harnesses":{"codex-native":true},"version":"0.50.0"}"#, r#"{"version":7}"#])
+        .ok(&format!("{BASE}/codex-native/credential"), r#"{"configured_harnesses":{"codex-native":true}}"#)
+        .ok("/v1/hosts/h1/credentials/detected", r#"{"credentials":[{"family":"openai","source":"$OPENAI_API_KEY","env_var":"OPENAI_API_KEY"}]}"#);
+    let blank_err = run(core.store_harness_credential(
+        "h1",
+        "codex-native",
+        &CredentialInput::Key { secret: " ".into() },
     ));
     let rep = run(core.install_harness_reporting("h1", "codex-native")).unwrap();
-    assert!(rep.version.as_deref() == Some("0.50.0") && rep.snapshot.is_ready("codex-native"));
-    assert!(matches!(
-        run(core.install_harness_reporting("h1", "codex-native")),
-        Err(DeliveryUncertain { .. })
-    ));
-    let key = CredentialInput::Key {
-        secret: "sk-1".into(),
-    };
-    assert_eq!(
-        run(core.store_harness_credential("h1", "codex-native", &key))
-            .unwrap()
-            .get("codex-native"),
-        Some(&Ready)
-    );
-    assert_eq!(
-        api.last_body(),
-        json_str(r#"{"kind":"key","secret":"sk-1"}"#)
-    );
-    assert_eq!(
-        run(core.detected_credentials("h1")).unwrap()[0]
-            .env_var
-            .as_deref(),
-        Some("OPENAI_API_KEY")
-    );
+    let unc_err = run(core.install_harness_reporting("h1", "codex-native"));
+    let stored = run(core.store_harness_credential(
+        "h1",
+        "codex-native",
+        &CredentialInput::Key {
+            secret: "sk-1".into(),
+        },
+    ))
+    .unwrap();
+    let det = run(core.detected_credentials("h1")).unwrap();
+    asserts! { cat.features.harness_install && cat.hosts[0].host_id == "h1"; !old_install; rep.version.as_deref() == Some("0.50.0") && rep.snapshot.is_ready("codex-native"); }
+    chk! { bad_cat => Err(E::MalformedResponse { .. }); blank_err => Err(E::InvalidInput { .. }); unc_err => Err(E::DeliveryUncertain { .. }); }
+    eqs! {
+        (cat.host("h1").unwrap().availability("codex-native"), stored.get("codex-native")) => (Some(&BinaryMissing), Some(&Ready));
+        (api.last_body(), det[0].env_var.as_deref()) => (json!({"kind": "key", "secret": "sk-1"}), Some("OPENAI_API_KEY"));
+    }
 }
 
 #[test]
 fn login_sign_out_refresh_and_startup_contracts() {
-    let core = connected(RouteTransport::local());
+    let core = core_local();
     let api = core.transport();
     let q = |m, p, r: &[(u16, &str)]| api.queue(m, &format!("{BASE}/{p}"), r.iter().copied());
     let l1 = r#"{"login_id":"l1","verification_url":"https://auth.openai.com/device","user_code":"AB-12","expires_at":1700000000}"#;
-    let l2 = r#"{"code":"login_busy","login_id":"l9"}"#;
-    let l3 = r#"{"error":{"code":"login_unsupported","message":"no login"}}"#;
-    q("POST", "codex/login", &[(200, l1), (409, l2), (409, l3)]);
-    api.ok(&format!("{BASE}/codex/login/l1"), r#"{"status":"succeeded","error":null,"expired":false,"configured_harnesses":{"codex-native":true}}"#);
-    assert!(
-        matches!(run(core.start_harness_login("h1", "codex-native")), Ok(LoginStartOutcome::Started(s)) if s.user_code == "AB-12")
+    q(
+        "POST",
+        "codex/login",
+        &[
+            (200, l1),
+            (409, r#"{"code":"login_busy","login_id":"l9"}"#),
+            (
+                409,
+                r#"{"error":{"code":"login_unsupported","message":"no login"}}"#,
+            ),
+        ],
     );
-    let st = run(core.harness_login_status("h1", "native-codex", "l1")).unwrap();
-    assert!(st.state == LoginState::Succeeded && st.snapshot.is_ready("codex-native"));
-    run(core.cancel_harness_login("h1", "codex-native", "l1")).unwrap();
-    assert_eq!(
-        path_of(&api.writes().pop().unwrap()),
-        format!("{BASE}/codex/login/l1")
-    );
-    assert_eq!(
-        run(core.start_harness_login("h1", "codex-native")),
-        Ok(LoginStartOutcome::Busy {
-            login_id: "l9".into()
-        })
-    );
-    assert_eq!(
-        run(core.start_harness_login("h1", "codex-native")),
-        Err(Rejected {
-            status: 409,
-            message: "no login".into()
-        })
-    );
-    api.ok(
-        &format!("{BASE}/claude/logout"),
-        r#"{"configured_harnesses":{"claude-native":"needs-auth"}}"#,
-    )
-    .ok(
-        "/v1/hosts/h1",
-        r#"{"host_id":"h1","configured_harnesses":{"codex-native":true}}"#,
-    );
+    api.ok(&format!("{BASE}/codex/login/l1"), r#"{"status":"succeeded","error":null,"expired":false,"configured_harnesses":{"codex-native":true}}"#)
+        .ok(&format!("{BASE}/claude/logout"), r#"{"configured_harnesses":{"claude-native":"needs-auth"}}"#)
+        .ok("/v1/hosts/h1", r#"{"host_id":"h1","configured_harnesses":{"codex-native":true}}"#);
     q(
         "POST",
         "accounts/refresh",
@@ -150,32 +101,35 @@ fn login_sign_out_refresh_and_startup_contracts() {
             (501, "{}"),
         ],
     );
-    assert_eq!(
-        run(core.sign_out_harness("h1", "claude-native"))
-            .unwrap()
-            .harnesses
-            .unwrap()
-            .get("claude-native"),
-        Some(&NeedsAuth)
+    let s1 = run(core.start_harness_login("h1", "codex-native"));
+    let st = run(core.harness_login_status("h1", "native-codex", "l1")).unwrap();
+    run(core.cancel_harness_login("h1", "codex-native", "l1")).unwrap();
+    let cancel_path = path_of(&api.writes().pop().unwrap());
+    let (s2, s3) = (
+        run(core.start_harness_login("h1", "codex-native")),
+        run(core.start_harness_login("h1", "codex-native")),
     );
-    assert!(run(core.refresh_harness_accounts("h1")).unwrap().is_some());
-    assert_eq!(run(core.refresh_harness_accounts("h1")), Ok(None));
-    assert!(
-        run(core.refresh_harnesses("h1"))
-            .unwrap()
-            .is_ready("codex-native")
+    let signed_out = run(core.sign_out_harness("h1", "claude-native"))
+        .unwrap()
+        .harnesses
+        .unwrap();
+    let (a1, a2) = (
+        run(core.refresh_harness_accounts("h1")).unwrap(),
+        run(core.refresh_harness_accounts("h1")),
     );
-    assert_eq!(run(core.refresh_harnesses("h1")), Err(Forbidden));
-    assert!(matches!(
+    let (r1, r2) = (
+        run(core.refresh_harnesses("h1")).unwrap(),
+        run(core.refresh_harnesses("h1")),
+    );
+    let (u1, u2, u3) = (
         run(core.harness_startup("h1", "claude-native", "Mac")),
-        Ok(StartupRead::Loaded(_))
-    ));
-    assert_eq!(
         run(core.harness_startup("h1", "claude-native", "Mac")),
-        Ok(StartupRead::NotReported)
-    );
-    assert_eq!(
         run(core.harness_startup("h1", "claude-native", "Mac")),
-        Ok(StartupRead::HostOutdated)
     );
+    asserts! { st.state == LoginState::Succeeded && st.snapshot.is_ready("codex-native"); a1.is_some(); r1.is_ready("codex-native"); }
+    chk! { s1 => Ok(LoginStartOutcome::Started(s)) if s.user_code == "AB-12"; u1 => Ok(StartupRead::Loaded(_)); }
+    eqs! {
+        (cancel_path, s2, s3) => (format!("{BASE}/codex/login/l1"), Ok(LoginStartOutcome::Busy { login_id: "l9".into() }), Err(E::Rejected { status: 409, message: "no login".into() }));
+        (signed_out.get("claude-native"), a2, r2, u2, u3) => (Some(&NeedsAuth), Ok(None), Err(E::Forbidden), Ok(StartupRead::NotReported), Ok(StartupRead::HostOutdated));
+    }
 }

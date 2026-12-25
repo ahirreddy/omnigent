@@ -7,7 +7,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Connects a host to this server and manages locally provisioned machines.
 public struct ConnectHostSheet {
   fileprivate let serverURL: String
@@ -46,8 +45,6 @@ private final class HostManager: NativeSlot {
     presentForm()
     attachmentDidChange = { [weak self] attached in if !attached { self?.releaseTerminal() } }
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   private func appendLocalConnection(to stack: NativeStack) {
     guard let useThisMachine = model.useThisMachine else { return }
     let connect = ContentAction("Use This Mac", in: ctx) { [weak self] in
@@ -355,8 +352,6 @@ private final class HostConnection: NativeSlot {
     showInput()
     attachmentDidChange = { [weak self] attached in if !attached { self?.cancel() } }
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   private func showInput() {
     let input = ContentField("SSH alias or user@host", text: destination, in: ctx)
     let button = ContentAction("Connect over SSH…", in: ctx) { [weak self] in
@@ -514,8 +509,8 @@ private struct RemoteHostList {
     var matches = Matches(searching: !term.isEmpty)
     for name in historical.union(readings.discovered.keys).sorted() {
       if !term.isEmpty {
-        let parts = [displayName(name), hostname(for: name), aliases.byHost[name]?.id]
-          .compactMap(\.self)
+        let parts = [displayName(name), hostname(for: name), aliases.byHost[name]?.id].compactMap(
+          \.self)
         guard parts.contains(where: { $0.localizedCaseInsensitiveContains(term) }) else { continue }
       }
       if term.isEmpty, aliases.byHost[name]?.state == .archived {
@@ -718,13 +713,12 @@ private struct RemoteHostSummary: Equatable {
     return formatter
   }()
   private static func localTime(_ raw: String) -> String {
-    (plainDate.date(from: raw) ?? fractionalDate.date(from: raw))?
-      .formatted(date: .abbreviated, time: .shortened) ?? raw
+    (plainDate.date(from: raw) ?? fractionalDate.date(from: raw))?.formatted(
+      date: .abbreviated, time: .shortened) ?? raw
   }
 }
 private final class RemoteHostSummaryView: NativeSlot {
-  private let observation = NativeObservation()
-  private let stack = NativeStack(.vertical, spacing: 3)
+  private let (observation, stack) = (NativeObservation(), NativeStack(.vertical, spacing: 3))
   private let titleField: NativeSelectableText
   private let detailFields: [NativeSelectableText]
   init(reading: @escaping @MainActor () -> RemoteHostSummary, in context: NativeViewContext) {
@@ -738,8 +732,6 @@ private final class RemoteHostSummaryView: NativeSlot {
     content = stack
     observation.bind(reading, update: { [weak self] in self?.apply($0) })
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   private func apply(_ summary: RemoteHostSummary) {
     titleField.text = summary.title
     for (field, value) in zip(
@@ -784,8 +776,6 @@ private final class VirtualizedInventoryList: NativeSlot {
     content = list
     list.apply(rows: Array(0..<count))
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   private func rowView(for index: Int) -> NativeView {
     if let existing = built[index] { return existing }
     let created = build(index)
@@ -926,8 +916,7 @@ private func remoteHostResourcesView(
           guard !Task.isCancelled else { return }
           let stack = vCol(Theme.Spacing.extraSmall, [])
           for resource in resources {
-            stack.append(
-              ContentPair(ctx.formDetail(resource.id), ctx.formDetail(resource.display)))
+            stack.append(ContentPair(ctx.formDetail(resource.id), ctx.formDetail(resource.display)))
             if resource.total > 0 {
               let fraction = min(max(resource.used / resource.total, 0), 1)
               #if os(macOS)

@@ -76,12 +76,9 @@ pub fn split_nal_units(data: &[u8]) -> Vec<&[u8]> {
     }
 }
 
-/// Splits an Annex-B byte stream that arrives in arbitrary chunks (a pipe from an encoder) into NAL units.
-#[derive(Debug, Default, Clone)]
-pub struct NalSplitter {
-    buffer: Vec<u8>,
-    current: Option<usize>,
-    scan_from: usize,
+pub_structs! {
+    /// Splits an Annex-B byte stream that arrives in arbitrary chunks (a pipe from an encoder) into NAL units.
+    #[derive(Debug, Default, Clone)] pub struct NalSplitter { buffer: Vec<u8>, current: Option<usize>, scan_from: usize }
 }
 
 impl NalSplitter {
@@ -194,24 +191,17 @@ pub fn annex_b(units: &[Vec<u8>]) -> Vec<u8> {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "H264ParameterSets"))] pub struct ParameterSets => "One SPS and one PPS, without start codes or emulation-prevention changes." {
-        pub sps: Vec<u8> => "The sequence parameter set NAL unit.",
-        pub pps: Vec<u8> => "The picture parameter set NAL unit.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AvccUnit => "An access unit converted for a hardware decoder." {
-        pub keyframe: bool => "The access unit holds an IDR slice.",
-        pub params: Option<ParameterSets> => "The SPS and PPS it carried, when it carried both.",
-        pub avcc: Vec<u8> => "Slice NAL units with 4-byte big-endian length prefixes.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "H264ParameterSets"))] pub struct ParameterSets { pub sps: Vec<u8>, pub pps: Vec<u8> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AvccUnit { pub keyframe: bool, pub params: Option<ParameterSets>, pub avcc: Vec<u8> }
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum CodecError => "Why an access unit could not be converted." {
-        #[error("the access unit has no Annex-B start code")] NotAnnexB => "No start code: the payload is not Annex-B.",
-        #[error("the access unit has no coded slice")] NoSlice => "No slice NAL unit.",
-        #[error("the keyframe flag ({flag}) does not match the access unit (IDR slice: {idr})")] KeyframeMismatch { flag: bool => "The header's flag.", idr: bool => "Whether an IDR slice is present.", } => "The header says keyframe but the access unit has no IDR slice, or the reverse.",
-        #[error("the keyframe does not carry its SPS and PPS")] MissingParameterSets => "A keyframe without its SPS and PPS.",
-        #[error("a NAL unit of {len} bytes is too large")] NalTooLarge { len: usize => "Its length." } => "A NAL unit longer than a 4-byte length prefix can express.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum CodecError {
+        #[error("the access unit has no Annex-B start code")] NotAnnexB,
+        #[error("the access unit has no coded slice")] NoSlice,
+        #[error("the keyframe flag ({flag}) does not match the access unit (IDR slice: {idr})")] KeyframeMismatch { flag: bool, idr: bool },
+        #[error("the keyframe does not carry its SPS and PPS")] MissingParameterSets,
+        #[error("a NAL unit of {len} bytes is too large")] NalTooLarge { len: usize },
     }
 }
 
@@ -260,33 +250,18 @@ pub fn annex_b_to_avcc(access_unit: &[u8]) -> Result<AvccUnit, CodecError> {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct VideoFrame => "A frame ready for the platform decoder." {
-        pub stream_id: u32 => "The H.264 stream.",
-        pub keyframe: bool => "An IDR: the decoder can start here.",
-        pub pts_us: u64 => "Host capture time, µs.",
-        pub params: Option<ParameterSets> => "The stream's SPS and PPS, on every keyframe.",
-        pub format_changed: bool => "The parameter sets differ from the previous stream's (or this is the first stream): rebuild the format description before decoding.",
-        pub avcc: Vec<u8> => "Slice NAL units, AVCC.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct VideoFrame { pub stream_id: u32, pub keyframe: bool, pub pts_us: u64, pub params: Option<ParameterSets>, pub format_changed: bool, pub avcc: Vec<u8> }
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum VideoDrop => "Why a video frame was not delivered." {
-        AwaitingKeyframe { stream_id: u32 => "The delta's stream." } => "A delta before the first keyframe of its stream, or after a gap.",
-        Malformed(CodecError) => "The payload could not be converted.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum VideoOutcome => "What a video frame became." {
-        Frame(VideoFrame) => "Deliver it.",
-        Dropped { reason: VideoDrop => "Why.", request: Option<KeyframeReason> => "Send `keyframe_request` with this reason (at most once per stream).", } => "Dropped; ask for a keyframe when `request` is set.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum VideoDrop { AwaitingKeyframe { stream_id: u32 }, Malformed(CodecError) }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum VideoOutcome { Frame(VideoFrame), Dropped { reason: VideoDrop, request: Option<KeyframeReason> } }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum QueuePush { Queued, Replaced { dropped: usize }, Overflowed { dropped: usize }, Skipped }
 }
 
-/// The video state of one connection.
-#[derive(Debug, Default, Clone)]
-pub struct VideoTrack {
-    stream_id: Option<u32>,
-    params: Option<ParameterSets>,
-    keyframe_requested: bool,
+pub_structs! {
+    /// The video state of one connection.
+    #[derive(Debug, Default, Clone)] pub struct VideoTrack { stream_id: Option<u32>, params: Option<ParameterSets>, keyframe_requested: bool }
 }
 
 impl VideoTrack {
@@ -383,22 +358,9 @@ impl VideoTrack {
     }
 }
 
-/// A bounded, latest-wins queue between the attach loop and a slow renderer.
-#[derive(Debug, Clone)]
-pub struct VideoQueue {
-    capacity: usize,
-    frames: std::collections::VecDeque<VideoFrame>,
-    skipping: bool,
-    format_change_pending: bool,
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum QueuePush => "What [`VideoQueue::push`] did." {
-        Queued => "Queued.",
-        Replaced { dropped: usize => "Frames discarded." } => "A keyframe replaced the frames queued before it.",
-        Overflowed { dropped: usize => "Frames discarded, the new delta included." } => "The queue overflowed on a delta and now skips to the next keyframe: send `keyframe_request` (`flush`).",
-        Skipped => "Discarded while skipping to a keyframe.",
-    }
+pub_structs! {
+    /// A bounded, latest-wins queue between the attach loop and a slow renderer.
+    #[derive(Debug, Clone)] pub struct VideoQueue { capacity: usize, frames: std::collections::VecDeque<VideoFrame>, skipping: bool, format_change_pending: bool }
 }
 
 impl VideoQueue {

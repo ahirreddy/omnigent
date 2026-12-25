@@ -41,10 +41,7 @@ int signal_pipe[2] = {-1, -1};
 
 void OnSignal(int) {
   const char byte = 1;
-  // Async-signal-safe; a full pipe already means a shutdown is pending.
-  if (write(signal_pipe[1], &byte, 1) < 0) {
-    _exit(4);
-  }
+  if (write(signal_pipe[1], &byte, 1) < 0) _exit(4);
 }
 
 int64_t NowMs() {
@@ -53,21 +50,25 @@ int64_t NowMs() {
       .count();
 }
 
+void SpawnExitWatchdog(int seconds, std::string message) {
+  std::thread([seconds, message = std::move(message)] {
+    std::this_thread::sleep_for(std::chrono::seconds(seconds));
+    Log(message);
+    SignalDescendants(getpid(), SIGKILL);
+    _exit(3);
+  }).detach();
+}
+
 std::string ExecutablePath() {
+  char buffer[4096];
 #if defined(__APPLE__)
-  char buffer[4096];
   uint32_t size = sizeof(buffer);
-  if (_NSGetExecutablePath(buffer, &size) != 0) {
-    return "";
-  }
+  if (_NSGetExecutablePath(buffer, &size) != 0) return "";
   char resolved[PATH_MAX];
-  return realpath(buffer, resolved) != nullptr ? resolved : buffer;
+  return realpath(buffer, resolved) ? resolved : buffer;
 #else
-  char buffer[4096];
   const ssize_t length = readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
-  if (length <= 0) {
-    return "";
-  }
+  if (length <= 0) return "";
   buffer[length] = '\0';
   return buffer;
 #endif
@@ -84,53 +85,38 @@ bool PickFreeLoopbackPort(int* port, std::string* error) {
     *error = std::string("socket failed: ") + std::strerror(errno);
     return false;
   }
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  address.sin_port = 0;
-  socklen_t length = sizeof(address);
-  if (bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
-      getsockname(fd, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t len = sizeof(addr);
+  if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
+      getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0) {
     *error = std::string("cannot pick a loopback port: ") + std::strerror(errno);
     close(fd);
     return false;
   }
-  *port = ntohs(address.sin_port);
+  *port = ntohs(addr.sin_port);
   close(fd);
   return true;
 }
 
 #if !defined(__APPLE__)
-/// Whether this process may create user namespaces and use them (what Chromium's namespace
-/// sandbox needs). Ubuntu 24.04's AppArmor lets an unconfined process create one but withholds
-/// the capabilities inside it, so the probe also creates a network namespace there.
 bool UserNamespacesAvailable() {
   const pid_t child = fork();
-  if (child == 0) {
-    _exit(unshare(CLONE_NEWUSER) == 0 && unshare(CLONE_NEWNET) == 0 ? 0 : 1);
-  }
-  if (child < 0) {
-    return false;
-  }
+  if (child == 0) _exit(unshare(CLONE_NEWUSER) == 0 && unshare(CLONE_NEWNET) == 0 ? 0 : 1);
+  if (child < 0) return false;
   int status = 0;
-  while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
-  }
+  while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
   return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 #endif
 
 bool ValidRecordingName(const std::string& name) {
-  if (name.empty() || name.size() > 128 || name[0] == '.') {
-    return false;
-  }
-  for (char character : name) {
-    const bool allowed = (character >= 'a' && character <= 'z') ||
-                         (character >= 'A' && character <= 'Z') ||
-                         (character >= '0' && character <= '9') || character == '_' ||
-                         character == '-' || character == '.';
-    if (!allowed) {
-      return false;
-    }
+  if (name.empty() || name.size() > 128 || name[0] == '.') return false;
+  for (char c : name) {
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                    c == '_' || c == '-' || c == '.';
+    if (!ok) return false;
   }
   return true;
 }
@@ -165,14 +151,11 @@ void BrowserHost::CloseConnection(uint64_t connection, uint16_t code, const std:
 }
 
 std::string BrowserHost::NewTabId() const {
-  static std::mt19937_64 random(std::random_device{}());
+  static std::mt19937_64 rng(std::random_device{}());
   while (true) {
     char buffer[32];
-    std::snprintf(buffer, sizeof(buffer), "btab_%016llx",
-                  static_cast<unsigned long long>(random()));
-    if (tabs_.count(buffer) == 0) {
-      return buffer;
-    }
+    std::snprintf(buffer, sizeof(buffer), "btab_%016llx", static_cast<unsigned long long>(rng()));
+    if (tabs_.count(buffer) == 0) return buffer;
   }
 }
 
@@ -195,7 +178,6 @@ void BrowserHost::OnTabClosed(const std::string& tab_id) {
 }
 
 CefRefPtr<CefClient> BrowserHost::DefaultClientForNewBrowser() {
-  // Reached for browsers Chromium creates itself (DevTools Target.createTarget).
   CefRefPtr<Tab> tab = NewTab("", "agent", protocol::Viewport{});
   tab->ExpectBrowser();
   Log("Chromium asked for a client for a new browser; it becomes tab " + tab->id());
@@ -209,30 +191,24 @@ bool BrowserHost::Prepare(std::string* error) {
     return false;
   }
   lock_fd_ = AcquireProfileLock(options_.profile_dir, error);
-  if (lock_fd_ < 0) {
-    return false;
-  }
-  // CEF compares cache paths textually, so resolve symlinks (macOS /tmp is /private/tmp).
+  if (lock_fd_ < 0) return false;
   char resolved_profile[PATH_MAX];
-  if (realpath(options_.profile_dir.c_str(), resolved_profile) == nullptr) {
+  if (!realpath(options_.profile_dir.c_str(), resolved_profile)) {
     *error = "cannot resolve " + options_.profile_dir + ": " + std::strerror(errno);
     return false;
   }
   options_.profile_dir = resolved_profile;
-  if (!ResolveEncoder(options_.encoder, &encoder_, error)) {
-    return false;
-  }
-  const std::string directory = DirectoryOf(executable_path_);
+  if (!ResolveEncoder(options_.encoder, &encoder_, error)) return false;
+  const std::string dir = DirectoryOf(executable_path_);
 #if defined(__APPLE__)
-  for (const std::string& candidate :
-       {directory + "/../Frameworks/libomnigent_unbuffered_stdout.dylib",
-        directory + "/libomnigent_unbuffered_stdout.dylib"}) {
+  for (const std::string& candidate : {dir + "/../Frameworks/libomnigent_unbuffered_stdout.dylib",
+                                       dir + "/libomnigent_unbuffered_stdout.dylib"}) {
 #else
-  for (const std::string& candidate : {directory + "/libomnigent_unbuffered_stdout.so"}) {
+  for (const std::string& candidate : {dir + "/libomnigent_unbuffered_stdout.so"}) {
 #endif
     if (access(candidate.c_str(), R_OK) == 0) {
       char resolved[PATH_MAX];
-      shim_library_ = realpath(candidate.c_str(), resolved) != nullptr ? resolved : candidate;
+      shim_library_ = realpath(candidate.c_str(), resolved) ? resolved : candidate;
       break;
     }
   }
@@ -248,18 +224,11 @@ bool BrowserHost::Prepare(std::string* error) {
         "continuing with --no-sandbox");
     options_.no_sandbox = true;
   }
-  if (options_.headless_mode == "xvfb" && !StartXvfb(error)) {
-    return false;
-  }
+  if (options_.headless_mode == "xvfb" && !StartXvfb(error)) return false;
 #endif
-  if (options_.no_sandbox) {
-    Log("warning: the Chromium sandbox is disabled");
-  }
+  if (options_.no_sandbox) Log("warning: the Chromium sandbox is disabled");
   cdp_port_ = options_.cdp_port;
-  if (cdp_port_ == 0 && !PickFreeLoopbackPort(&cdp_port_, error)) {
-    return false;
-  }
-  return true;
+  return cdp_port_ != 0 || PickFreeLoopbackPort(&cdp_port_, error);
 }
 
 bool BrowserHost::StartXvfb(std::string* error) {
@@ -269,8 +238,6 @@ bool BrowserHost::StartXvfb(std::string* error) {
     return false;
   }
   ChildProcess child;
-  // -displayfd 1: Xvfb picks a free display and prints its number on stdout. GLX is off:
-  // Chromium runs with --disable-gpu, and Xvfb's GLX init crashes on hosts with NVIDIA EGL.
   if (!SpawnWithPipes({xvfb, "-displayfd", "1", "-screen", "0", "3840x2160x24", "-nolisten", "tcp",
                        "-extension", "GLX"},
                       {}, &child, error)) {
@@ -280,12 +247,12 @@ bool BrowserHost::StartXvfb(std::string* error) {
   std::string display;
   char buffer[64];
   while (display.find('\n') == std::string::npos) {
-    const ssize_t count = read(child.stdout_fd, buffer, sizeof(buffer));
-    if (count <= 0) {
+    const ssize_t n = read(child.stdout_fd, buffer, sizeof(buffer));
+    if (n <= 0) {
       *error = "Xvfb exited before reporting its display";
       return false;
     }
-    display.append(buffer, static_cast<size_t>(count));
+    display.append(buffer, static_cast<size_t>(n));
   }
   close(child.stdout_fd);
   close(child.stderr_fd);
@@ -306,14 +273,13 @@ bool BrowserHost::InitializeCef(int argc, char* argv[], std::string* error) {
   settings.remote_debugging_port = cdp_port_;
   settings.log_severity = LOGSEVERITY_WARNING;
   CefString(&settings.root_cache_path) = options_.profile_dir;
-  // The global context is the profile; Chrome-style profiles are direct children of the root.
   CefString(&settings.cache_path) = options_.profile_dir + "/chromium";
   CefString(&settings.log_file) = options_.profile_dir + "/chromium.log";
 #if !defined(__APPLE__)
-  const std::string directory = DirectoryOf(executable_path_);
+  const std::string dir = DirectoryOf(executable_path_);
   CefString(&settings.browser_subprocess_path) = executable_path_;
-  CefString(&settings.resources_dir_path) = directory;
-  CefString(&settings.locales_dir_path) = directory + "/locales";
+  CefString(&settings.resources_dir_path) = dir;
+  CefString(&settings.locales_dir_path) = dir + "/locales";
 #endif
   AppSwitches switches;
 #if !defined(__APPLE__)
@@ -329,15 +295,11 @@ bool BrowserHost::InitializeCef(int argc, char* argv[], std::string* error) {
 }
 
 int BrowserHost::Run(int argc, char* argv[]) {
-  std::vector<std::string> arguments;
-  for (int index = 1; index < argc; ++index) {
-    arguments.emplace_back(argv[index]);
-  }
+  std::vector<std::string> arguments(argv + 1, argv + argc);
   const char* data_dir = std::getenv("OMNIGENT_DATA_DIR");
   const char* home = std::getenv("HOME");
   std::string error;
-  if (!ParseHostOptions(arguments, data_dir != nullptr ? data_dir : "", home != nullptr ? home : "",
-                        &options_, &error)) {
+  if (!ParseHostOptions(arguments, data_dir ? data_dir : "", home ? home : "", &options_, &error)) {
     Log(error);
     std::fputs(HostUsage(), stderr);
     return 64;
@@ -348,11 +310,7 @@ int BrowserHost::Run(int argc, char* argv[]) {
   }
   signal(SIGPIPE, SIG_IGN);
   started_at_ = static_cast<int64_t>(std::time(nullptr));
-  if (!Prepare(&error)) {
-    Log(error);
-    return 69;
-  }
-  if (!server_.Listen(options_.socket_path, &error)) {
+  if (!Prepare(&error) || !server_.Listen(options_.socket_path, &error)) {
     Log(error);
     return 69;
   }
@@ -371,8 +329,7 @@ int BrowserHost::Run(int argc, char* argv[]) {
   sigaction(SIGINT, &action, nullptr);
   std::thread([] {
     char byte = 0;
-    while (read(signal_pipe[0], &byte, 1) < 0 && errno == EINTR) {
-    }
+    while (read(signal_pipe[0], &byte, 1) < 0 && errno == EINTR) {}
     PostUi([] { BrowserHost::Get().BeginShutdown("signal"); });
   }).detach();
 
@@ -382,23 +339,14 @@ int BrowserHost::Run(int argc, char* argv[]) {
   server_.Stop();
   tabs_.clear();
   context_ = nullptr;
-  // The runner treats host.json as "a host is serving this profile"; it goes first.
-  if (!RemoveHostState(options_.profile_dir, &error)) {
-    Log(error);
-  }
-  // CefShutdown can stall (seen on macOS while Chromium releases a Keychain handle). Bound it,
-  // and make sure no helper or encoder outlives the host either way.
-  std::thread([] {
-    std::this_thread::sleep_for(std::chrono::seconds(kCefShutdownTimeoutSeconds));
-    Log("warning: CefShutdown did not finish in " + std::to_string(kCefShutdownTimeoutSeconds) +
-        " s; killing helper processes and exiting");
-    SignalDescendants(getpid(), SIGKILL);
-    _exit(3);
-  }).detach();
+  if (!RemoveHostState(options_.profile_dir, &error)) Log(error);
+  SpawnExitWatchdog(kCefShutdownTimeoutSeconds,
+                    "warning: CefShutdown did not finish in " +
+                        std::to_string(kCefShutdownTimeoutSeconds) +
+                        " s; killing helper processes and exiting");
   Log("shutting down CEF");
   CefShutdown();
-  const int leftover = SignalDescendants(getpid(), SIGKILL);
-  if (leftover > 0) {
+  if (const int leftover = SignalDescendants(getpid(), SIGKILL); leftover > 0) {
     Log("killed " + std::to_string(leftover) + " leftover child processes");
   }
   if (xvfb_pid_ > 0) {
@@ -412,19 +360,11 @@ int BrowserHost::Run(int argc, char* argv[]) {
 void BrowserHost::OnContextInitialized() {
   context_ready_ = true;
   context_ = CefRequestContext::GetGlobalContext();
-  // Popups go through OnBeforePopup, which turns them into tabs; Chrome's own blocker would drop
-  // gesture-less window.open first.
   context_->SetContentSetting(CefString(), CefString(), CEF_CONTENT_SETTING_TYPE_POPUPS,
                               CEF_CONTENT_SETTING_VALUE_ALLOW);
-  HostState state;
-  state.pid = getpid();
-  state.socket = options_.socket_path;
-  state.cdp_port = cdp_port_;
-  state.version = RB_HOST_VERSION;
-  state.profile = options_.profile;
-  state.started_at = Rfc3339Utc(started_at_);
-  state.encoder_path = encoder_.path;
-  state.encoder_kind = EncoderKindName(encoder_.kind);
+  HostState state{getpid(),        options_.socket_path,       cdp_port_,
+                  RB_HOST_VERSION, options_.profile,           Rfc3339Utc(started_at_),
+                  encoder_.path,   EncoderKindName(encoder_.kind)};
   std::string error;
   if (!WriteHostState(options_.profile_dir, state, &error)) {
     Log(error);
@@ -438,15 +378,13 @@ void BrowserHost::OnContextInitialized() {
 
 void BrowserHost::StartServer() {
   SocketServer::Callbacks callbacks;
-  callbacks.on_open = [this](uint64_t connection) {
-    PostUi([this, connection] { OnConnectionOpen(connection); });
-  };
-  callbacks.on_frame = [this](uint64_t connection, Frame frame) {
+  callbacks.on_open = [this](uint64_t conn) { PostUi([this, conn] { OnConnectionOpen(conn); }); };
+  callbacks.on_frame = [this](uint64_t conn, Frame frame) {
     auto shared = std::make_shared<Frame>(std::move(frame));
-    PostUi([this, connection, shared] { OnConnectionFrame(connection, std::move(*shared)); });
+    PostUi([this, conn, shared] { OnConnectionFrame(conn, std::move(*shared)); });
   };
-  callbacks.on_closed = [this](uint64_t connection, uint16_t, const std::string&) {
-    PostUi([this, connection] { OnConnectionClosed(connection); });
+  callbacks.on_closed = [this](uint64_t conn, uint16_t, const std::string&) {
+    PostUi([this, conn] { OnConnectionClosed(conn); });
   };
   callbacks.log = [](const std::string& message) { Log("socket: " + message); };
   server_.Start(std::move(callbacks));
@@ -459,22 +397,16 @@ void BrowserHost::OnConnectionOpen(uint64_t connection) {
 
 void BrowserHost::OnConnectionClosed(uint64_t connection) {
   auto found = connections_.find(connection);
-  if (found == connections_.end()) {
-    return;
-  }
+  if (found == connections_.end()) return;
   if (found->second.kind == ConnectionKind::kAttach) {
-    if (CefRefPtr<Tab> tab = FindTab(found->second.tab_id)) {
-      tab->Detach(connection);
-    }
+    if (CefRefPtr<Tab> tab = FindTab(found->second.tab_id)) tab->Detach(connection);
   }
   connections_.erase(found);
 }
 
 void BrowserHost::OnConnectionFrame(uint64_t connection, Frame frame) {
   auto found = connections_.find(connection);
-  if (found == connections_.end()) {
-    return;
-  }
+  if (found == connections_.end()) return;
   Connection& state = found->second;
   if (frame.kind != FrameKind::kText) {
     if (state.kind == ConnectionKind::kNew) {
@@ -490,7 +422,7 @@ void BrowserHost::OnConnectionFrame(uint64_t connection, Frame frame) {
     return;
   }
   std::string error;
-  std::optional<Json> message = Json::Parse(frame.text(), &error);
+  auto message = Json::Parse(frame.text(), &error);
   if (!message || !message->is_object()) {
     if (state.kind == ConnectionKind::kNew) {
       CloseConnection(connection, protocol::kCloseProtocolError, "malformed preamble: " + error);
@@ -506,7 +438,7 @@ void BrowserHost::OnConnectionFrame(uint64_t connection, Frame frame) {
   switch (state.kind) {
     case ConnectionKind::kNew: {
       protocol::AttachPreamble attach;
-      const protocol::Preamble preamble = protocol::ParsePreamble(*message, &attach, &error);
+      const auto preamble = protocol::ParsePreamble(*message, &attach, &error);
       if (preamble == protocol::Preamble::kControl) {
         state.kind = ConnectionKind::kControl;
         return;
@@ -530,13 +462,9 @@ void BrowserHost::OnConnectionFrame(uint64_t connection, Frame frame) {
       tab->Attach(connection, attach.mode);
       return;
     }
-    case ConnectionKind::kAttach: {
-      CefRefPtr<Tab> tab = FindTab(state.tab_id);
-      if (tab) {
-        tab->OnClientMessage(connection, *message);
-      }
+    case ConnectionKind::kAttach:
+      if (CefRefPtr<Tab> tab = FindTab(state.tab_id)) tab->OnClientMessage(connection, *message);
       return;
-    }
     case ConnectionKind::kControl: {
       protocol::ControlRequest request;
       if (!protocol::ParseControlRequest(*message, &request, &error)) {
@@ -561,67 +489,52 @@ void BrowserHost::RespondError(uint64_t connection, const std::string& id, const
 void BrowserHost::HandleRequest(uint64_t connection, const protocol::ControlRequest& request) {
   const Json& args = request.args;
   const std::string& op = request.op;
+  auto ok = [&](Json result) { Respond(connection, request.id, std::move(result)); };
+  auto fail = [&](const std::string& code, const std::string& msg) {
+    RespondError(connection, request.id, code, msg);
+  };
   if (op == "health") {
-    Json result = Json::MakeObject();
-    result.Set("version", RB_HOST_VERSION);
-    result.Set("profile", options_.profile);
-    result.Set("cdp_port", cdp_port_);
-    result.Set("tabs", static_cast<int64_t>(tabs_.size()));
-    Respond(connection, request.id, result);
-    return;
+    return ok(Json::Object{{"version", RB_HOST_VERSION}, {"profile", options_.profile},
+                           {"cdp_port", cdp_port_}, {"tabs", static_cast<int64_t>(tabs_.size())}});
   }
   if (!context_ready_ || shutting_down_) {
-    RespondError(connection, request.id, "unavailable",
-                 shutting_down_ ? "the host is shutting down" : "Chromium is not ready yet");
-    return;
+    return fail("unavailable", shutting_down_ ? "the host is shutting down"
+                                              : "Chromium is not ready yet");
   }
   if (op == "tabs.list") {
-    const std::optional<std::string> session = args.GetString("session_id");
+    const auto session = args.GetString("session_id");
     Json tabs = Json::MakeArray();
     for (const auto& [id, tab] : tabs_) {
       if (!tab->closing() && (!session || tab->session_id() == *session)) {
         tabs.Push(protocol::ToJson(tab->Record()));
       }
     }
-    Json result = Json::MakeObject();
-    result.Set("tabs", tabs);
-    Respond(connection, request.id, result);
-  } else if (op == "tabs.create") {
-    const std::optional<std::string> session = args.GetString("session_id");
+    return ok(Json::Object{{"tabs", std::move(tabs)}});
+  }
+  if (op == "tabs.create") {
+    const auto session = args.GetString("session_id");
     const std::string created_by = args.GetString("created_by").value_or("user");
     const std::string url = args.GetString("url").value_or("about:blank");
-    protocol::Viewport viewport;
-    viewport.w = static_cast<int>(args.GetInteger("width").value_or(1280));
-    viewport.h = static_cast<int>(args.GetInteger("height").value_or(800));
-    viewport.dpr = args.GetNumber("dpr").value_or(1);
-    if (!session) {
-      RespondError(connection, request.id, "invalid_input", "session_id is required");
-      return;
-    }
+    protocol::Viewport viewport{static_cast<int>(args.GetInteger("width").value_or(1280)),
+                                static_cast<int>(args.GetInteger("height").value_or(800)),
+                                args.GetNumber("dpr").value_or(1)};
+    if (!session) return fail("invalid_input", "session_id is required");
     if (created_by != "user" && created_by != "agent") {
-      RespondError(connection, request.id, "invalid_input", "created_by must be user or agent");
-      return;
+      return fail("invalid_input", "created_by must be user or agent");
     }
     if (viewport.w < 200 || viewport.w > 3840 || viewport.h < 200 || viewport.h > 3840 ||
         viewport.dpr < 1 || viewport.dpr > 3) {
-      RespondError(connection, request.id, "invalid_input",
-                   "width and height must be 200-3840 and dpr 1-3");
-      return;
+      return fail("invalid_input", "width and height must be 200-3840 and dpr 1-3");
     }
     CefRefPtr<Tab> tab = NewTab(*session, created_by, viewport);
     if (!tab->Create(url, context_)) {
       tab->Close("closed");
-      RespondError(connection, request.id, "internal", "CefBrowserHost::CreateBrowser failed");
-      return;
+      return fail("internal", "CefBrowserHost::CreateBrowser failed");
     }
-    // Answer once the CDP target id is known (normally within milliseconds), or after a short
-    // wait with target_id empty; tabs.list reports it later.
     const std::string id = request.id;
     auto answered = std::make_shared<bool>(false);
     auto answer = [this, connection, id, tab, answered] {
-      if (*answered) {
-        return;
-      }
+      if (*answered) return;
       *answered = true;
       if (tab->closing() && !tab->has_browser()) {
         RespondError(connection, id, "internal", "the tab closed while it was created");
@@ -631,122 +544,98 @@ void BrowserHost::HandleRequest(uint64_t connection, const protocol::ControlRequ
     };
     tab->WhenTargetKnown(answer);
     PostUiDelayed(answer, kCreateResponseTimeoutMs);
-  } else if (op == "tabs.navigate" || op == "tabs.close" || op == "tabs.record" ||
-             op == "tabs.record_stop" || op == "tabs.stats" || op == "tabs.agent_state" ||
-             op == "tabs.handoff") {
+    return;
+  }
+  if (op == "tabs.navigate" || op == "tabs.close" || op == "tabs.record" ||
+      op == "tabs.record_stop" || op == "tabs.stats" || op == "tabs.agent_state" ||
+      op == "tabs.handoff") {
     const std::string tab_id = args.GetString("tab_id").value_or("");
     CefRefPtr<Tab> tab = FindTab(tab_id);
-    if (!tab || tab->closing()) {
-      RespondError(connection, request.id, "not_found", "no tab " + tab_id);
-      return;
-    }
+    if (!tab || tab->closing()) return fail("not_found", "no tab " + tab_id);
     if (op == "tabs.navigate") {
-      const std::optional<std::string> url = args.GetString("url");
-      if (!url || url->empty()) {
-        RespondError(connection, request.id, "invalid_input", "url is required");
-        return;
-      }
+      const auto url = args.GetString("url");
+      if (!url || url->empty()) return fail("invalid_input", "url is required");
       tab->Navigate(*url);
-      Respond(connection, request.id, protocol::ToJson(tab->Record()));
-    } else if (op == "tabs.handoff") {
+      return ok(protocol::ToJson(tab->Record()));
+    }
+    if (op == "tabs.handoff") {
       const std::string id = args.GetString("id").value_or("");
       const Json* reason = args.Find("reason");
       if (tab->session_id() != args.GetString("session_id").value_or("")) {
-        RespondError(connection, request.id, "not_found", "no tab in this session");
-        return;
+        return fail("not_found", "no tab in this session");
       }
       if (id.empty() || id.size() > 128 || !reason ||
           (!reason->is_null() && (!reason->is_string() || reason->as_string().empty() ||
                                   reason->as_string().size() > 4096))) {
-        RespondError(connection, request.id, "invalid_input", "handoff needs an id and reason or null");
-        return;
+        return fail("invalid_input", "handoff needs an id and reason or null");
       }
       tab->SetHandoff(id, args.GetString("reason"));
       if (!reason->is_null()) {
-        // An interrupted runner may be unable to clear its ten-minute request.
-        PostUiDelayed([this, tab_id, id] {
-          if (auto page = FindTab(tab_id)) {
-            page->SetHandoff(id, std::nullopt);
-          }
-        }, 11 * 60 * 1000);
+        PostUiDelayed(
+            [this, tab_id, id] {
+              if (auto page = FindTab(tab_id)) page->SetHandoff(id, std::nullopt);
+            },
+            11 * 60 * 1000);
       }
-      Respond(connection, request.id, protocol::ToJson(tab->Record()));
-    } else if (op == "tabs.agent_state") {
+      return ok(protocol::ToJson(tab->Record()));
+    }
+    if (op == "tabs.agent_state") {
       const std::string state = args.GetString("state").value_or("");
       if (state != "active" && state != "idle" && state != "released") {
-        RespondError(connection, request.id, "invalid_input",
-                     "state must be active, idle or released");
-        return;
+        return fail("invalid_input", "state must be active, idle or released");
       }
       tab->SetAgentState(state == "released" ? "" : state);
-      Respond(connection, request.id, protocol::ToJson(tab->Record()));
-    } else if (op == "tabs.close") {
+      return ok(protocol::ToJson(tab->Record()));
+    }
+    if (op == "tabs.close") {
       tab->Close("closed");
-      Json result = Json::MakeObject();
-      result.Set("closed", true);
-      Respond(connection, request.id, result);
-    } else if (op == "tabs.record") {
+      return ok(Json::Object{{"closed", true}});
+    }
+    if (op == "tabs.record") {
       const std::string name = args.GetString("name").value_or("");
       if (options_.record_dir.empty() || !ValidRecordingName(name)) {
-        RespondError(connection, request.id, "invalid_input",
-                     "recording needs --record-dir and a plain file name");
-        return;
+        return fail("invalid_input", "recording needs --record-dir and a plain file name");
       }
       std::string error;
       const std::string path = options_.record_dir + "/" + name;
       if (!tab->StartRecording(path, static_cast<int>(args.GetInteger("max_frames").value_or(300)),
                                &error)) {
-        RespondError(connection, request.id, "internal", error);
-        return;
+        return fail("internal", error);
       }
-      Json result = Json::MakeObject();
-      result.Set("path", path);
-      Respond(connection, request.id, result);
-    } else if (op == "tabs.record_stop") {
-      Json result = Json::MakeObject();
-      result.Set("frames", tab->StopRecording());
-      Respond(connection, request.id, result);
-    } else {
-      Json result = Json::MakeObject();
-      result.Set("frames_encoded", static_cast<int64_t>(tab->streamer()->frames_encoded()));
-      result.Set("encoder_cpu_s", tab->streamer()->encoder_cpu_seconds());
-      result.Set("keyframe_mode", tab->streamer()->encoder_keyframe_mode());
-      result.Set("recorded_frames", tab->streamer()->recorded_frames());
-      double cpu = 0;
-      std::string error;
-      if (ProcessTreeCpuTime(getpid(), &cpu, &error)) {
-        result.Set("host_tree_cpu_s", cpu);
-      }
-      long long resident = 0;
-      if (ProcessTreeResidentBytes(getpid(), &resident, &error)) {
-        result.Set("host_tree_rss_bytes", static_cast<int64_t>(resident));
-      }
-      Respond(connection, request.id, result);
+      return ok(Json::Object{{"path", path}});
     }
-  } else if (op == "tabs.close_session") {
-    const std::optional<std::string> session = args.GetString("session_id");
-    if (!session) {
-      RespondError(connection, request.id, "invalid_input", "session_id is required");
-      return;
+    if (op == "tabs.record_stop") return ok(Json::Object{{"frames", tab->StopRecording()}});
+    Json result(Json::Object{
+        {"frames_encoded", static_cast<int64_t>(tab->streamer()->frames_encoded())},
+        {"encoder_cpu_s", tab->streamer()->encoder_cpu_seconds()},
+        {"keyframe_mode", tab->streamer()->encoder_keyframe_mode()},
+        {"recorded_frames", tab->streamer()->recorded_frames()},
+    });
+    double cpu = 0;
+    long long resident = 0;
+    std::string error;
+    if (ProcessTreeCpuTime(getpid(), &cpu, &error)) result.Set("host_tree_cpu_s", cpu);
+    if (ProcessTreeResidentBytes(getpid(), &resident, &error)) {
+      result.Set("host_tree_rss_bytes", static_cast<int64_t>(resident));
     }
+    return ok(std::move(result));
+  }
+  if (op == "tabs.close_session") {
+    const auto session = args.GetString("session_id");
+    if (!session) return fail("invalid_input", "session_id is required");
     std::vector<CefRefPtr<Tab>> closing;
     for (const auto& [id, tab] : tabs_) {
-      if (tab->session_id() == *session && !tab->closing()) {
-        closing.push_back(tab);
-      }
+      if (tab->session_id() == *session && !tab->closing()) closing.push_back(tab);
     }
-    for (const CefRefPtr<Tab>& tab : closing) {
-      tab->Close("closed");
-    }
-    Json result = Json::MakeObject();
-    result.Set("closed", static_cast<int64_t>(closing.size()));
-    Respond(connection, request.id, result);
-  } else if (op == "host.shutdown") {
-    Respond(connection, request.id, Json::MakeObject());
-    BeginShutdown("host.shutdown request");
-  } else {
-    RespondError(connection, request.id, "invalid_input", "unknown op " + op);
+    for (const CefRefPtr<Tab>& tab : closing) tab->Close("closed");
+    return ok(Json::Object{{"closed", static_cast<int64_t>(closing.size())}});
   }
+  if (op == "host.shutdown") {
+    ok(Json::MakeObject());
+    BeginShutdown("host.shutdown request");
+    return;
+  }
+  fail("invalid_input", "unknown op " + op);
 }
 
 void BrowserHost::PeriodicTick() {
@@ -770,44 +659,28 @@ void BrowserHost::PeriodicTick() {
   } else {
     idle_since_ms_ = 0;
   }
-  if (!shutting_down_) {
-    PostUiDelayed([this] { PeriodicTick(); }, 1000);
-  }
+  if (!shutting_down_) PostUiDelayed([this] { PeriodicTick(); }, 1000);
 }
 
 void BrowserHost::BeginShutdown(const std::string& reason) {
-  if (shutting_down_) {
-    return;
-  }
+  if (shutting_down_) return;
   shutting_down_ = true;
   Log("shutting down: " + reason);
-  std::thread([] {
-    std::this_thread::sleep_for(std::chrono::seconds(kShutdownWatchdogSeconds));
-    Log("shutdown did not finish in time; exiting");
-    SignalDescendants(getpid(), SIGKILL);
-    _exit(3);
-  }).detach();
+  SpawnExitWatchdog(kShutdownWatchdogSeconds, "shutdown did not finish in time; exiting");
   for (const auto& [connection, state] : connections_) {
     if (state.kind != ConnectionKind::kAttach) {
       CloseConnection(connection, protocol::kCloseGoingAway, "host shutting down");
     }
   }
   std::vector<CefRefPtr<Tab>> closing;
-  for (const auto& [id, tab] : tabs_) {
-    closing.push_back(tab);
-  }
-  for (const CefRefPtr<Tab>& tab : closing) {
-    tab->Close("host_exit");
-  }
+  for (const auto& [id, tab] : tabs_) closing.push_back(tab);
+  for (const CefRefPtr<Tab>& tab : closing) tab->Close("host_exit");
   QuitWhenTabsClosed();
 }
 
 void BrowserHost::QuitWhenTabsClosed() {
-  if (!shutting_down_ || !tabs_.empty() || quit_posted_) {
-    return;
-  }
+  if (!shutting_down_ || !tabs_.empty() || quit_posted_) return;
   quit_posted_ = true;
-  // Let queued close frames flush before the loop exits.
   PostUiDelayed([] { CefQuitMessageLoop(); }, 200);
 }
 

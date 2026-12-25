@@ -7,7 +7,6 @@ public import Foundation
 public import Observation
 import OmnigentGhosttyKit
 import OmnigentPlatform
-
 #if os(macOS)
   import AppKit
   import OSLog
@@ -17,31 +16,26 @@ import OmnigentPlatform
   import UIKit
   typealias TerminalSurfaceView = TerminalSurfaceUIView
 #endif
-
 private nonisolated final class SurfaceInputSink: Sendable {
   let continuation: AsyncStream<[UInt8]>.Continuation
   init(continuation: AsyncStream<[UInt8]>.Continuation) { self.continuation = continuation }
 }
-
 private nonisolated func ghosttyIOWrite(
   _ userdata: UnsafeMutableRawPointer?, _ data: UnsafePointer<CChar>?, _ length: UInt
 ) {
   guard let userdata = unsafe userdata, let data = unsafe data, length > 0 else { return }
-  let sink = unsafe Unmanaged<SurfaceInputSink>.fromOpaque(userdata).takeUnretainedValue()
-  sink.continuation.yield(unsafe Array(UnsafeRawBufferPointer(start: data, count: Int(length))))
+  unsafe Unmanaged<SurfaceInputSink>.fromOpaque(userdata).takeUnretainedValue()
+    .continuation.yield(unsafe Array(UnsafeRawBufferPointer(start: data, count: Int(length))))
 }
-
 #if os(macOS)
   private nonisolated let frameUpdateCounts = Mutex<[UInt: Int]>([:])
   private nonisolated func ghosttyRendererEvent(
     _ userdata: UnsafeMutableRawPointer?, _ event: ghostty_renderer_event_e
   ) {
     guard event == GHOSTTY_RENDERER_EVENT_UPDATE_FRAME_END else { return }
-    let key = UInt(bitPattern: userdata)
-    frameUpdateCounts.withLock { if let count = $0[key] { $0[key] = count + 1 } }
+    frameUpdateCounts.withLock { if let count = $0[UInt(bitPattern: userdata)] { $0[UInt(bitPattern: userdata)] = count + 1 } }
   }
 #endif
-
 /// The state of the find bar.
 public struct TerminalSearch: Hashable, Sendable {
   /// The search text.
@@ -51,7 +45,6 @@ public struct TerminalSearch: Hashable, Sendable {
   /// The selected match, 0-based, when one is selected.
   public var selected: Int?
 }
-
 /// A clipboard write the remote side asked for, waiting for the user's consent.
 public struct PendingClipboardWrite: Hashable, Sendable, Identifiable {
   /// A token for this request.
@@ -59,11 +52,8 @@ public struct PendingClipboardWrite: Hashable, Sendable, Identifiable {
   /// The text.
   public let text: String
 }
-
 /// One terminal surface for a remote connection or a local command.
-@MainActor
-@Observable
-@safe
+@MainActor @Observable @safe
 public final class TerminalSurfaceController {
   /// The remote connection, or `nil` when Ghostty owns the local process.
   public let connection: (any TerminalConnection)?
@@ -102,15 +92,12 @@ public final class TerminalSurfaceController {
     @ObservationIgnored private var contentsObservation: NSKeyValueObservation?
     @ObservationIgnored private(set) var displayID: UInt32?
   #endif
-
   /// A surface for `connection`. Starts the connection, throwing ``GhosttyError`` on failure.
   public convenience init(
-    connection: any TerminalConnection, runtime: GhosttyRuntime? = nil,
-    adaptCodexColors: Bool = false
+    connection: any TerminalConnection, runtime: GhosttyRuntime? = nil, adaptCodexColors: Bool = false
   ) throws(GhosttyError) {
     try unsafe self.init(connection: connection, runtime: runtime) { app, opts in
-      adaptCodexColors
-        ? unsafe ghostty_surface_new_codex(app, opts) : unsafe ghostty_surface_new(app, opts)
+      adaptCodexColors ? unsafe ghostty_surface_new_codex(app, opts) : unsafe ghostty_surface_new(app, opts)
     }
   }
   init(
@@ -119,9 +106,7 @@ public final class TerminalSurfaceController {
   ) throws(GhosttyError) {
     let resolved: GhosttyRuntime
     if let runtime { resolved = runtime } else { resolved = try GhosttyRuntime.shared() }
-    self.connection = connection
-    self.runtime = resolved
-    self.state = connection?.state ?? .attached(readOnly: false)
+    (self.connection, self.runtime, state) = (connection, resolved, connection?.state ?? .attached(readOnly: false))
     if case .attached = connection?.state { wasAttached = true }
     let (input, inputCont) = AsyncStream<[UInt8]>.makeStream(bufferingPolicy: .unbounded)
     sink = SurfaceInputSink(continuation: inputCont)
@@ -129,13 +114,12 @@ public final class TerminalSurfaceController {
     unsafe try createSurface(newSurface)
     view.controller = self
     resolved.register(self)
-    if let connection {
-      #if os(macOS)
-        pacer = makePacer()
-      #endif
-      startPumps(input: input, connection: connection)
-      connection.start()
-    }
+    guard let connection else { return }
+    #if os(macOS)
+      pacer = makePacer()
+    #endif
+    startPumps(input: input, connection: connection)
+    connection.start()
   }
   isolated deinit {
     for task in tasks { task.cancel() }
@@ -146,8 +130,7 @@ public final class TerminalSurfaceController {
     if let surf = unsafe surface { unsafe ghostty_surface_free(surf) }
     #if os(macOS)
       // After the free: the renderer thread that counts updates has stopped.
-      let key = UInt(bitPattern: ObjectIdentifier(self))
-      frameUpdateCounts.withLock { $0[key] = nil }
+      frameUpdateCounts.withLock { $0[UInt(bitPattern: ObjectIdentifier(self))] = nil }
     #endif
   }
   private func createSurface(
@@ -162,25 +145,21 @@ public final class TerminalSurfaceController {
     #else
       unsafe config.platform_tag = GHOSTTY_PLATFORM_IOS
       unsafe config.platform.ios.uiview = unsafe Unmanaged.passUnretained(view).toOpaque()
-      let scale = view.traitCollection.displayScale
-      contentScale = Double(scale > 0 ? scale : 3)
+      contentScale = Double(view.traitCollection.displayScale > 0 ? view.traitCollection.displayScale : 3)
     #endif
-    unsafe config.scale_factor = contentScale
-    unsafe config.userdata = unsafe Unmanaged.passUnretained(self).toOpaque()
-    unsafe config.font_size = 0
-    unsafe config.context = GHOSTTY_SURFACE_CONTEXT_WINDOW
+    unsafe (config.scale_factor, config.userdata, config.font_size, config.context) = (
+      contentScale, unsafe Unmanaged.passUnretained(self).toOpaque(), 0, GHOSTTY_SURFACE_CONTEXT_WINDOW
+    )
     if connection != nil {
-      unsafe config.io_mode = GHOSTTY_SURFACE_IO_MANUAL_MIRROR
-      unsafe config.io_write_cb = unsafe ghosttyIOWrite
-      unsafe config.io_write_userdata = unsafe Unmanaged.passUnretained(sink).toOpaque()
+      unsafe (config.io_mode, config.io_write_cb, config.io_write_userdata) = (
+        GHOSTTY_SURFACE_IO_MANUAL_MIRROR, unsafe ghosttyIOWrite, unsafe Unmanaged.passUnretained(sink).toOpaque()
+      )
     } else {
-      unsafe config.io_mode = GHOSTTY_SURFACE_IO_EXEC
-      unsafe config.wait_after_command = true
+      unsafe (config.io_mode, config.wait_after_command) = (GHOSTTY_SURFACE_IO_EXEC, true)
     }
     guard let surf = unsafe newSurface(runtime.app, &config) else { throw .surfaceCreationFailed }
-    unsafe self.surface = surf
+    unsafe surface = surf
     unsafe ghostty_surface_set_color_scheme(surf, runtime.appearance.effectiveColorScheme.ghostty)
-    // libghostty starts focused; ours focuses only once its view becomes first responder.
     unsafe ghostty_surface_set_focus(surf, false)
   }
   private func startPumps(input: AsyncStream<[UInt8]>, connection: any TerminalConnection) {
@@ -191,9 +170,7 @@ public final class TerminalSurfaceController {
             if let waiter = self?.pacer?.pendingFrame { return await waiter.value }
           #endif
           await Task.yield()
-        } render: {
-          self?.render($0)
-        }
+        } render: { self?.render($0) }
       },
       Task { [weak self, states = connection.states] in
         for await state in states {
@@ -254,10 +231,8 @@ public final class TerminalSurfaceController {
       let view = view
       let probe = TerminalFrameProbe(
         updatedFrames: { frameUpdateCounts.withLock { $0[key] ?? 0 } },
-        shownFrames: { [weak self] in self?.framesShown ?? 0 },
-        isInWindow: { unsafe view.window != nil })
-      return TerminalOutputPacer(
-        probe: probe, feed: { [weak self] in self?.parse($0) }, commit: { CATransaction.flush() })
+        shownFrames: { [weak self] in self?.framesShown ?? 0 }, isInWindow: { unsafe view.window != nil })
+      return TerminalOutputPacer(probe: probe, feed: { [weak self] in self?.parse($0) }, commit: { CATransaction.flush() })
     }
     func setDisplay(_ id: UInt32) {
       guard let surf = unsafe surface, id != displayID else { return }
@@ -268,21 +243,17 @@ public final class TerminalSurfaceController {
   func cellHeightPoints(scale: CGFloat) -> CGFloat {
     guard let surf = unsafe surface else { return 16 }
     let cellPx = CGFloat(unsafe ghostty_surface_size(surf).cell_height_px)
-    guard cellPx > 0 else { return 16 }
-    return cellPx / max(1, scale)
+    return cellPx > 0 ? cellPx / max(1, scale) : 16
   }
   func canSmoothScroll() -> Bool {
     guard TerminalPreferences.smoothScrollingEnabled(), let surf = unsafe surface,
-      !(unsafe ghostty_surface_mouse_captured(surf)),
-      !(unsafe ghostty_surface_is_alternate_screen(surf))
+      !(unsafe ghostty_surface_mouse_captured(surf)), !(unsafe ghostty_surface_is_alternate_screen(surf))
     else {
       smoothPixelOffset = 0
       return false
     }
     return true
   }
-  /// Scrolls the primary screen smoothly by `deltaPointsY` (positive = toward older scrollback).
-  /// Returns `false` when the surface should handle the event through Ghostty's standard scroll path.
   @discardableResult
   func smoothScroll(deltaPointsY: CGFloat, scale: CGFloat) -> Bool {
     guard canSmoothScroll(), let surf = unsafe surface else { return false }
@@ -298,20 +269,13 @@ public final class TerminalSurfaceController {
         (smoothRow, smoothPixelOffset, smoothRevision) = (sb.offset, 0, sb.row_space_revision)
         return true
       }
-      let currentPixel =
-        (sb.offset == smoothRow && sb.row_space_revision == smoothRevision)
-        ? Double(smoothPixelOffset) : 0
-      let maxPosPx = Double(maxRow) * cellPx
-      let clamped = min(max(0, Double(sb.offset) * cellPx + currentPixel + deltaPx), maxPosPx)
+      let currentPixel = (sb.offset == smoothRow && sb.row_space_revision == smoothRevision) ? Double(smoothPixelOffset) : 0
+      let clamped = min(max(0, Double(sb.offset) * cellPx + currentPixel + deltaPx), Double(maxRow) * cellPx)
       let nextRow = min(maxRow, UInt64(floor(clamped / cellPx)))
       let nextPixel = nextRow == maxRow ? Float(0) : Float(clamped - Double(nextRow) * cellPx)
       var updated = ghostty_surface_scrollbar_s()
-      if unsafe ghostty_surface_scroll_to_row_pixel_if_revision(
-        surf, nextRow, nextPixel, sb.row_space_revision, &updated)
-      {
-        (smoothRow, smoothPixelOffset, smoothRevision) = (
-          updated.offset, nextPixel, updated.row_space_revision
-        )
+      if unsafe ghostty_surface_scroll_to_row_pixel_if_revision(surf, nextRow, nextPixel, sb.row_space_revision, &updated) {
+        (smoothRow, smoothPixelOffset, smoothRevision) = (updated.offset, nextPixel, updated.row_space_revision)
         view.requestRender()
         return true
       }
@@ -332,8 +296,7 @@ public final class TerminalSurfaceController {
   func renderNow() { if let surf = unsafe surface { unsafe ghostty_surface_render_now(surf) } }
   func resize(points: CGSize, scale: CGFloat) {
     guard let surf = unsafe surface, let wide = Self.pixels(points.width, scale),
-      let high = Self.pixels(points.height, scale)
-    else { return }
+      let high = Self.pixels(points.height, scale) else { return }
     contentScale = Double(scale)
     unsafe ghostty_surface_set_content_scale(surf, contentScale, contentScale)
     unsafe ghostty_surface_set_size(surf, wide, high)
@@ -342,11 +305,8 @@ public final class TerminalSurfaceController {
   func reportGrid() {
     guard let surf = unsafe surface else { return }
     let size = unsafe ghostty_surface_size(surf)
-    guard let grid = TerminalGridSize(columns: Int(size.columns), rows: Int(size.rows)),
-      grid != gridSize
-    else { return }
-    queueGrid = nil
-    gridSize = grid
+    guard let grid = TerminalGridSize(columns: Int(size.columns), rows: Int(size.rows)), grid != gridSize else { return }
+    (queueGrid, gridSize) = (nil, grid)
     if !outputBeforeFirstSize.isEmpty { Task { [weak self] in self?.showHeldOutput() } }
     connection?.resize(grid)
     view.requestRender()
@@ -367,8 +327,7 @@ public final class TerminalSurfaceController {
     #endif
     case GHOSTTY_ACTION_SET_TITLE: unsafe updateTitle(action.action.set_title.title)
     case GHOSTTY_ACTION_START_SEARCH, GHOSTTY_ACTION_END_SEARCH, GHOSTTY_ACTION_SEARCH_TOTAL,
-      GHOSTTY_ACTION_SEARCH_SELECTED:
-      unsafe handleSearch(action)
+      GHOSTTY_ACTION_SEARCH_SELECTED: unsafe handleSearch(action)
     case GHOSTTY_ACTION_MOUSE_SHAPE: view.setPointerShape(unsafe action.action.mouse_shape)
     case GHOSTTY_ACTION_RING_BELL: view.ringBell()
     case GHOSTTY_ACTION_CELL_SIZE: if gridSize != nil { reportGrid() }
@@ -387,8 +346,7 @@ public final class TerminalSurfaceController {
   private func handleSearch(_ action: ghostty_action_s) {
     switch unsafe action.tag {
     case GHOSTTY_ACTION_START_SEARCH:
-      let needle = unsafe action.action.start_search.needle.map { unsafe String(cString: $0) }
-      search = TerminalSearch(needle: needle ?? search?.needle ?? "")
+      search = TerminalSearch(needle: (unsafe action.action.start_search.needle.map { unsafe String(cString: $0) }) ?? search?.needle ?? "")
     case GHOSTTY_ACTION_SEARCH_TOTAL:
       let total = unsafe action.action.search_total.total
       search?.total = total >= 0 ? total : nil
@@ -400,8 +358,7 @@ public final class TerminalSurfaceController {
   }
   private func openURL(_ open: ghostty_action_open_url_s) -> Bool {
     guard let pointer = unsafe open.url else { return false }
-    let bytes = unsafe UnsafeRawBufferPointer(start: pointer, count: Int(open.len))
-    guard let text = unsafe String(bytes: bytes, encoding: .utf8) else {
+    guard let text = unsafe String(bytes: UnsafeRawBufferPointer(start: pointer, count: Int(open.len)), encoding: .utf8) else {
       report("The terminal reported a link that is not valid UTF-8; it was not opened.")
       return false
     }
@@ -411,25 +368,16 @@ public final class TerminalSurfaceController {
       return true
     }
   }
-  private func completeClipboard(
-    _ text: String, state: UnsafeMutableRawPointer?, confirmed: Bool
-  ) {
+  private func completeClipboard(_ text: String, state: UnsafeMutableRawPointer?, confirmed: Bool) {
     guard let surf = unsafe surface else { return }
-    text.withCString {
-      unsafe ghostty_surface_complete_clipboard_request(surf, $0, state, confirmed)
-    }
+    text.withCString { unsafe ghostty_surface_complete_clipboard_request(surf, $0, state, confirmed) }
   }
   func completePaste(state: UnsafeMutableRawPointer?) {
     unsafe completeClipboard(TerminalPasteboard.read() ?? "", state: state, confirmed: false)
   }
-  func confirmClipboard(
-    content: String, state: UnsafeMutableRawPointer?, request: ghostty_clipboard_request_e
-  ) {
+  func confirmClipboard(content: String, state: UnsafeMutableRawPointer?, request: ghostty_clipboard_request_e) {
     let allow = request == GHOSTTY_CLIPBOARD_REQUEST_PASTE
-    if !allow {
-      lastError = "The terminal program asked to read the clipboard; the request was refused."
-    }
-    // libghostty asks again until confirmed; refuse with an empty answer.
+    if !allow { lastError = "The terminal program asked to read the clipboard; the request was refused." }
     unsafe completeClipboard(allow ? content : "", state: state, confirmed: true)
   }
   func copied(text: String, requiresConfirmation: Bool) {
@@ -439,28 +387,22 @@ public final class TerminalSurfaceController {
     switch policy {
     case .ask: pendingClipboard = PendingClipboardWrite(id: UUID(), text: text)
     case .allow: TerminalPasteboard.write(text)
-    case .block:
-      lastError =
-        "A terminal program tried to copy text. Copying is blocked in Settings > Terminal."
+    case .block: lastError = "A terminal program tried to copy text. Copying is blocked in Settings > Terminal."
     }
   }
-  private func readText(
-    _ read: (ghostty_surface_t, UnsafeMutablePointer<ghostty_text_s>) -> Bool
-  ) -> String? {
+  private func readText(_ read: (ghostty_surface_t, UnsafeMutablePointer<ghostty_text_s>) -> Bool) -> String? {
     guard let surf = unsafe surface else { return nil }
     var text = unsafe ghostty_text_s()
     guard unsafe read(surf, &text) else { return nil }
     defer { unsafe ghostty_surface_free_text(surf, &text) }
-    guard let ptr = unsafe text.text else { return nil }
-    return unsafe lossyUTF8(UnsafeRawBufferPointer(start: ptr, count: Int(text.text_len)))
+    return unsafe text.text.map { unsafe lossyUTF8(UnsafeRawBufferPointer(start: $0, count: Int(text.text_len))) }
   }
   /// Reads the live screen for the queue even when Chat opens before Terminal.
   public func styledScreenTailForQueue() -> String? {
     guard case .attached = connection?.state else { return nil }
     if gridSize == nil && queueGrid == nil {
       var size = ghostty_surface_size_s()
-      guard let surf = unsafe surface, unsafe ghostty_surface_set_grid_size(surf, 80, 24, &size)
-      else { return nil }
+      guard let surf = unsafe surface, unsafe ghostty_surface_set_grid_size(surf, 80, 24, &size) else { return nil }
       queueGrid = TerminalGridSize(columns: Int(size.columns), rows: Int(size.rows))
       showHeldOutput()
     }
@@ -468,18 +410,15 @@ public final class TerminalSurfaceController {
   }
   /// Rendered text and cell styles from the live screen, even when the viewport is in history.
   public func styledScreenTail() -> String? {
-    guard let rows = (gridSize ?? queueGrid)?.rows else { return nil }
-    return unsafe readText {
-      unsafe ghostty_surface_read_screen_tail_vt($0, UInt(rows), 65_536, $1)
+    (gridSize ?? queueGrid).flatMap { grid in
+      unsafe readText { unsafe ghostty_surface_read_screen_tail_vt($0, UInt(grid.rows), 65_536, $1) }
     }
   }
   /// The visible screen as plain text, one line per row with trailing spaces trimmed.
   public func visibleText() -> String {
     var sel = ghostty_selection_s()
-    sel.top_left = ghostty_point_s(
-      tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0)
-    sel.bottom_right = ghostty_point_s(
-      tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0)
+    sel.top_left = ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0)
+    sel.bottom_right = ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0)
     sel.rectangle = false
     return unsafe readText { unsafe ghostty_surface_read_text($0, sel, $1) } ?? ""
   }
@@ -487,9 +426,7 @@ public final class TerminalSurfaceController {
     lastError = message
     GhosttyRuntime.log(message)
   }
-  private func passText(
-    _ text: String, _ call: (ghostty_surface_t, UnsafePointer<CChar>, UInt) -> Void
-  ) {
+  private func passText(_ text: String, _ call: (ghostty_surface_t, UnsafePointer<CChar>, UInt) -> Void) {
     guard let surf = unsafe surface, !text.isEmpty else { return }
     text.withCString { unsafe call(surf, $0, UInt(text.utf8.count)) }
   }
@@ -497,24 +434,18 @@ public final class TerminalSurfaceController {
   @discardableResult
   public func perform(_ action: String) -> Bool {
     guard let surf = unsafe surface else { return false }
-    return action.withCString {
-      unsafe ghostty_surface_binding_action(surf, $0, UInt(action.utf8.count))
-    }
+    return action.withCString { unsafe ghostty_surface_binding_action(surf, $0, UInt(action.utf8.count)) }
   }
   /// Copies the selection to the system clipboard.
   public func copy() { perform("copy_to_clipboard") }
   /// Pastes the system clipboard into the program (bracketed when it asked for it).
   public func paste() { perform("paste_from_clipboard") }
   /// Pastes `text` as the program expects a paste.
-  public func paste(_ text: String) {
-    unsafe passText(text) { unsafe ghostty_surface_text($0, $1, $2) }
-  }
+  public func paste(_ text: String) { unsafe passText(text) { unsafe ghostty_surface_text($0, $1, $2) } }
   /// Selects the whole screen and scrollback.
   public func selectAll() { perform("select_all") }
   /// Whether text is selected.
-  public var hasSelection: Bool {
-    unsafe surface.map { unsafe ghostty_surface_has_selection($0) } ?? false
-  }
+  public var hasSelection: Bool { unsafe surface.map { unsafe ghostty_surface_has_selection($0) } ?? false }
   /// Opens the find bar, searching for the selected text when there is some.
   public func startSearch() {
     if search == nil { search = TerminalSearch(needle: "") }
@@ -536,9 +467,7 @@ public final class TerminalSurfaceController {
     search = nil
   }
   /// Sends committed text as if typed (accessory keys, dictation).
-  public func type(_ text: String) {
-    unsafe passText(text) { unsafe ghostty_surface_text_input($0, $1, $2) }
-  }
+  public func type(_ text: String) { unsafe passText(text) { unsafe ghostty_surface_text_input($0, $1, $2) } }
   /// Sends one key through Ghostty's encoder, so the program's keyboard modes apply.
   @discardableResult
   public func press(_ key: TerminalKey, modifiers: TerminalModifiers = []) -> Bool {
@@ -572,11 +501,8 @@ public final class TerminalSurfaceController {
   /// Clears ``lastError`` after the user saw it.
   public func clearError() { lastError = nil }
   func setPreedit(_ text: String?) {
-    if let text, !text.isEmpty {
-      unsafe passText(text) { unsafe ghostty_surface_preedit($0, $1, $2) }
-    } else if let surf = unsafe surface {
-      unsafe ghostty_surface_preedit(surf, nil, 0)
-    }
+    if let text, !text.isEmpty { unsafe passText(text) { unsafe ghostty_surface_preedit($0, $1, $2) } }
+    else if let surf = unsafe surface { unsafe ghostty_surface_preedit(surf, nil, 0) }
   }
   func sendKey(_ key: ghostty_input_key_s, text: String? = nil) {
     guard let surf = unsafe surface else { return }
@@ -593,10 +519,7 @@ public final class TerminalSurfaceController {
   }
   func imePoint() -> CGRect? {
     guard let surf = unsafe surface else { return nil }
-    var originX = 0.0
-    var originY = 0.0
-    var width = 0.0
-    var height = 0.0
+    var (originX, originY, width, height) = (0.0, 0.0, 0.0, 0.0)
     unsafe ghostty_surface_ime_point(surf, &originX, &originY, &width, &height)
     return CGRect(x: originX, y: originY, width: width, height: height)
   }
@@ -616,14 +539,9 @@ public final class TerminalSurfaceController {
     view.requestRender()
   }
 }
-
 #if os(macOS)
   /// Events from a command running on a local terminal surface.
-  public enum LocalTerminalEvent {
-    case title(String)
-    case exited(UInt32?)
-  }
-
+  public enum LocalTerminalEvent { case title(String), exited(UInt32?) }
   extension TerminalSurfaceController {
     /// Runs a shell script on an interactive PTY owned by this surface.
     public convenience init(
@@ -631,8 +549,7 @@ public final class TerminalSurfaceController {
     ) throws {
       let result = try LocalCommandResult()
       let script =
-        "(\n\(localScript)\n)\nresult=$?\n"
-        + "printf '%s\\n' \"$result\" > \(Self.quote(result.file.path))\nexit \"$result\""
+        "(\n\(localScript)\n)\nresult=$?\nprintf '%s\\n' \"$result\" > \(Self.quote(result.file.path))\nexit \"$result\""
       let command = "/bin/sh -lc " + Self.quote(script)
       try unsafe self.init(connection: nil, runtime: nil) { app, config in
         guard var local = unsafe config?.pointee else { return nil }
@@ -645,12 +562,8 @@ public final class TerminalSurfaceController {
         if case .exited = event { onEvent(.exited(result.exitCode())) } else { onEvent(event) }
       }
     }
-    private static func quote(_ text: String) -> String {
-      "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
+    private static func quote(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
   }
-
-  // macOS login can report zero to Ghostty even when its child fails; read the shell status file.
   private final class LocalCommandResult {
     let file: URL
     private let directory: URL
@@ -658,14 +571,10 @@ public final class TerminalSurfaceController {
     init() throws {
       directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
       file = directory.appending(path: "status")
-      try FileManager.default.createDirectory(
-        at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     }
     func exitCode() -> UInt32? {
-      do {
-        let text = try String(contentsOf: file, encoding: .utf8)
-        return UInt32(text.trimmingCharacters(in: .whitespacesAndNewlines))
-      } catch {
+      do { return UInt32(try String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) } catch {
         logger.notice("The terminal ended without a shell status: \(error.localizedDescription)")
         return nil
       }

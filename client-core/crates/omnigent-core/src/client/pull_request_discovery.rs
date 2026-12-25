@@ -2,7 +2,7 @@
 
 use super::pull_request_edits::{Capped, ReviewCandidate, decode_candidates};
 use super::pull_requests::PullRequestStatus;
-use super::requests::invalid_input;
+use super::requests::{invalid_input, malformed_detail};
 use super::workspace_pull_requests::method_missing;
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
@@ -13,9 +13,7 @@ use std::collections::HashSet;
 use url::Url;
 
 fn malformed(method: &str) -> SessionError {
-    SessionError::MalformedResponse {
-        detail: format!("{method} returned an invalid pull request result."),
-    }
+    malformed_detail(format!("{method} returned an invalid pull request result."))
 }
 
 fn identity(value: &str) -> Option<(&str, u64)> {
@@ -40,11 +38,8 @@ fn identity(value: &str) -> Option<(&str, u64)> {
 }
 
 pub_structs! {
-    #[derive(Clone, Debug, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "DiscoveredPullRequest"))] pub struct Candidate => "A provider-verified pull request summary, usable without opening the full detail." {
-        pub url: String => "Canonical provider URL.",
-        pub number: u64 => "Provider number.",
-        pub title: String => "Display title.",
-        pub status: PullRequestStatus => "Reported lifecycle.",
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "DiscoveredPullRequest"))] pub struct Candidate => "Provider-verified pull request summary." {
+        pub url: String, pub number: u64, pub title: String, pub status: PullRequestStatus,
     }
 }
 
@@ -69,16 +64,12 @@ impl Candidate {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestListStat"))] pub struct Stats => "Comparable statistics for one exact list entry." {
-        pub url: String => "Which provider URL was read.",
-        pub additions: Option<u64> => "Added lines.",
-        pub deletions: Option<u64> => "Removed lines.",
-        pub changed_files: Option<u64> => "Number of changed files.",
-        pub updated_at: Option<String> => "Provider-supplied last update time.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestListStat"))] pub struct Stats => "Diff stats for one pull request list entry." {
+        pub url: String, pub additions: Option<u64>, pub deletions: Option<u64>,
+        pub changed_files: Option<u64>, pub updated_at: Option<String>,
     }
-    #[derive(Clone, Debug, Eq, PartialEq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestEditorCompletion"))] pub struct Completion => "A reference or person the provider suggests at the Markdown caret." {
-        pub insert: String => "Text inserted into Markdown, with its prefix.",
-        pub title: String => "A readable name or PR title.",
+    #[derive(Clone, Debug, Eq, PartialEq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestEditorCompletion"))] pub struct Completion => "PR reference or mention suggestion." {
+        pub insert: String, pub title: String,
     }
 }
 
@@ -95,8 +86,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The exact PRs the provider found for the workspace branch.
-    /// # Errors
-    /// The branch is invalid, the host does not offer discovery, or its response is unreadable.
     pub async fn branch_pull_requests(
         &self,
         session: &str,
@@ -122,8 +111,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Look up an explicit provider reference and verify its identity.
-    /// # Errors
-    /// The host lacks the method, or the reference or returned identity is invalid.
     pub async fn lookup_pull_request(
         &self,
         session: &str,
@@ -146,8 +133,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Gets diff sizes and update dates for a bounded group of PRs on the same host.
-    /// # Errors
-    /// A request or response names an invalid PR or a different host.
     pub async fn pull_request_list_stats(
         &self,
         session: &str,
@@ -185,8 +170,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Searches PR references or mentionable people in the displayed PR’s repository.
-    /// # Errors
-    /// The host is unavailable, the input is too long, or the response has the wrong kind.
     pub async fn pull_request_completions(
         &self,
         session: &str,
@@ -249,8 +232,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Searches authorized repository users and teams for the active reviewer picker.
-    /// # Errors
-    /// The search was rejected or did not return a valid list.
     pub async fn search_pull_request_reviewers(
         &self,
         session: &str,

@@ -291,21 +291,21 @@ public import OmnigentUIComponents
   }
   /// The tabs whose content stays built.
   public func keptAlive(limit: Int = TabStore.keptAliveLimit) -> [AppTab] {
-    var places = KeptPlaces(conversations: limit)
-    var (kept, owners) = (Set<String>(), Set<String>())
+    var (remaining, kept, owners) = (limit, Set<String>(), Set<String>())
     if let sessionID = currentSessionID, let group = groups[sessionID] {
       owners.insert(sessionID)
       for tab in group.shownTabs {
         kept.insert(tab.id)
-        places.take(tab.content)
+        if tab.content.isConversation, remaining > 0 { remaining -= 1 }
       }
     }
-    if !places.isFull {
+    if remaining > 0 {
       let live = liveSessionIDs
-      for recent in recentTabs where !places.isFull {
+      for recent in recentTabs where remaining > 0 {
         guard !kept.contains(recent.id), live.contains(recent.sessionID),
-          let tab = groups[recent.sessionID]?.tab(recent.id), places.take(tab.content)
+          let tab = groups[recent.sessionID]?.tab(recent.id), tab.content.isConversation
         else { continue }
+        remaining -= 1
         owners.insert(recent.sessionID)
         kept.insert(tab.id)
       }
@@ -606,22 +606,6 @@ extension SessionTabGroups {
   func renameGrid(_ id: String, to name: String) {
     if let account = gridAccount {
       gridLibrary.update(id, in: account) { $0.name = name.trimmedNonEmpty }
-    }
-  }
-}
-
-struct KeptPlaces {
-  private var conversations: Int
-  init(conversations: Int) { self.conversations = conversations }
-  var isFull: Bool { conversations <= 0 }
-  @discardableResult
-  mutating func take(_ content: AppTabContent) -> Bool {
-    switch content {
-    case .chat, .sideChat, .sideChatSession, .subagent:
-      guard conversations > 0 else { return false }
-      conversations -= 1
-      return true
-    default: return false
     }
   }
 }

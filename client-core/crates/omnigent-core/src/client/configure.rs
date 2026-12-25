@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::{Map, Value};
+use serde_json::{Value, json};
 
-use super::requests::{refused_write, uncertain, validate_identifier};
+use super::requests::{malformed_detail, refused_write, uncertain, validate_identifier};
 use super::sessions::{SessionSummary, SummaryStatus, decode_snapshot_value};
 use super::{ClientCore, ClientEvent, SessionError, lock};
 use crate::config::approval::approval_mode_menu;
@@ -61,15 +61,11 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// A fresh summary of `session_id` for the settings sheet.
-    /// # Errors
-    /// The read errors, and [`ConfigurationError::ChangedElsewhere`] when the session's metadata changed while the read was in flight (the newer cached state is kept).
     pub async fn configuration_snapshot(
         &self,
         session_id: &str,
     ) -> Result<SessionSummary, SessionError> {
-        let result = self.config_snapshot(session_id).await;
-        self.dispatch();
-        result
+        dispatch!(self, self.config_snapshot(session_id).await)
     }
 
     async fn config_snapshot(&self, session_id: &str) -> Result<SessionSummary, SessionError> {
@@ -81,7 +77,7 @@ impl<T: HttpTransport> ClientCore<T> {
         let summary = decoded
             .projection
             .summary(state.summaries.get(session_id))
-            .map_err(|detail| SessionError::MalformedResponse { detail })?;
+            .map_err(malformed_detail)?;
         Ok(Self::accept_configuration(&mut state, summary))
     }
 
@@ -95,15 +91,11 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// What `session_id` may switch to, its host, and (when the runner reported no models) the host's model preview.
-    /// # Errors
-    /// The snapshot, hosts and agents read errors; a `401` on the preview.
     pub async fn configuration_catalog(
         &self,
         session_id: &str,
     ) -> Result<ConfigurationCatalog, SessionError> {
-        let result = self.config_catalog(session_id).await;
-        self.dispatch();
-        result
+        dispatch!(self, self.config_catalog(session_id).await)
     }
 
     async fn config_catalog(&self, session_id: &str) -> Result<ConfigurationCatalog, SessionError> {
@@ -115,7 +107,7 @@ impl<T: HttpTransport> ClientCore<T> {
             .iter()
             .map(HarnessChoice::from_value)
             .collect::<Result<Vec<_>, String>>()
-            .map_err(|detail| SessionError::MalformedResponse { detail })?;
+            .map_err(malformed_detail)?;
         let mut seen = BTreeSet::new();
         let host_id = summary
             .configuration
@@ -189,8 +181,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Applies `edit` to `session_id`: model first, then effort, one `PATCH` each.
-    /// # Errors
-    /// [`SessionError::Busy`] while another change for the session is in flight; the guards ([`SessionError::ReadOnly`], [`SessionError::Archived`], [`SessionError::Busy`], [`SessionError::StreamNotReady`], [`ConfigurationError::Unavailable`]); the validation errors; [`SessionError::DeliveryUncertain`] (see the [module docs](self)); the read and write errors.
     pub async fn apply_configuration(
         &self,
         edit: &ConfigurationEdit,
@@ -306,21 +296,10 @@ impl<T: HttpTransport> ClientCore<T> {
         field: &str,
         value: Option<&str>,
     ) -> Result<SessionSummary, SessionError> {
-        let mut body = Map::new();
-        body.insert(
-            field.to_owned(),
-            Value::String(value.unwrap_or("default").to_owned()),
-        );
+        let body = json!({ field: value.unwrap_or("default") });
         let path = format!("/v1/sessions/{session_id}");
         let summary = self
-            .write_config_snapshot(
-                "PATCH",
-                &path,
-                session_id,
-                &Value::Object(body),
-                "PATCH",
-                true,
-            )
+            .write_config_snapshot("PATCH", &path, session_id, &body, "PATCH", true)
             .await?;
         let acknowledged = summary
             .configuration
@@ -337,8 +316,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Turns Smart Routing (the session's `cost_control_mode_override`) on or off with one `PATCH`.
-    /// # Errors
-    /// [`SessionError::Busy`] while another change is in flight; the guards (see [`Self::apply_configuration`]) against the session's cached row, when there is one; [`SessionError::StreamNotReady`]; [`SessionError::ReadOnly`] for the server's `403` and [`SessionError::SessionNotFound`] for its `404`; [`SessionError::DeliveryUncertain`] when the acknowledgement does not show the mode; the write errors.
     pub async fn set_smart_routing(
         &self,
         enabled: bool,
@@ -364,8 +341,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Switches `session_id` in place to the built-in agent `target_id`, keeping the session and its history.
-    /// # Errors
-    /// [`SessionError::Busy`], the guards, [`ConfigurationError::ChangedElsewhere`] when the selection moved, [`ConfigurationError::Unavailable`] for a target that cannot be switched to, and [`SessionError::DeliveryUncertain`] when the acknowledgement does not show the target.
     pub async fn switch_harness(
         &self,
         target_id: &str,
@@ -404,15 +379,13 @@ impl<T: HttpTransport> ClientCore<T> {
         baseline: &SessionConfiguration,
         session_id: &str,
     ) -> Result<SessionSummary, SessionError> {
-        let mut body = Map::new();
-        body.insert("agent_id".into(), Value::String(target.id.clone()));
         let path = format!("/v1/sessions/{session_id}/switch-agent");
         let updated = self
             .write_config_snapshot(
                 "POST",
                 &path,
                 session_id,
-                &Value::Object(body),
+                &json!({"agent_id": target.id}),
                 "switch",
                 false,
             )
@@ -432,8 +405,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Switches `session_id`'s live approval mode to `value`, through the harness's own field.
-    /// # Errors
-    /// [`SessionError::Busy`] while another change is in flight; [`SessionError::ReadOnly`] below owner level; [`SessionError::Archived`]; [`SessionError::StreamNotReady`]; [`ConfigurationError::Unavailable`] when the host is offline, the harness has no live switch, `value` is not switchable, or the harness landed on another mode (that mode is kept); [`SessionError::DeliveryUncertain`] when the acknowledgement shows no mode.
     pub async fn set_approval_mode(
         &self,
         value: &str,
@@ -474,18 +445,13 @@ impl<T: HttpTransport> ClientCore<T> {
                         menu.harness
                     ))
                 })?;
-            let mut body = Map::new();
-            body.insert(
-                menu.field.wire_name().to_owned(),
-                Value::String(value.to_owned()),
-            );
             let path = format!("/v1/sessions/{session_id}");
             let updated = self
                 .write_config_snapshot(
                     "PATCH",
                     &path,
                     session_id,
-                    &Value::Object(body),
+                    &json!({ menu.field.wire_name(): value }),
                     "PATCH",
                     true,
                 )

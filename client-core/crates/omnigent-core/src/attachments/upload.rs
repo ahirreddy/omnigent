@@ -14,38 +14,32 @@ pub const MAX_UPLOAD_RESPONSE_BYTES: usize = 64 * 1024;
 pub const MAX_BOUNDARY_LEN: usize = 70;
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct UploadedAttachment => "A file the server has stored, bound to the server, account and session it was uploaded to." {
-        pub server_url: Url => "Server base URL (including any mount path) the file was uploaded to.",
-        pub user_id: Option<String> => "Confirmed account the upload was made as; `None` on a local single-user server.",
-        pub session_id: String => "Session the file belongs to.",
-        pub id: String => "Server file id.",
-        pub filename: String => "Filename the server reported, or the requested one when it reported none.",
-        pub is_image: bool => "Referenced as `input_image` rather than `input_file`.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct UploadedAttachment { pub server_url: Url, pub user_id: Option<String>, pub session_id: String, pub id: String, pub filename: String, pub is_image: bool }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct UploadTarget { pub server_url: Url, pub session_id: String, pub user_id: Option<String> }
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum UploadUncertainty => "Why the outcome of an upload is unknown." {
-        #[error("{0}")] Transport(TransportError) => "The host got no response.",
-        #[error("the server redirected the upload (HTTP {status})")] Redirect { status: u16 => "The 3xx status." } => "The server answered with a redirect, which is never followed.",
-        #[error("unexpected upload status HTTP {status}")] UnexpectedStatus { status: u16 => "The status." } => "A status that neither confirms nor rejects the upload (5xx, or a 2xx other than 201).",
-        #[error("upload acknowledgement is {len} bytes, over the {MAX_UPLOAD_RESPONSE_BYTES}-byte limit")] BodyTooLarge { len: usize => "Body length." } => "The acknowledgement body exceeds [`MAX_UPLOAD_RESPONSE_BYTES`].",
-        #[error("malformed upload acknowledgement: {message}")] MalformedBody { message: String => "What was wrong." } => "The acknowledgement is not the expected JSON.",
-        #[error("upload acknowledgement has an invalid file id {id:?}")] InvalidFileId { id: String => "The id as returned." } => "The returned file id is not an identifier.",
-        #[error("upload acknowledgement names session {returned:?}")] SessionMismatch { returned: String => "The session id as returned." } => "The acknowledgement names another session.",
-        #[error("upload acknowledgement has an empty filename")] EmptyFilename => "Neither the server nor the request had a filename.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum UploadUncertainty {
+        #[error("{0}")] Transport(TransportError),
+        #[error("the server redirected the upload (HTTP {status})")] Redirect { status: u16 },
+        #[error("unexpected upload status HTTP {status}")] UnexpectedStatus { status: u16 },
+        #[error("upload acknowledgement is {len} bytes, over the {MAX_UPLOAD_RESPONSE_BYTES}-byte limit")] BodyTooLarge { len: usize },
+        #[error("malformed upload acknowledgement: {message}")] MalformedBody { message: String },
+        #[error("upload acknowledgement has an invalid file id {id:?}")] InvalidFileId { id: String },
+        #[error("upload acknowledgement names session {returned:?}")] SessionMismatch { returned: String },
+        #[error("upload acknowledgement has an empty filename")] EmptyFilename,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum UploadError => "A failed upload, or a reference that cannot be sent." {
-        #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String => "The rejected value." } => "A session or file id is not an identifier. Nothing was sent.",
-        #[error("invalid multipart boundary {boundary:?}")] InvalidBoundary { boundary: String => "The rejected boundary." } => "The injected multipart boundary is not a valid RFC 2046 boundary. Nothing was sent.",
-        #[error("the file contains the multipart boundary")] BoundaryInBody => "The file contains the boundary delimiter; build the request again with another boundary.",
-        #[error("not signed in")] Unauthorized => "HTTP 401. The caller must drop the connection and ask for sign-in again.",
-        #[error("not allowed to upload to this session")] Forbidden => "HTTP 403.",
-        #[error("upload rejected with HTTP {status}")] Rejected { status: u16 => "The status." } => "Any other 4xx: the server definitely did not store the file (for example 413 or 415).",
-        #[error("could not reach the server ({0})")] Unreachable(TransportError) => "No connection to the server was made, so the file was not sent; uploading again is safe.",
-        #[error("upload confirmation was lost and the file may already be stored; automatic retry is disabled: {0}")] Uncertain(UploadUncertainty) => "The file may or may not be stored. Do not retry automatically.",
-        #[error("a message can carry at most {MAX_FILES_PER_DRAFT} attachments, not {count}")] TooManyAttachments { count: usize => "Attachments offered." } => "More attachments than one message may carry.",
-        #[error("these attachments belong to a different session or server")] WrongSession => "An attachment belongs to another session, server or account.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum UploadError {
+        #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String },
+        #[error("invalid multipart boundary {boundary:?}")] InvalidBoundary { boundary: String },
+        #[error("the file contains the multipart boundary")] BoundaryInBody,
+        #[error("not signed in")] Unauthorized,
+        #[error("not allowed to upload to this session")] Forbidden,
+        #[error("upload rejected with HTTP {status}")] Rejected { status: u16 },
+        #[error("could not reach the server ({0})")] Unreachable(TransportError),
+        #[error("upload confirmation was lost and the file may already be stored; automatic retry is disabled: {0}")] Uncertain(UploadUncertainty),
+        #[error("a message can carry at most {MAX_FILES_PER_DRAFT} attachments, not {count}")] TooManyAttachments { count: usize },
+        #[error("these attachments belong to a different session or server")] WrongSession,
     }
 }
 
@@ -54,14 +48,6 @@ impl UploadError {
     #[must_use]
     pub const fn is_uncertain(&self) -> bool {
         matches!(self, Self::Uncertain(_))
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct UploadTarget => "The server, account and session an upload goes to." {
-        pub server_url: Url => "Server base URL, including any mount path. Its query and fragment are not used.",
-        pub session_id: String => "Session to upload into.",
-        pub user_id: Option<String> => "The connection's confirmed account; `None` on a local single-user server.",
     }
 }
 

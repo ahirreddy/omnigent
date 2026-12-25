@@ -8,20 +8,15 @@ use crate::auth::endpoint::{ADMIN_VIEW_OFF_COOKIE, ServerEndpoint};
 use crate::auth::hosted::{ConnectedServer, HostedConnection};
 use crate::deeplink::percent_decoded;
 use crate::http::{HttpHeader, HttpRequest, HttpTransport};
-use crate::macros::pub_enums;
 
-pub_enums! {
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PairedRequestKind => "The transport that will execute an authorized request on the Mac." {
-        Http => "A finite HTTP response.",
-        EventStream => "A session event stream.",
-        WebSocket => "Session updates, a terminal, or a session's Chrome stream.",
+client_enums! {
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PairedRequestKind => "Transport for a paired workspace request." {
+        Http, EventStream, WebSocket,
     }
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Confirms the paired account with the server through the Mac's transport.
-    /// # Errors
-    /// Returns the same identity and transport failures as a direct connection.
     pub async fn connect_paired_workspace(
         &self,
         endpoint: ServerEndpoint,
@@ -29,14 +24,10 @@ impl<T: HttpTransport> ClientCore<T> {
         single_user: bool,
     ) -> Result<ConnectedServer, SessionError> {
         let connection = HostedConnection::paired(endpoint, user_id, single_user)?;
-        let result = self.run_connect(connection, None).await;
-        self.dispatch();
-        result
+        dispatch!(self, self.run_connect(connection, None).await)
     }
 
     /// Pins an invitation to this live connection.
-    /// # Errors
-    /// Returns an error if this direct connection no longer belongs to the selected account.
     pub fn paired_workspace_generation(&self, account_id: &str) -> Result<u64, SessionError> {
         let state = lock(&self.state);
         sharing_connection(&state, account_id)?;
@@ -44,8 +35,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Builds an upstream request for the Mac transport, with this generation's live credential.
-    /// # Errors
-    /// Rejects a replaced connection or a request outside the paired workspace contract.
     pub fn prepare_paired_workspace_request(
         &self,
         account_id: &str,
@@ -195,57 +184,24 @@ fn query_allowed(path: &[&str], name: &str, value: &str) -> bool {
         "scope" => (path == ["agents"] && value == "user") || value == "workspace",
         super::SLICE_KEY_QUERY => is_identifier(value),
         "type" => matches!(path, ["sessions", _, "items"]) && value == "message",
-        _ => matches!(
-            name,
-            "limit"
-                | "after"
-                | "before"
-                | "order"
-                | "sort_by"
-                | "include_archived"
-                | "visibility"
-                | "kind"
-                | "expand_families"
-                | "project"
-                | "pinned"
-                | "folder"
-                | "search_query"
-                | "search_scope"
-                | "include_items"
-                | "include_usage"
-                | "include_liveness"
-                | "include_live_status"
-                | "refresh_state"
-                | "status"
-                | "agent_name"
-                | "agent_id"
-                | "download"
-                | "read_only"
-                | "since"
-                | "since_seq"
-                | "q"
-                | "include"
-                | "exclude"
-                | "case_sensitive"
-                | "regex"
+        _ => is_any!(name;
+            "limit", "after", "before", "order", "sort_by", "include_archived", "visibility",
+            "kind", "expand_families", "project", "pinned", "folder", "search_query",
+            "search_scope", "include_items", "include_usage", "include_liveness",
+            "include_live_status", "refresh_state", "status", "agent_name", "agent_id",
+            "download", "read_only", "since", "since_seq", "q", "include", "exclude",
+            "case_sensitive", "regex"
         ),
     }
 }
 
 fn forwarded_header(header: &HttpHeader) -> bool {
     !header.value.chars().any(char::is_control)
-        && matches!(
-            header.name.to_ascii_lowercase().as_str(),
-            "content-type"
-                | "accept"
-                | "range"
-                | "if-match"
-                | "last-event-id"
-                | "connect-protocol-version"
-                | "x-omnigent-timezone"
-                | "x-omnigent-background-session-titles"
-                | "x-omnigent-hold-when-host-offline"
-                | "x-omnigent-codex-goal-read"
+        && is_any!(header.name.to_ascii_lowercase().as_str();
+            "content-type", "accept", "range", "if-match", "last-event-id",
+            "connect-protocol-version", "x-omnigent-timezone",
+            "x-omnigent-background-session-titles", "x-omnigent-hold-when-host-offline",
+            "x-omnigent-codex-goal-read"
         )
 }
 
@@ -316,47 +272,23 @@ fn http_route_allowed(method: &str, path: &[&str]) -> bool {
 fn session_route_allowed(method: &str, tail: &[&str]) -> bool {
     match (method, tail) {
         ("GET" | "PATCH", [])
-        | (
-            "GET",
-            [
-                "items"
-                | "agent"
-                | "native_queue"
-                | "native_submission_modes"
-                | "child_sessions"
-                | "side_chats"
-                | "agent_costs"
-                | "journal"
-                | "pull-requests"
-                | "comments",
-            ]
-            | ["resources", "environments"],
-        )
+        | ("GET", ["resources", "environments"])
         | ("GET" | "PUT" | "DELETE", ["codex_goal"])
         | ("PATCH", ["codex_goal", "status"])
         | ("PUT", ["read-state"])
-        | ("GET" | "POST", ["resources", "files" | "terminals"])
-        | (
-            "POST",
-            ["events" | "fork" | "rewind" | "side_chats" | "switch-agent"]
-            | [
-                "workspace",
-                super::workspace_connect::SERVICE,
-                "GetCapabilities"
-                | "ListDirectory"
-                | "StatPath"
-                | "SearchFiles"
-                | "SearchText"
-                | "ReadFile"
-                | "ResolveWorkingCopyBase"
-                | "ListWorkingCopyChanges"
-                | "ReadBaseFile"
-                | "ReadLinkText"
-                | "ListRepositoryRefs"
-                | "ListBranchCommits"
-                | "ResolveRepositoryContext",
-            ],
-        ) => true,
+        | ("GET" | "POST", ["resources", "files" | "terminals"]) => true,
+        ("GET", [segment]) => is_any!(*segment;
+            "items", "agent", "native_queue", "native_submission_modes", "child_sessions",
+            "side_chats", "agent_costs", "journal", "pull-requests", "comments"
+        ),
+        ("POST", [segment]) => {
+            is_any!(*segment; "events", "fork", "rewind", "side_chats", "switch-agent")
+        }
+        ("POST", ["workspace", super::workspace_connect::SERVICE, rpc]) => is_any!(*rpc;
+            "GetCapabilities", "ListDirectory", "StatPath", "SearchFiles", "SearchText",
+            "ReadFile", "ResolveWorkingCopyBase", "ListWorkingCopyChanges", "ReadBaseFile",
+            "ReadLinkText", "ListRepositoryRefs", "ListBranchCommits", "ResolveRepositoryContext"
+        ),
         ("GET", ["items", item, "images", index]) => {
             item.len() <= 256 && is_identifier(item) && index.parse::<usize>().is_ok()
         }

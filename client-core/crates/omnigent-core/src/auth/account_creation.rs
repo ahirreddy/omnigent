@@ -11,10 +11,7 @@ use crate::http::{HttpHeader, HttpRequest, HttpResponse};
 use crate::macros::pub_enums;
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum AccountCreation => "The account to create." {
-        FirstAdmin => "The first administrator, on a server that reported `needs_setup`.",
-        Invited { invite: String => "The token from the invite link (`/register?invite=<token>`)." } => "An invited user, with the invite token.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum AccountCreation { FirstAdmin, Invited { invite: String } }
 }
 
 /// `POST /auth/setup` or `POST /auth/register` with the JSON body the server expects.
@@ -85,8 +82,11 @@ fn is_token(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::accounts::credential_from_login;
-    use crate::auth::testing::{body_text, header};
+    use crate::auth::{
+        accounts::credential_from_login,
+        testing::{body_text, header},
+    };
+    use crate::testing::eqs;
     use serde_json::Value;
 
     #[test]
@@ -99,47 +99,33 @@ mod tests {
         let ep = ServerEndpoint::new("https://h.example.com/omnigent").unwrap();
         let pw = SecretString::new("pw");
         let setup = creation_request(&ep, &AccountCreation::FirstAdmin, "admin", &pw).unwrap();
-        assert_eq!(setup.url, "https://h.example.com/omnigent/auth/setup");
-        assert_eq!(header(&setup, "Authorization"), None);
-        let sb: Value = serde_json::from_str(&body_text(&setup)).unwrap();
-        assert_eq!(sb, json!({"username": "admin", "password": "pw"}));
-        let inv = AccountCreation::Invited {
-            invite: "abc_1".into(),
-        };
-        let reg = creation_request(&ep, &inv, "bob", &pw).unwrap();
-        assert_eq!(reg.url, "https://h.example.com/omnigent/auth/register");
-        let rb: Value = serde_json::from_str(&body_text(&reg)).unwrap();
-        assert_eq!(
-            rb,
-            json!({"invite": "abc_1", "username": "bob", "password": "pw"})
-        );
+        let reg = creation_request(
+            &ep,
+            &AccountCreation::Invited {
+                invite: "abc_1".into(),
+            },
+            "bob",
+            &pw,
+        )
+        .unwrap();
         let ok = resp(
             200,
             r#"{"token":"tok","expires_in":60,"user":{"id":"admin"}}"#,
         );
         check_creation_response(&ok).unwrap();
-        assert_eq!(
-            credential_from_login(&ok.body, 1_000)
-                .unwrap()
-                .expires_at_ms,
-            61_000
-        );
-        let refused = HostedAuthError::AccountRefused {
-            status: 409,
-            reason: Some("taken".into()),
-        };
-        assert_eq!(
-            check_creation_response(&resp(409, r#"{"error":"taken"}"#)),
-            Err(refused)
-        );
-        assert_eq!(
-            check_creation_response(&resp(500, "{}")),
-            Err(HostedAuthError::HttpStatus { status: 500 })
-        );
         let tok = "Zm9v_YmFy-0123456789abcdefghijklmnopqrstuvw";
-        assert_eq!(invite_token(&format!("  {tok}\n")).as_deref(), Some(tok));
-        let link = format!("https://h.example.com/omnigent/register?invite={tok}");
-        assert_eq!(invite_token(&link).as_deref(), Some(tok));
+        eqs! {
+            setup.url => "https://h.example.com/omnigent/auth/setup";
+            header(&setup, "Authorization") => None;
+            serde_json::from_str::<Value>(&body_text(&setup)).unwrap() => json!({"username": "admin", "password": "pw"});
+            reg.url => "https://h.example.com/omnigent/auth/register";
+            serde_json::from_str::<Value>(&body_text(&reg)).unwrap() => json!({"invite": "abc_1", "username": "bob", "password": "pw"});
+            credential_from_login(&ok.body, 1_000).unwrap().expires_at_ms => 61_000;
+            check_creation_response(&resp(409, r#"{"error":"taken"}"#)) => Err(HostedAuthError::AccountRefused { status: 409, reason: Some("taken".into()) });
+            check_creation_response(&resp(500, "{}")) => Err(HostedAuthError::HttpStatus { status: 500 });
+            invite_token(&format!("  {tok}\n")).as_deref() => Some(tok);
+            invite_token(&format!("https://h.example.com/omnigent/register?invite={tok}")).as_deref() => Some(tok);
+        }
         let too_long = "a".repeat(129);
         for bad in [
             "",

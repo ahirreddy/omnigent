@@ -8,7 +8,6 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 struct AddMenu {
   let canAttach: Bool
   let extras: ComposerExtraActions
@@ -17,7 +16,6 @@ struct AddMenu {
   let paste: ([NSItemProvider]) -> Void
   var queue: (@MainActor () -> Void)?
   var queueEnabled = false
-
   static func makeView(in context: NativeViewContext, source: @escaping () -> Self?) -> NativeView {
     let trigger = contentMenu("Add", symbol: "plus", in: context) {
       source()?.entries(in: context) ?? []
@@ -25,44 +23,59 @@ struct AddMenu {
     trigger.explain("Add files, images and more")
     return trigger.named("composer-add")
   }
-
   private func entries(in context: NativeViewContext) -> [TabMenuEntry] {
     var entries: [TabMenuEntry] =
       queue.map { run in
-        [.action(.init(title: "Queue after this turn", symbol: "text.append", enabled: queueEnabled, run: run)), .divider]
+        [
+          .action(
+            .init(
+              title: "Queue after this turn", symbol: "text.append", enabled: queueEnabled, run: run
+            )), .divider,
+        ]
       } ?? []
     entries += [
-      .action(.init(title: "Files and images…", symbol: "paperclip", enabled: canAttach, run: chooseFiles)),
-      .action(.init(title: "Photos…", symbol: "photo.on.rectangle", enabled: canAttach, run: choosePhotos)),
-      .action(.init(title: "Paste", symbol: "doc.on.clipboard", enabled: canAttach) {
-        ComposerPlatform.pasteFromGeneralPasteboard(paste)
-      }),
+      .action(
+        .init(title: "Files and images…", symbol: "paperclip", enabled: canAttach, run: chooseFiles)
+      ),
+      .action(
+        .init(title: "Photos…", symbol: "photo.on.rectangle", enabled: canAttach, run: choosePhotos)
+      ),
+      .action(
+        .init(title: "Paste", symbol: "doc.on.clipboard", enabled: canAttach) {
+          ComposerPlatform.pasteFromGeneralPasteboard(paste)
+        }),
     ]
     var session: [TabMenuEntry] = []
     if let run = extras.newSideChat {
-      session.append(.action(.init(title: "Start a new side chat", symbol: "bubble.left.and.bubble.right", run: run)))
+      session.append(
+        .action(
+          .init(title: "Start a new side chat", symbol: "bubble.left.and.bubble.right", run: run)))
     }
-    if let run = extras.setGoal { session.append(.action(.init(title: "Goal", symbol: "target", run: run))) }
+    if let run = extras.setGoal {
+      session.append(.action(.init(title: "Goal", symbol: "target", run: run)))
+    }
     if let run = extras.togglePlan {
-      session.append(.action(.init(title: "Plan", symbol: extras.isPlanOn ? "checkmark" : "checklist", run: run)))
+      session.append(
+        .action(.init(title: "Plan", symbol: extras.isPlanOn ? "checkmark" : "checklist", run: run))
+      )
     }
     if let source = extras.runWorkflow {
       session.append(
-        .action(.init(title: "Run a workflow…", symbol: "flowchart", identifier: "composer-run-workflow") {
-          context.presentSheet("Run a workflow", size: .init(width: 560, height: 520), showsDone: false) {
-            RunWorkflowSheet(source: source, close: $0.dismiss).makeView(in: $0)
-          }
-        }))
+        .action(
+          .init(title: "Run a workflow…", symbol: "flowchart", identifier: "composer-run-workflow")
+          {
+            context.presentSheet(
+              "Run a workflow", size: .init(width: 560, height: 520), showsDone: false
+            ) { RunWorkflowSheet(source: source, close: $0.dismiss).makeView(in: $0) }
+          }))
     }
     return session.isEmpty ? entries : entries + [.divider] + session
   }
 }
-
 struct HostChip {
   let hosts: ComposerHosts
   let actions: ComposerExtraActions
   var showsName = true
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let selected = hosts.selected
     let online = selected?.isOnline == true
@@ -71,7 +84,8 @@ struct HostChip {
     line.append(contentIcon(selected?.kind == .cloud ? "cloud" : "laptopcomputer", size: 14))
     if showsName, !hosts.isLocked, let name = selected?.name {
       let label = contentLabel(name, font: context.font(.callout), color: .secondaryText, lines: 1)
-      line.append(label, fixed: min(Theme.Control.serverNameWidth, label.contentSizeThatFits().width))
+      line.append(
+        label, fixed: min(Theme.Control.serverNameWidth, label.contentSizeThatFits().width))
     }
     line.append(
       contentIcon(
@@ -83,13 +97,13 @@ struct HostChip {
       description + (hosts.isLocked ? ". The host can't change once the session starts" : ""))
     return ComposerMenuFace(line, trigger: trigger.named("composer-host"))
   }
-
   private func entries(in context: NativeViewContext) -> [TabMenuEntry] {
     func buttons(_ list: [ComposerHost]) -> [TabMenuEntry] {
       list.map { host in
-        .action(.init(title: host.name, symbol: host.id == hosts.selectedID ? "checkmark" : nil) {
-          actions.selectHost?(host)
-        })
+        .action(
+          .init(title: host.name, symbol: host.id == hosts.selectedID ? "checkmark" : nil) {
+            actions.selectHost?(host)
+          })
       }
     }
     let cloud = buttons(hosts.hosts.filter { $0.kind == .cloud && $0.isOnline })
@@ -109,7 +123,6 @@ struct HostChip {
     return result
   }
 }
-
 struct ComposerTrayView {
   let tray: ComposerTray
   let context: ExecutionContext?
@@ -118,30 +131,28 @@ struct ComposerTrayView {
   var hasLeadingItems: Bool {
     context != nil || tray.directory != nil || tray.branch != nil || tray.pullRequest != nil
   }
-
   func makeView(in values: NativeViewContext) -> ComposerStatus {
     let status = ComposerStatus(.tray)
     update(status, in: values)
     return status
   }
-
   func update(_ status: ComposerStatus, in values: NativeViewContext) {
     status.apply(
       ComposerViewState(tray: tray, context: context), actions: .init(send: {}, extras: actions),
       in: values, isEditable: values.isEnabled, details: showsContextDetails
     ) { row(status, in: values) }
   }
-
   private func row(_ status: ComposerStatus, in values: NativeViewContext) -> NativeView {
     let row = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .center)
     if hasLeadingItems {
       row.append(chip(leadingItems(status, in: values), in: values), share: 1)
-    } else { row.appendSpace() }
+    } else {
+      row.appendSpace()
+    }
     if !tray.indicators.isEmpty { row.append(chip(status.indicators, in: values)) }
     if tray.contextFraction != nil { row.append(chip(status.usage, in: values)) }
     return row.named("composer-tray")
   }
-
   private func chip(_ content: NativeView, in values: NativeViewContext) -> NativeView {
     let chip = NativeStack(
       .horizontal,
@@ -150,7 +161,6 @@ struct ComposerTrayView {
     chip.backdrop = ThemeBackdrop(.glass(), in: values, radius: 16)
     return chip
   }
-
   func leadingItems(_ status: ComposerStatus, in values: NativeViewContext) -> NativeView {
     let row = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .center)
     if let context {
@@ -175,7 +185,6 @@ struct ComposerTrayView {
     if tray.pullRequest != nil { row.append(status.requests) }
     return row
   }
-
   static func contextUsage(
     _ fraction: Double, tokens: ContextTokens?, showsPercent: Bool, in values: NativeViewContext
   ) -> NativeView {
@@ -194,16 +203,16 @@ struct ComposerTrayView {
     row.describeContent("Context used, \(percent) percent")
     return row.named("composer-context-usage")
   }
-
   static func contextHelp(_ fraction: Double, tokens: ContextTokens?) -> String {
     let percent = "\(Int((fraction * 100).rounded()))% context used"
     guard let tokens else { return percent }
-    let compact = IntegerFormatStyle<Int>.number.notation(.compactName)
-      .precision(.fractionLength(0...1)).locale(Locale(identifier: "en_US"))
-    return "\(percent) \u{00B7} \(tokens.used.formatted(compact)) / \(tokens.window.formatted(compact)) tokens"
+    let compact = IntegerFormatStyle<Int>.number.notation(.compactName).precision(
+      .fractionLength(0...1)
+    ).locale(Locale(identifier: "en_US"))
+    return
+      "\(percent) \u{00B7} \(tokens.used.formatted(compact)) / \(tokens.window.formatted(compact)) tokens"
   }
 }
-
 struct ComposerControlParts {
   let state: ComposerViewState
   let actions: ComposerActions
@@ -219,9 +228,10 @@ struct ComposerControlParts {
   let perform: (ComposerSendIntent) -> Void
   var pillDictate: (@MainActor () -> Void)?
   var showsSendChord = false
-
   var addMenu: AddMenu? {
-    let (attaches, extras) = (state.acceptsAttachments && actions.addAttachments != nil, actions.extras)
+    let (attaches, extras) = (
+      state.acceptsAttachments && actions.addAttachments != nil, actions.extras
+    )
     let offersQueue =
       state.isRunning && state.canQueueWhileRunning && rules.intent != .send
       && (extras.submitToHarness != nil || extras.queueDraft != nil)
@@ -235,17 +245,17 @@ struct ComposerControlParts {
       choosePhotos: { isPickingPhotos = true }, paste: loadProviders, queue: queueAction,
       queueEnabled: rules.blockedReason(for: .queue) == nil)
   }
-
   func approvals(in context: NativeViewContext, collapsed: Bool) -> NativeApprovalMenu? {
     guard let modes = state.approvalModes else { return nil }
     let fullAccess = modes.selected?.risk == .fullAccess
     if context.showsApprovalsInSessionToolbar && !(context.usesPhonePortraitComposer && fullAccess)
-    { return nil }
+    {
+      return nil
+    }
     let compact = collapsed || context.usesPhonePortraitComposer || context.layoutWidth == .compact
     return NativeApprovalMenu(
       modes: modes, style: .touch(compact: compact), select: actions.extras.selectApprovalMode)
   }
-
   func inputActions(
     pill: Bool, collapsed: Bool, startCard: Bool = false, in context: NativeViewContext
   ) -> ComposerActionGroup {
@@ -264,21 +274,16 @@ struct ComposerControlParts {
       beforeSend: !pill || startCard,
       spacing: collapsed ? Theme.Spacing.tiny : Theme.Spacing.extraSmall)
     return ComposerSendControls(
-      state: state, rules: rules, hasDraft: hasDraft, perform: perform, interrupt: actions.interrupt,
-      editor: editor
+      state: state, rules: rules, hasDraft: hasDraft, perform: perform,
+      interrupt: actions.interrupt, editor: editor
     ).group(in: context)
   }
 }
-
 final class ComposerInputButtons {
-  private let group = NativeSlot(frame: .zero)
-  private let approval = NativeSlot(frame: .zero)
+  private let (group, approval) = (NativeSlot(frame: .zero), NativeSlot(frame: .zero))
   private let menus = ComposerMenuBindings()
-  private var add: AddMenu?
-  private var layout: Layout?
-  let lower = NativeSlot(frame: .zero)
-  let startFooter = NativeSlot(frame: .zero)
-
+  private var (add, layout): (AddMenu?, Layout?) = (nil, nil)
+  let (lower, startFooter) = (NativeSlot(frame: .zero), NativeSlot(frame: .zero))
   private struct Layout: Equatable {
     let style: ComposerBarStyle
     let configuration: ComposerConfiguration?
@@ -291,7 +296,6 @@ final class ComposerInputButtons {
     let collapsed: Bool
     let startCard: Bool
   }
-
   func apply(
     _ parts: ComposerControlParts, to pill: ComposerPillLayout, editing: ComposerEditing,
     folded: Bool, active: Bool
@@ -309,12 +313,13 @@ final class ComposerInputButtons {
     if let modes {
       approval.mount(
         modes, in: context.setting(\.isEnabled, parts.isEditable && modes.select != nil))
-    } else { approval.content = nil }
+    } else {
+      approval.content = nil
+    }
     menus.update(parts.actions)
     (add, pill.trailing.isHidden) = (parts.addMenu, cli && !touch && !active)
     let next = Layout(
-      style: ComposerBarStyle(context),
-      configuration: expanded ? parts.state.configuration : nil,
+      style: ComposerBarStyle(context), configuration: expanded ? parts.state.configuration : nil,
       hosts: expanded ? parts.state.hosts : nil, options: expanded ? .init(parts.actions) : nil,
       palette: cli ? context.cliPalette : nil, hasAdd: add != nil, hasApproval: modes != nil,
       editable: parts.isEditable, collapsed: single, startCard: editing.input.isStartCard)
@@ -337,7 +342,6 @@ final class ComposerInputButtons {
       placeControls(next, in: pill, context: context)
     }
   }
-
   private func placeControls(
     _ next: Layout, in pill: ComposerPillLayout, context: NativeViewContext
   ) {
@@ -351,16 +355,16 @@ final class ComposerInputButtons {
     if let palette = next.palette {
       pill.leading.content = context.cliMarker("›", color: palette.prompt)
       if next.hasAdd { line.append(addButton(in: context)) }
-    } else if next.hasAdd { pill.leading.content = addButton(in: context) }
+    } else if next.hasAdd {
+      pill.leading.content = addButton(in: context)
+    }
     if next.hasApproval { line.append(approval) }
     if touch { line.append(group) }
     pill.trailing.content = line
   }
-
   private func addButton(in context: NativeViewContext) -> NativeView {
     AddMenu.makeView(in: context) { [weak self] in self?.add }
   }
-
   private func expandedRow(_ layout: Layout, in context: NativeViewContext) -> NativeView {
     let row = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center)
     let (portrait, compact, actions) = (
@@ -370,25 +374,26 @@ final class ComposerInputButtons {
       context.showsModelInSessionToolbar
       ? nil
       : layout.configuration.map {
-        ConfigurationMenu(configuration: $0, actions: actions, isCompact: compact)
-          .makeView(in: context.setting(\.isEnabled, layout.editable))
+        ConfigurationMenu(configuration: $0, actions: actions, isCompact: compact).makeView(
+          in: context.setting(\.isEnabled, layout.editable))
       }
     if layout.hasAdd { row.append(addButton(in: context)) }
     if portrait, let configuration { row.append(configuration, share: 1) }
     if let hosts = layout.hosts, !hosts.isLocked {
       row.append(
-        HostChip(hosts: hosts, actions: actions.extras, showsName: !portrait && !compact)
-          .makeView(in: context))
+        HostChip(hosts: hosts, actions: actions.extras, showsName: !portrait && !compact).makeView(
+          in: context))
     }
     if layout.hasApproval { row.append(approval) }
     if !portrait, let configuration {
       row.append(configuration, share: 1)
-    } else if configuration == nil { row.appendSpace() }
+    } else if configuration == nil {
+      row.appendSpace()
+    }
     row.append(group)
     return row
   }
 }
-
 struct ComposerSendRules {
   let state: ComposerViewState
   let draft: String
@@ -398,7 +403,6 @@ struct ComposerSendRules {
   private var firstContentScalar: Unicode.Scalar? {
     draft.unicodeScalars.first { !CharacterSet.whitespacesAndNewlines.contains($0) }
   }
-
   var intent: ComposerSendIntent {
     let regular = ComposerSendIntent.resolve(
       isRunning: state.isRunning, canSteer: state.canSteer, hasQueue: !state.queue.isEmpty,
@@ -407,19 +411,19 @@ struct ComposerSendRules {
     if state.attachments.isEmpty, state.mentions.isEmpty, state.reviewComments.isEmpty {
       let nativeSlash =
         state.configuration?.harness?.hasSuffix("-native") == true && firstContentScalar == "/"
-        && draft.trimmingCharacters(in: .whitespacesAndNewlines)
-          .range(of: #"^/[A-Za-z0-9][\w:-]*(\s|$)"#, options: .regularExpression) != nil
+        && draft.trimmed.range(of: #"^/[A-Za-z0-9][\w:-]*(\s|$)"#, options: .regularExpression)
+          != nil
       if state.shellHint != nil || nativeSlash
         || ComposerTokens.command(in: draft, commands: state.slashCommands) != nil
-      { return .send }
+      {
+        return .send
+      }
     }
     return regular
   }
-
   var alternative: ComposerSendIntent? {
     intent.alternative(canSteer: state.canSteer, canQueue: offersQueue)
   }
-
   var sendBlockedReason: String? {
     if let reason = state.availability.reason { return reason }
     if state.quickAnswer != nil { return "Close the quick answer to send." }
@@ -435,25 +439,26 @@ struct ComposerSendRules {
       return "Resolve the attachments that failed."
     }
     if state.attachments.contains(where: { if case .uploading = $0.state { true } else { false } })
-    { return "Waiting for attachments to upload." }
+    {
+      return "Waiting for attachments to upload."
+    }
     if !state.sendsWithoutText, firstContentScalar == nil, state.attachments.isEmpty,
       state.mentions.isEmpty, state.quotes.isEmpty, state.reviewComments.isEmpty
-    { return state.purpose == .start ? "Enter a message to get started" : "Type a message." }
+    {
+      return state.purpose == .start ? "Enter a message to get started" : "Type a message."
+    }
     return nil
   }
-
   func blockedReason(for intent: ComposerSendIntent) -> String? {
     sendBlockedReason
       ?? (state.isRunning && intent == .queue && !state.canQueueWhileRunning
         ? "This harness hasn't reported support for queued follow-ups." : nil)
   }
-
   var hasContent: Bool {
     state.sendsWithoutText || !draft.isEmpty || !state.attachments.isEmpty
       || !state.mentions.isEmpty || !state.quotes.isEmpty || !state.reviewComments.isEmpty
   }
   var placeholder: String { prompts.full }
-
   var prompts: (full: String, compact: String?) {
     if let status = state.statusPlaceholder { return (status, nil) }
     if state.purpose == .session, let reason = state.availability.reason { return (reason, nil) }
@@ -470,16 +475,16 @@ struct ComposerSendRules {
     guard layout != .touch else { return (compact, nil) }
     return ("\(lead) \u{2014} \(keyHints)" + (state.isRunning ? ", Esc to stop" : ""), compact)
   }
-
   private var keyHints: String {
     let send = state.submitWithCommandReturn ? "\u{2318}\u{21B5}" : "\u{21B5}"
     let primary = "\(send) to \(Self.verb(intent))"
-    if let alternative { return "\(primary), \u{2325}\u{2318}\u{21B5} to \(Self.verb(alternative))" }
+    if let alternative {
+      return "\(primary), \u{2325}\u{2318}\u{21B5} to \(Self.verb(alternative))"
+    }
     guard intent == .send else { return primary }
     let newline = state.submitWithCommandReturn ? "\u{21B5}" : "\u{21E7}\u{21B5}"
     return "\(primary), \(newline) for a new line"
   }
-
   private static func verb(_ intent: ComposerSendIntent) -> String {
     switch intent {
     case .send: "send"
@@ -487,7 +492,6 @@ struct ComposerSendRules {
     case .queue: "queue for later"
     }
   }
-
   func title(for intent: ComposerSendIntent) -> String {
     switch intent {
     case .send: state.purpose == .start ? "Start session" : "Send"
@@ -496,7 +500,6 @@ struct ComposerSendRules {
     }
   }
 }
-
 extension DeliveryState {
   func acceptsSend(canQueue: Bool) -> Bool {
     switch self {
@@ -506,7 +509,6 @@ extension DeliveryState {
     }
   }
 }
-
 struct ComposerSendControls {
   let state: ComposerViewState
   let rules: ComposerSendRules
@@ -514,9 +516,9 @@ struct ComposerSendControls {
   let perform: (ComposerSendIntent) -> Void
   let interrupt: (@MainActor () -> Void)?
   var editor: ComposerEditorActions?
-
-  func makeView(in context: NativeViewContext) -> NativeView { group(in: context).makeView(in: context) }
-
+  func makeView(in context: NativeViewContext) -> NativeView {
+    group(in: context).makeView(in: context)
+  }
   func group(in context: NativeViewContext) -> ComposerActionGroup {
     let (layout, intent) = (context.composerLayoutStyle, rules.intent)
     let send =
@@ -532,7 +534,6 @@ struct ComposerSendControls {
       stop: stop, send: send, caption: layout == .card && state.isRunning ? intent.label : nil,
       perform: perform, interrupt: interrupt, editor: editor)
   }
-
   private func sendFace(_ intent: ComposerSendIntent, approveOwnsCommandReturn: Bool)
     -> ComposerActionFace
   {
@@ -554,11 +555,9 @@ struct ComposerSendControls {
       alternative: alternative)
   }
 }
-
 struct CommandNoticeView {
   let text: String
   let dismiss: (@MainActor () -> Void)?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let line = NativeStack(
       .horizontal, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium),
@@ -573,11 +572,9 @@ struct CommandNoticeView {
     return line.named("composer-command-notice")
   }
 }
-
 struct ConnectionNoticeRow {
   let notice: ComposerConnectionNotice
   let reconnect: (@MainActor () -> Void)?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let row = NativeStack(
       .horizontal, spacing: Theme.Spacing.small,
@@ -595,7 +592,6 @@ struct ConnectionNoticeRow {
     return row.named("composer-connection")
   }
 }
-
 struct ComposerShellHintRow {
   let hint: ComposerShellHint
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -608,12 +604,10 @@ struct ComposerShellHintRow {
     return line.named("composer-shell-mode-indicator")
   }
 }
-
 struct ReadOnlyComposerBar {
   let reason: String?
   var isCLI = false
   var fork: (@MainActor () -> Void)?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let band = NativeStack(insets: .init(horizontal: 0, vertical: ComposerBarMetrics.outerPadding))
     if isCLI {
@@ -654,11 +648,9 @@ struct ReadOnlyComposerBar {
     return band
   }
 }
-
 struct UnavailableComposerNotice {
   let reason: String
   let fork: (@MainActor () -> Void)?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let line = NativeStack(
       .horizontal, spacing: Theme.Spacing.small,
@@ -670,10 +662,8 @@ struct UnavailableComposerNotice {
     return line
   }
 }
-
 struct ForkToContinueButton {
   let action: @MainActor () -> Void
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let button = NativeButton(
       String(localized: "Fork to continue", locale: context.locale),

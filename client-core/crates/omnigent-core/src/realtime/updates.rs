@@ -16,9 +16,9 @@ pub const MAX_WATCHED_SESSIONS: usize = 500;
 pub const CLIENT_CLOSE_CODE: u16 = 1001;
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Error)] pub enum WatchError => "Why a watch set was refused." {
-        #[error("watching {requested} sessions exceeds the server limit of {limit}")] LimitExceeded { requested: usize => "Distinct ids requested.", limit: usize => "[`MAX_WATCHED_SESSIONS`]." } => "More distinct ids than the server would watch.",
-        #[error("invalid session id {id:?}")] InvalidSessionId { id: String => "The offending id." } => "An id that is empty or not `[A-Za-z0-9_-]+`.",
+    #[derive(Debug, Clone, PartialEq, Eq, Error)] pub enum WatchError {
+        #[error("watching {requested} sessions exceeds the server limit of {limit}")] LimitExceeded { requested: usize, limit: usize },
+        #[error("invalid session id {id:?}")] InvalidSessionId { id: String },
     }
 }
 
@@ -185,21 +185,17 @@ impl SessionRow {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Error)] pub enum UpdatesError => "Why an inbound frame could not be decoded." {
-        #[error("binary frame is not UTF-8 (valid up to byte {valid_up_to})")] NotUtf8 { valid_up_to: usize => "Bytes that were valid before the bad sequence." } => "A binary frame that is not UTF-8.",
-        #[error("frame is not JSON: {message}")] NotJson { message: String => "The decoder's message." } => "Not JSON.",
-        #[error("frame is not a JSON object with a string type")] MissingType => "Not a JSON object with a string `type`.",
-        #[error("{frame_type} frame has no {field} array")] MissingField { frame_type: String => "The frame type.", field: &'static str => "The missing key." } => "A known frame without its payload array.",
-        #[error("{frame_type} frame element {index} is invalid: {message}")] InvalidElement { frame_type: String => "The frame type.", index: usize => "The 0-based position in the array.", message: String => "What is wrong with it." } => "One element of a payload array is invalid.",
+    #[derive(Debug, Clone, PartialEq, Eq, Error)] pub enum UpdatesError {
+        #[error("binary frame is not UTF-8 (valid up to byte {valid_up_to})")] NotUtf8 { valid_up_to: usize },
+        #[error("frame is not JSON: {message}")] NotJson { message: String },
+        #[error("frame is not a JSON object with a string type")] MissingType,
+        #[error("{frame_type} frame has no {field} array")] MissingField { frame_type: String, field: &'static str },
+        #[error("{frame_type} frame element {index} is invalid: {message}")] InvalidElement { frame_type: String, index: usize, message: String },
     }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum UpdatesFrame => "One decoded server frame." {
-        Snapshot { rows: Vec<SessionRow> => "The rows." } => "The watched rows, sent once per `watch`.",
-        Changed { rows: Vec<SessionRow> => "The rows." } => "Rows that changed, including sessions discovered outside the watch set.",
-        Removed { ids: Vec<String> => "Their ids." } => "Watched sessions that were deleted or are no longer accessible.",
-        HostsChanged => "The host inventory changed: refetch `/v1/hosts`.",
-        ProjectsChanged => "The project list changed: refetch projects.",
-        Heartbeat => "Keepalive.",
-        Unknown { frame_type: String => "Its `type`.", raw: Map<String, Value> => "The whole frame." } => "A frame type this client does not know.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum UpdatesFrame {
+        Snapshot { rows: Vec<SessionRow> }, Changed { rows: Vec<SessionRow> },
+        Removed { ids: Vec<String> }, HostsChanged, ProjectsChanged, Heartbeat,
+        Unknown { frame_type: String, raw: Map<String, Value> },
     }
 }
 
@@ -295,11 +291,7 @@ fn decode_ids(frame_type: &str, value: Option<Value>) -> Result<Vec<String>, Upd
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct UpdatesConfig => "Tunables for [`SessionUpdates`]." {
-        pub retry: RetryConfig => "Reconnect policy.",
-        pub silence_timeout_ms: u64 => "Silence, in ms, after which the socket is presumed dead.",
-        pub stale_after_ms: u64 => "Silence, in ms, after which [`UpdatesInput::Resume`] replaces a live socket: it may have died while the device slept.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct UpdatesConfig { pub retry: RetryConfig, pub silence_timeout_ms: u64, pub stale_after_ms: u64 }
 }
 
 impl Default for UpdatesConfig {
@@ -313,51 +305,31 @@ impl Default for UpdatesConfig {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum UpdatesInput => "Inputs to [`SessionUpdates::handle`]." {
-        Start => "Start (or restart after `Stopped` or `Failed`) with a fresh backoff ramp.",
-        Resume => "The app is back (foreground, wake, network restored): what ended starts as with [`Self::Start`], a pending reconnect is made now, and a live socket silent for [`UpdatesConfig::stale_after_ms`] is replaced.",
-        Stop => "Stop and close the socket.",
-        ConnectFailed { attempt: AttemptId => "The attempt it was connecting.", error: TransportError => "The host's error." } => "[`super::WebSocketTransport::connect`] resolved `Err`.",
-        Opened { attempt: AttemptId => "The attempt the sink belongs to." } => "[`super::MessageSink::opened`].",
-        Message { attempt: AttemptId => "The attempt the sink belongs to.", message: SocketMessage => "The frame." } => "[`super::MessageSink::message`].",
-        Ended { attempt: AttemptId => "The attempt the sink belongs to.", end: SocketEnd => "How it ended." } => "[`super::MessageSink::ended`].",
-        SendFailed { attempt: AttemptId => "The attempt it was sent on.", error: TransportError => "The host's error." } => "[`super::WebSocketHandle::send_text`] for a [`UpdatesOutput::Send`] resolved `Err`.",
-        TimerFired { token: TimerToken => "Its token." } => "A timer scheduled with [`UpdatesOutput::ScheduleTimer`] fired.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum UpdatesInput {
+        Start, Resume, Stop,
+        ConnectFailed { attempt: AttemptId, error: TransportError },
+        Opened { attempt: AttemptId },
+        Message { attempt: AttemptId, message: SocketMessage },
+        Ended { attempt: AttemptId, end: SocketEnd },
+        SendFailed { attempt: AttemptId, error: TransportError },
+        TimerFired { token: TimerToken },
     }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum UpdatesOutput => "Work for the driver, returned in execution order." {
-        Connect { attempt: AttemptId => "The new attempt." } => "Build the upgrade request (with fresh credentials) and connect it with a sink for `attempt`.",
-        Send { attempt: AttemptId => "The attempt to send on.", text: String => "The frame text." } => "Send `text` on the socket for `attempt`.",
-        Close { attempt: AttemptId => "The attempt to close.", code: u16 => "The close code.", reason: String => "The close reason." } => "Close the socket for `attempt`, or cancel its handshake if it is still pending.",
-        ScheduleTimer { token: TimerToken => "The token to deliver.", delay_ms: u64 => "The delay from the current `now_ms`." } => "Deliver [`UpdatesInput::TimerFired`] with `token` after `delay_ms`.",
-        CancelTimer { token: TimerToken => "Its token." } => "The timer `token` is no longer needed.",
-        StateChanged { state: ConnectionState => "The new state." } => "The public connection state changed.",
-        Live { attempt: AttemptId => "The live attempt.", resumed: bool => "An earlier attempt was live: refetch the session list to recover discovery pushes missed while disconnected." } => "The first snapshot arrived on `attempt`.",
-        Frame { frame: UpdatesFrame => "The frame." } => "A server frame.",
-        DiscoveryNotWatched { ids: Vec<String> => "The sessions.", error: WatchError => "Why." } => "Sessions the server pushed could not join the watch set, so later changes to them will not arrive.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum UpdatesOutput {
+        Connect { attempt: AttemptId }, Send { attempt: AttemptId, text: String },
+        Close { attempt: AttemptId, code: u16, reason: String },
+        ScheduleTimer { token: TimerToken, delay_ms: u64 }, CancelTimer { token: TimerToken },
+        StateChanged { state: ConnectionState }, Live { attempt: AttemptId, resumed: bool },
+        Frame { frame: UpdatesFrame }, DiscoveryNotWatched { ids: Vec<String>, error: WatchError },
     }
 }
 
-#[derive(Debug, Clone)]
-struct SocketAttempt {
-    id: AttemptId,
-    opened: bool,
-    live_at_ms: Option<u64>,
-    last_activity_ms: u64,
-    watchdog: Option<TimerToken>,
-}
-
-/// Pure state machine for the session-updates socket.
-#[derive(Debug, Clone)]
-pub struct SessionUpdates<J> {
-    config: UpdatesConfig,
-    jitter: J,
-    ids: Ids,
-    retry: Retry,
-    state: ConnectionState,
-    watch: WatchSet,
-    attempt: Option<SocketAttempt>,
-    reconnect_timer: Option<TimerToken>,
-    ever_live: bool,
+pub_structs! {
+    #[derive(Debug, Clone)] struct SocketAttempt { id: AttemptId, opened: bool, live_at_ms: Option<u64>, last_activity_ms: u64, watchdog: Option<TimerToken> }
+    /// Pure state machine for the session-updates socket.
+    #[derive(Debug, Clone)] pub struct SessionUpdates<J> {
+        config: UpdatesConfig, jitter: J, ids: Ids, retry: Retry, state: ConnectionState,
+        watch: WatchSet, attempt: Option<SocketAttempt>, reconnect_timer: Option<TimerToken>, ever_live: bool,
+    }
 }
 
 impl<J: JitterSource> SessionUpdates<J> {
@@ -416,39 +388,36 @@ impl<J: JitterSource> SessionUpdates<J> {
             UpdatesInput::Start => self.start(now_ms, &mut out),
             UpdatesInput::Resume => self.resume(now_ms, &mut out),
             UpdatesInput::Stop => self.stop(&mut out),
-            UpdatesInput::ConnectFailed { attempt, error } => {
-                if self.is_current(attempt) {
-                    let error = LinkError::Connection(ConnectionFailure::Transport(error));
-                    self.lose(now_ms, error, false, &mut out);
-                }
+            UpdatesInput::ConnectFailed { attempt, error } if self.is_current(attempt) => {
+                self.lose(
+                    now_ms,
+                    LinkError::Connection(ConnectionFailure::Transport(error)),
+                    false,
+                    &mut out,
+                );
             }
-            UpdatesInput::Opened { attempt } => {
-                if self.is_current(attempt) {
-                    self.on_opened(now_ms, &mut out);
-                }
+            UpdatesInput::Opened { attempt } if self.is_current(attempt) => {
+                self.on_opened(now_ms, &mut out);
             }
-            UpdatesInput::Message { attempt, message } => {
-                if self.is_current(attempt) {
-                    self.on_message(now_ms, &message, &mut out);
-                }
+            UpdatesInput::Message { attempt, message } if self.is_current(attempt) => {
+                self.on_message(now_ms, &message, &mut out);
             }
-            UpdatesInput::Ended { attempt, end } => {
-                if self.is_current(attempt) {
-                    let error = match end {
-                        SocketEnd::Closed { code, reason } => {
-                            LinkError::SocketClosed { code, reason }
-                        }
-                        SocketEnd::HandshakeRejected { status } => LinkError::HttpStatus { status },
-                        SocketEnd::Failed(failure) => LinkError::Connection(failure),
-                    };
-                    self.lose(now_ms, error, false, &mut out);
-                }
+            UpdatesInput::Ended { attempt, end } if self.is_current(attempt) => {
+                let error = match end {
+                    SocketEnd::Closed { code, reason } => LinkError::SocketClosed { code, reason },
+                    SocketEnd::HandshakeRejected { status } => LinkError::HttpStatus { status },
+                    SocketEnd::Failed(failure) => LinkError::Connection(failure),
+                };
+                self.lose(now_ms, error, false, &mut out);
             }
-            UpdatesInput::SendFailed { attempt, error } => {
-                if self.is_current(attempt) {
-                    self.lose(now_ms, LinkError::SendFailed(error), true, &mut out);
-                }
+            UpdatesInput::SendFailed { attempt, error } if self.is_current(attempt) => {
+                self.lose(now_ms, LinkError::SendFailed(error), true, &mut out);
             }
+            UpdatesInput::ConnectFailed { .. }
+            | UpdatesInput::Opened { .. }
+            | UpdatesInput::Message { .. }
+            | UpdatesInput::Ended { .. }
+            | UpdatesInput::SendFailed { .. } => {}
             UpdatesInput::TimerFired { token } => self.on_timer(now_ms, token, &mut out),
         }
         out
@@ -729,7 +698,7 @@ mod tests {
     use super::*;
     use super::{ConnectionState as CS, LinkError as LE, UpdatesInput as I, UpdatesOutput as O};
     use crate::realtime::test_support::{FixedJitter, WsLine, ws_transcript};
-    use crate::testing::{chk, eqs, for_cases};
+    use crate::testing::{asserts, chk, eqs, for_cases};
     use serde_json::json;
     struct H(SessionUpdates<FixedJitter>, u64);
     impl H {
@@ -887,23 +856,12 @@ mod tests {
         assert_eq!(r.run(I::Resume).len(), 0);
         r.1 += 1;
         let stale = r.run(I::Resume);
-        assert!(
-            stale
-                .iter()
-                .any(|o| matches!(o, O::Close { attempt, .. } if *attempt == first))
-        );
-        assert_eq!(connects(&stale), [AttemptId(2)]);
         r.open();
-        assert!(r.snap().contains(&O::Live {
-            attempt: AttemptId(2),
-            resumed: true
-        }));
+        let live2 = r.snap();
         r.1 += 1_000;
         let (tok, _) = timer(&r.end(offline_end()), TimerKind::Reconnect).unwrap();
         let exp = r.run(I::Resume);
-        assert!(exp.contains(&O::CancelTimer { token: tok }) && connects(&exp) == [AttemptId(3)]);
         r.run(I::Stop);
-        assert_eq!(connects(&r.run(I::Resume)), [AttemptId(4)]);
         let mut wd = H::new();
         let (wd1, _) = timer(&wd.run(I::Start), TimerKind::Watchdog).unwrap();
         wd.open();
@@ -916,7 +874,13 @@ mod tests {
         let (wd3, delay) = timer(&wd.tick(wd2), TimerKind::Watchdog).unwrap();
         wd.1 = saved + 40_000;
         let stalled = wd.tick(wd3);
+        asserts! {
+            stale.iter().any(|o| matches!(o, O::Close { attempt, .. } if *attempt == first));
+            live2.contains(&O::Live { attempt: AttemptId(2), resumed: true });
+            exp.contains(&O::CancelTimer { token: tok }) && connects(&exp) == [AttemptId(3)];
+        }
         eqs! {
+            (connects(&stale), connects(&r.run(I::Resume))) => (vec![AttemptId(2)], vec![AttemptId(4)]);
             (rem_ms, delay, connects(&stalled)) => (40_000, 70_000, vec![AttemptId(2)]);
             reconn(&stalled) => Some(&LE::Stalled { silent_ms: 70_000 });
         }
@@ -947,16 +911,6 @@ mod tests {
         w.0.set_watch(full).unwrap();
         let over =
             w.recv(&json!({"type": "changed", "items": [{"id": "bad id"}, {"id": "new_1"}]}));
-        assert!(over.contains(&O::DiscoveryNotWatched {
-            ids: vec!["bad id".into()],
-            error: WatchError::InvalidSessionId {
-                id: "bad id".into()
-            }
-        }));
-        assert!(over.contains(&O::DiscoveryNotWatched {
-            ids: vec!["new_1".into()],
-            error: lim
-        }));
         let mut h = H::new();
         let a = h.live();
         let unk = h.recv(&json!({"type": "future_event", "k": 1}));
@@ -964,6 +918,10 @@ mod tests {
             attempt: a,
             message: SocketMessage::Binary(br#"{"type":"removed","ids":["x"]}"#.to_vec()),
         });
+        asserts! {
+            over.contains(&O::DiscoveryNotWatched { ids: vec!["bad id".into()], error: WatchError::InvalidSessionId { id: "bad id".into() } });
+            over.contains(&O::DiscoveryNotWatched { ids: vec!["new_1".into()], error: lim });
+        }
         eqs! {
             frames(&h.recv(&json!({"type": "hosts_changed"}))) => [&UpdatesFrame::HostsChanged];
             frames(&h.recv(&json!({"type": "projects_changed"}))) => [&UpdatesFrame::ProjectsChanged];
@@ -1006,8 +964,6 @@ mod tests {
         let mut stop_h = H::new();
         let (wd, _) = timer(&stop_h.run(I::Start), TimerKind::Watchdog).unwrap();
         stop_h.open();
-        assert_eq!(state(&stop_h.run(I::Stop)), Some(&CS::Stopped));
-        assert_eq!(stop_h.tick(wd).len(), 0);
         let mut fail_h = H::new();
         fail_h.run(I::Start);
         let out_fail = fail_h.run(I::ConnectFailed {
@@ -1017,7 +973,7 @@ mod tests {
             },
         });
         let (rec, _) = timer(&out_fail, TimerKind::Reconnect).unwrap();
-        assert_eq!(connects(&fail_h.tick(rec)).len(), 1);
+        let reconn_conn = connects(&fail_h.tick(rec)).len();
         fail_h.open();
         let out_send = fail_h.run(I::SendFailed {
             attempt: fail_h.id(),
@@ -1025,6 +981,7 @@ mod tests {
                 message: "c".into(),
             },
         });
+        eqs! { state(&stop_h.run(I::Stop)) => Some(&CS::Stopped); stop_h.tick(wd).len() => 0; reconn_conn => 1; }
         chk! { reconn(&out_send) => Some(LE::SendFailed(_)); failed(&fail_h.open()) => Some(LE::HostContract { .. }); }
     }
 }

@@ -9,20 +9,16 @@ import OmnigentPlatform
 #endif
 
 nonisolated enum MarkdownAlignment: Hashable, Sendable { case leading, center, trailing }
-
 nonisolated struct MarkdownTable: Hashable, Sendable {
   var header: [AttributedString]
   var rows: [[AttributedString]]
   var alignments: [MarkdownAlignment]
 }
-
 nonisolated enum MarkdownTask: Hashable, Sendable { case none, checked, unchecked }
-
 nonisolated struct MarkdownListItem: Hashable, Sendable {
   var blocks: [MarkdownBlock]
   var task: MarkdownTask
 }
-
 nonisolated indirect enum MarkdownBlock: Hashable, Sendable {
   case paragraph(AttributedString)
   case heading(level: Int, text: AttributedString)
@@ -36,18 +32,15 @@ nonisolated indirect enum MarkdownBlock: Hashable, Sendable {
   case videos([MarkdownVideoLink])
   case math(String)
 }
-
 nonisolated enum MarkdownParser {
   static let allowedLinkSchemes: Set<String> = ["http", "https", "mailto"]
   static let maxNesting = 16
-
   static func parse(_ text: String) -> [MarkdownBlock] {
     let replies = QuestionReplyMarkdown.replies(in: text)
     if !replies.isEmpty { return QuestionReplyMarkdown.blocks(replies) }
     let document = Document(parsing: MarkdownMath.delimited(text), options: [.disableSmartOpts])
     return MarkdownVideoLink.appendingRow(to: blocks(document.children), source: text)
   }
-
   static func safeURL(_ destination: String?) -> URL? {
     guard let destination, let url = URL(string: destination),
       let scheme = url.scheme?.lowercased(), allowedLinkSchemes.contains(scheme),
@@ -55,15 +48,12 @@ nonisolated enum MarkdownParser {
     else { return nil }
     return url
   }
-
   private static func blocks(_ children: MarkupChildren) -> [MarkdownBlock] {
     children.flatMap(expanded)
   }
-
   static func blocks(_ markup: [any Markup], source _: Substring, base _: Int) -> [MarkdownBlock] {
     markup.flatMap(expanded)
   }
-
   static func block(_ markup: any Markup) -> MarkdownBlock? {
     switch markup {
     case let paragraph as Paragraph:
@@ -85,12 +75,10 @@ nonisolated enum MarkdownParser {
     default: return plainText(markup)
     }
   }
-
   private static func plainText(_ markup: any Markup) -> MarkdownBlock? {
     let text = markup.format().trimmingCharacters(in: .whitespacesAndNewlines)
     return text.isEmpty ? nil : .paragraph(AttributedString(text))
   }
-
   private static func nestingDepth(of markup: any Markup) -> Int {
     var (depth, ancestor) = (0, markup.parent)
     while let current = ancestor {
@@ -99,7 +87,6 @@ nonisolated enum MarkdownParser {
     }
     return depth
   }
-
   private static func soleImage(_ paragraph: Paragraph) -> MarkdownBlock? {
     guard paragraph.childCount == 1, let child = paragraph.child(at: 0) else { return nil }
     if let attachment = protectedImage(child) { return attachment }
@@ -108,7 +95,6 @@ nonisolated enum MarkdownParser {
     else { return nil }
     return .image(source: source, alt: String(inline(image.children).characters))
   }
-
   private static func container(_ markup: any Markup) -> MarkdownBlock? {
     switch markup {
     case let quote as BlockQuote: .quote(blocks(quote.children))
@@ -119,7 +105,6 @@ nonisolated enum MarkdownParser {
     default: nil
     }
   }
-
   private static func items(_ items: some Sequence<ListItem>) -> [MarkdownListItem] {
     items.map { item in
       let task: MarkdownTask =
@@ -131,7 +116,6 @@ nonisolated enum MarkdownParser {
       return MarkdownListItem(blocks: blocks(item.children), task: task)
     }
   }
-
   private static func table(_ table: Markdown.Table) -> MarkdownTable {
     let alignments: [MarkdownAlignment] = table.columnAlignments.map {
       switch $0 {
@@ -150,11 +134,9 @@ nonisolated enum MarkdownParser {
       header: padded(header), rows: rows.map(padded),
       alignments: alignments + Array(repeating: .leading, count: max(0, width - alignments.count)))
   }
-
   static func inline(_ children: MarkupChildren) -> AttributedString {
     children.reduce(into: AttributedString()) { $0.append(inline($1)) }
   }
-
   static func inline(_ markup: any Markup) -> AttributedString {
     switch markup {
     case let text as Markdown.Text: return MarkdownAutolink.linking(text.string)
@@ -180,7 +162,6 @@ nonisolated enum MarkdownParser {
     default: return AttributedString(markup.format())
     }
   }
-
   private static func linked(_ markup: any Markup) -> AttributedString {
     switch markup {
     case let link as Markdown.Link:
@@ -211,7 +192,6 @@ nonisolated enum MarkdownParser {
     default: return AttributedString(markup.format())
     }
   }
-
   private static func styled(_ markup: any Markup) -> AttributedString {
     switch markup {
     case let emphasis as Emphasis: adding(.emphasized, to: inline(emphasis.children))
@@ -220,7 +200,6 @@ nonisolated enum MarkdownParser {
     default: AttributedString(markup.format())
     }
   }
-
   private static func adding(_ intent: InlinePresentationIntent, to text: AttributedString)
     -> AttributedString
   {
@@ -230,7 +209,6 @@ nonisolated enum MarkdownParser {
     }
     return text
   }
-
   static func expanded(_ markup: any Markup) -> [MarkdownBlock] {
     guard let paragraph = markup as? Paragraph, paragraph.childCount > 1,
       paragraph.children.contains(where: { protectedImage($0) != nil })
@@ -254,7 +232,6 @@ nonisolated enum MarkdownParser {
     flush()
     return result
   }
-
   static func protectedImage(_ markup: any Markup) -> MarkdownBlock? {
     if let tag = markup as? InlineHTML { return PullRequestAttachmentTag.block(tag.rawHTML) }
     guard let image = markup as? Markdown.Image, let source = image.source,
@@ -263,12 +240,10 @@ nonisolated enum MarkdownParser {
     return .image(source: source, alt: String(inline(image.children).characters))
   }
 }
-
 nonisolated enum SoftBreakAttribute: AttributedStringKey {
   typealias Value = Bool
   static let name = "omnigent.softBreak"
 }
-
 extension AttributedString {
   nonisolated var keepingSoftBreaks: AttributedString {
     guard runs.contains(where: { $0[SoftBreakAttribute.self] == true }) else { return self }
@@ -279,18 +254,15 @@ extension AttributedString {
     }
   }
 }
-
 nonisolated struct BoundedCache<Key: Hashable, Value> {
   private let limit: Int
   private var entries: [Key: Value] = [:]
   private var order: [Key] = []
   private var head = 0
-
   init(limit: Int) { self.limit = max(limit, 1) }
   var count: Int { entries.count }
   var capacity: Int { limit }
   func cached(_ key: Key) -> Value? { entries[key] }
-
   mutating func renew(_ key: Key) -> Value? {
     guard let value = entries[key] else { return nil }
     if order.last != key, let index = order[head...].firstIndex(of: key) {
@@ -298,20 +270,17 @@ nonisolated struct BoundedCache<Key: Hashable, Value> {
     }
     return value
   }
-
   mutating func value(for key: Key, make: () -> Value) -> Value {
     if let cached = entries[key] { return cached }
     let value = make()
     store(value, for: key)
     return value
   }
-
   mutating func removeAll(where isRemoved: (Key, Value) -> Bool) {
     entries = entries.filter { !isRemoved($0.key, $0.value) }
     order = order[head...].filter { entries[$0] != nil }
     head = 0
   }
-
   mutating func store(_ value: Value, for key: Key) {
     guard entries[key] == nil else { return }
     entries[key] = value
@@ -326,17 +295,12 @@ nonisolated struct BoundedCache<Key: Hashable, Value> {
     }
   }
 }
-
 nonisolated extension BoundedCache: Sendable where Key: Sendable, Value: Sendable {}
-
 @MainActor
 final class MarkdownRenderMemo {
   private var text: String?
   private var blocks: [MarkdownBlock] = []
   private var stream = MarkdownStream(convert: MarkdownParser.blocks)
-  private var citedText: String?
-  private var cited: [CitedPath] = []
-
   func blocks(for text: String, isStreaming: Bool) -> [MarkdownBlock] {
     if text == self.text { return blocks }
     (blocks, self.text) = (
@@ -347,26 +311,17 @@ final class MarkdownRenderMemo {
     )
     return blocks
   }
-
-  func citedPaths(for text: String) -> [CitedPath] {
-    if citedText != text { (cited, citedText) = (MarkdownBlock.citedPaths(in: blocks), text) }
-    return cited
-  }
 }
-
 nonisolated struct MarkdownStream<Element> {
   typealias Convert = (_ blocks: [any Markup], _ source: Substring, _ base: Int) -> [Element]
-
   private let convert: Convert
   private var closedSource = ""
   private var closed: [Element] = []
   private var scannedSource = ""
   private var hasDefinitions = false
-
   init(convert: @escaping Convert) { self.convert = convert }
   var closedLength: Int { closedSource.utf8.count }
   var closedCount: Int { closed.count }
-
   mutating func elements(for text: String) -> [Element] {
     if !text.utf8.starts(with: closedSource.utf8) {
       (closedSource, closed, scannedSource, hasDefinitions) = ("", [], "", false)
@@ -390,7 +345,6 @@ nonisolated struct MarkdownStream<Element> {
     }
     return closed + convert(open, tail, base)
   }
-
   private mutating func scanForDefinitions(_ text: String) {
     guard !hasDefinitions else { return }
     let utf8 = text.utf8
@@ -407,11 +361,9 @@ nonisolated struct MarkdownStream<Element> {
     }
     scannedSource = text
   }
-
   static func topLevelBlocks(_ text: String) -> [any Markup] {
     Array(Document(parsing: text, options: [.disableSmartOpts]).children)
   }
-
   private static func lineStart(of block: any Markup, in source: Substring) -> Int? {
     guard let line = block.range?.lowerBound.line, line > 1 else { return nil }
     var (remaining, offset) = (line - 1, 0)
@@ -425,15 +377,12 @@ nonisolated struct MarkdownStream<Element> {
     return nil
   }
 }
-
 nonisolated struct MarkdownVideoLink: AttributedStringKey, Hashable, Sendable {
   typealias Value = Self
   static let name = "omnigent.markdownVideoLink"
   let source: MarkdownVideoSource
   let title: String
-
   init(_ source: MarkdownVideoSource, title: String) { (self.source, self.title) = (source, title) }
-
   static func appendingRow(to blocks: [MarkdownBlock], source: String) -> [MarkdownBlock] {
     let bytes = source.utf8
     guard bytes.contains(UInt8(ascii: "]")) || bytes.contains(UInt8(ascii: ":")) else {
@@ -449,7 +398,6 @@ nonisolated struct MarkdownVideoLink: AttributedStringKey, Hashable, Sendable {
     guard !videos.isEmpty, allowsPreviews(source) else { return blocks }
     return blocks + [.videos(videos)]
   }
-
   private static func allowsPreviews(_ source: String) -> Bool {
     var (length, unbroken) = (0, 0)
     for unit in source.utf16 {
@@ -458,11 +406,5 @@ nonisolated struct MarkdownVideoLink: AttributedStringKey, Hashable, Sendable {
       if length > 50_000 || unbroken > 5_000 { return false }
     }
     return true
-  }
-}
-
-nonisolated extension Array where Element == MarkdownBlock {
-  var lastSourceIndex: Int? {
-    lastIndex { if case .videos = $0 { false } else { true } }
   }
 }

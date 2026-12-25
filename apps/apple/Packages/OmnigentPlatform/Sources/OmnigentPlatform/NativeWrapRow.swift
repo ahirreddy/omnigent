@@ -10,15 +10,11 @@ public final class NativeWrapRow: NativeLayoutView {
   /// Horizontal gap between adjacent controls in a line.
   public var spacing: CGFloat = 6 { didSet { if spacing != oldValue { invalidateMeasurement() } } }
   /// Vertical gap between wrapped lines; defaults to ``spacing``.
-  public var lineSpacing: CGFloat? {
-    didSet { if lineSpacing != oldValue { invalidateMeasurement() } }
-  }
+  public var lineSpacing: CGFloat? { didSet { if lineSpacing != oldValue { invalidateMeasurement() } } }
   /// Aligns each line to the trailing edge instead of the leading edge.
   public var alignsTrailing = false { didSet { if alignsTrailing != oldValue { requestLayout() } } }
   /// Padding inside the container's bounds.
-  public var insets: ContentInsets = .zero {
-    didSet { if insets != oldValue { invalidateMeasurement() } }
-  }
+  public var insets: ContentInsets = .zero { didSet { if insets != oldValue { invalidateMeasurement() } } }
   /// Retained child views in visual reading order.
   public private(set) var views: [NativeView] = []
   public override init(frame: CGRect) { super.init(frame: frame) }
@@ -50,8 +46,7 @@ public final class NativeWrapRow: NativeLayoutView {
     layoutPass(in: CGRect(x: 0, y: 0, width: width, height: 0), placing: false).height
   }
   public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let width = limit.width ?? preferredWidth
-    return layoutPass(in: CGRect(x: 0, y: 0, width: width, height: 0), placing: false)
+    layoutPass(in: CGRect(x: 0, y: 0, width: limit.width ?? preferredWidth, height: 0), placing: false)
   }
   public override func arrange(in rect: CGRect) { _ = layoutPass(in: rect, placing: true) }
   private func itemSize(_ child: NativeView) -> CGSize {
@@ -84,8 +79,7 @@ public final class NativeWrapRow: NativeLayoutView {
           leading += size.width + spacing
         }
       }
-      top += rowHeight + verticalGap
-      (rowHeight, occupied) = (0, 0)
+      (top, rowHeight, occupied) = (top + rowHeight + verticalGap, 0, 0)
       row.removeAll(keepingCapacity: true)
     }
     for child in views where !child.isHidden {

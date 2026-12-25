@@ -7,14 +7,16 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 nonisolated extension StringProtocol {
   var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
   var trimmedSpaces: String { trimmingCharacters(in: .whitespaces) }
 }
-extension Set {
+nonisolated extension Set {
   mutating func toggle(_ member: Element) {
     if contains(member) { remove(member) } else { insert(member) }
+  }
+  mutating func setMember(_ element: Element, present: Bool) {
+    if present { insert(element) } else { remove(element) }
   }
 }
 extension NativeValue {
@@ -223,8 +225,8 @@ extension UserDefaults {
     NativeValue({ self.object(forKey: key) as? Bool ?? fallback }, { self.set($0, forKey: key) })
   }
   func setting<Value: RawRepresentable & Sendable>(_ key: String, default fallback: Value)
-    -> NativeValue<Value>
-  where Value.RawValue == String {
+    -> NativeValue<Value> where Value.RawValue == String
+  {
     NativeValue(
       { self.string(forKey: key).flatMap(Value.init(rawValue:)) ?? fallback },
       { self.set($0.rawValue, forKey: key) })
@@ -267,9 +269,9 @@ extension NativeViewContext {
   func group(footer: String? = nil, empty: String? = nil, _ rows: [NativeView]) -> NativeStack {
     group(nil, footer: footer, empty: empty, rows)
   }
-  func group(
-    _ title: String?, footer: String? = nil, empty: String? = nil, _ rows: [NativeView]
-  ) -> NativeStack {
+  func group(_ title: String?, footer: String? = nil, empty: String? = nil, _ rows: [NativeView])
+    -> NativeStack
+  {
     let items = rows.isEmpty ? (empty.map { [formDetail($0)] } ?? []) : rows
     return settingsGroup(title, footer: footer, in: self, rows: items)
   }
@@ -324,8 +326,8 @@ extension NativeViewContext {
     _ title: LocalizedStringResource, detail: LocalizedStringResource = "", id: String,
     isOn: NativeValue<Bool>, enabled: Bool = true
   ) -> SettingsSwitchView {
-    SettingsSwitchRow(title: title, detail: detail, identifier: id, isOn: isOn)
-      .makeView(in: setting(\.isEnabled, isEnabled && enabled))
+    SettingsSwitchRow(title: title, detail: detail, identifier: id, isOn: isOn).makeView(
+      in: setting(\.isEnabled, isEnabled && enabled))
   }
   func listLink(
     _ title: String, symbol: String, detail: String? = nil, id: String, iconSize: CGFloat? = nil,
@@ -344,8 +346,8 @@ extension NativeViewContext {
     -> NativeScrollPane
   { NativeScrollPane(content: vStack(spacing, insets: ContentInsets(inset), views)) }
   func sheetLayout(
-    heading: NativeView, id: String? = nil, spacing: CGFloat = 12,
-    body: NativeView, footer: NativeView
+    heading: NativeView, id: String? = nil, spacing: CGFloat = 12, body: NativeView,
+    footer: NativeView
   ) -> NativeStack {
     let page = NativeStack(spacing: spacing, insets: ContentInsets(16))
     if let id { page.identify(id) }
@@ -358,8 +360,8 @@ extension NativeViewContext {
     ObservedContent({ active.value }, { $0 ? NativeSpinner(size: .small) : nil })
   }
   func fieldRow(
-    _ title: String, placeholder: String? = nil, text: NativeValue<String>,
-    secure: Bool = false, id: String? = nil
+    _ title: String, placeholder: String? = nil, text: NativeValue<String>, secure: Bool = false,
+    id: String? = nil
   ) -> NativeView {
     let field = ContentField(placeholder ?? title, text: text, secure: secure, in: self)
     field.field.configureAccessibility(id: id, label: title)
@@ -593,12 +595,16 @@ private enum ArchiveRowID: Hashable {
   case session(String)
   case loadMore
 }
+extension SessionSummary {
+  fileprivate var archiveDetail: String {
+    [self.agentName, self.workspace].filter { !$0.isEmpty }.joined(separator: " · ")
+  }
+}
 private final class ArchivedSessionsList: NativeSlot {
   private let source: NativeValue<ArchivedSessionsPane>
   private let context: NativeViewContext
   private let selection = NativeValue<Set<String>>.local([])
-  private let localProject = NativeValue<String?>.local(nil)
-  private let retryCount = NativeValue.local(0)
+  private let (localProject, retryCount) = (NativeValue<String?>.local(nil), NativeValue.local(0))
   private let (changes, discovery) = (NativeObservation(), NativeObservation())
   private let defaults = SettingsDefaultsMonitor()
   private let list: NativeListView<ArchiveSectionID, ArchiveRowID>
@@ -662,8 +668,8 @@ private final class ArchivedSessionsList: NativeSlot {
       let nextProtected = Set(state.info.compactMap { $0.value.canDelete ? nil : $0.key })
       let (canRestore, canDelete) = (state.actions.unarchive != nil, state.actions.delete != nil)
       let heightsChanged =
-        groups != nextGroups || protectedIDs != nextProtected
-        || lastCanRestore != canRestore || lastCanDelete != canDelete
+        groups != nextGroups || protectedIDs != nextProtected || lastCanRestore != canRestore
+        || lastCanDelete != canDelete
       (groups, protectedIDs, lastCanRestore, lastCanDelete) = (
         nextGroups, nextProtected, canRestore, canDelete
       )
@@ -676,8 +682,8 @@ private final class ArchivedSessionsList: NativeSlot {
       let structureChanged = list.sections != nextSections
       if structureChanged { list.apply(sections: nextSections) } else { list.reconfigureVisible() }
       applyPlatform(
-        header: header, emptyMessage: visible.isEmpty ? emptyText(state) : nil,
-        state: state, heightsChanged: heightsChanged && !structureChanged)
+        header: header, emptyMessage: visible.isEmpty ? emptyText(state) : nil, state: state,
+        heightsChanged: heightsChanged && !structureChanged)
     }
   }
   private func buildSections(groups: [ArchivedGroup], hasLoadMore: Bool) -> [NativeListSection<
@@ -706,8 +712,8 @@ private final class ArchivedSessionsList: NativeSlot {
       guard let self else { return }
       context.confirm(
         "Delete \(sessionCount(ids.count))?",
-        message: "Their history is deleted for everyone. This can't be undone.",
-        accept: "Delete", destructive: true
+        message: "Their history is deleted for everyone. This can't be undone.", accept: "Delete",
+        destructive: true
       ) { [weak self] in
         guard let self else { return }
         let current = source.value
@@ -788,8 +794,7 @@ private final class ArchivedSessionsList: NativeSlot {
         let restore = context.actionButton(
           "Unarchive", id: "settings.archived.unarchive",
           enabled: !ids.isEmpty && state.actions.unarchive != nil
-        ) {
-          [weak self] in
+        ) { [weak self] in
           guard let self, let unarchive = source.value.actions.unarchive else { return }
           selection.value = []
           unarchive(ids)
@@ -991,9 +996,7 @@ private final class ArchivedSessionsList: NativeSlot {
       _ session: SessionSummary, selected: Bool, restore canRestore: Bool, delete canDelete: Bool,
       enabled: Bool
     ) {
-      title.value = session.title
-      detail.value = [session.agentName, session.workspace].filter { !$0.isEmpty }.joined(
-        separator: " · ")
+      (title.value, detail.value) = (session.title, session.archiveDetail)
       detail.isHidden = detail.value.isEmpty
       check.configureAccessibility(label: "Select \(session.title)")
       trash.configureAccessibility(label: "Delete \(session.title)")
@@ -1063,8 +1066,7 @@ private final class ArchivedSessionsList: NativeSlot {
     private var actions: Actions?
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
       super.init(style: style, reuseIdentifier: reuseIdentifier)
-      selectionStyle = .none
-      details.lineBreakMode = .byTruncatingMiddle
+      (selectionStyle, details.lineBreakMode) = (.none, .byTruncatingMiddle)
       let labels = UIStackView(arrangedSubviews: [titleLabel, details])
       (labels.axis, labels.spacing) = (.vertical, 2)
       let line = UIStackView(arrangedSubviews: [check, labels, restore, trash])
@@ -1082,9 +1084,7 @@ private final class ArchivedSessionsList: NativeSlot {
     }
     required init?(coder: NSCoder) { nil }
     func show(_ session: SessionSummary, selected: Bool, enabled: Bool, actions: Actions) {
-      titleLabel.value = session.title
-      details.value = [session.agentName, session.workspace].filter { !$0.isEmpty }.joined(
-        separator: " · ")
+      (titleLabel.value, details.value) = (session.title, session.archiveDetail)
       details.isHidden = details.value.isEmpty
       check.setButtonImage(UIImage(systemName: selected ? "checkmark.circle.fill" : "circle"))
       check.configureAccessibility(

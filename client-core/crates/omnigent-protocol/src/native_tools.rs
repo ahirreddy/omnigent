@@ -1,4 +1,4 @@
-//! Provider-native tool items: the inner `OpenAI` Responses item of a `native_tool` item.
+//! Provider-native tool items (`native_tool` inner item).
 
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
@@ -8,31 +8,21 @@ use crate::error::DecodeError;
 use crate::wire_enum::wire_enum;
 
 wire_enum! {
-    /// The inner item `type` of a native tool call.
     pub enum NativeToolKind {
-        WebSearchCall = "web_search_call" => "`web_search_call`.",
-        FileSearchCall = "file_search_call" => "`file_search_call`.",
-        CodeInterpreterCall = "code_interpreter_call" => "`code_interpreter_call`.",
-        ComputerCall = "computer_call" => "`computer_call`.",
-        ImageGenerationCall = "image_generation_call" => "`image_generation_call`.",
-        McpCall = "mcp_call" => "`mcp_call`.",
-        McpListTools = "mcp_list_tools" => "`mcp_list_tools`.",
+        WebSearchCall = "web_search_call", FileSearchCall = "file_search_call",
+        CodeInterpreterCall = "code_interpreter_call", ComputerCall = "computer_call",
+        ImageGenerationCall = "image_generation_call", McpCall = "mcp_call",
+        McpListTools = "mcp_list_tools",
     }
 }
 
-/// A provider tool item. `fields` is the whole inner object, including `type`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeToolItem {
-    /// The inner item type.
     pub kind: NativeToolKind,
-    /// Every field of the inner item, as sent.
     pub fields: Map<String, Value>,
 }
 
 impl NativeToolItem {
-    /// Decodes an inner provider item.
-    /// # Errors
-    /// The item has no string `type`.
     pub fn from_fields(fields: Map<String, Value>) -> Result<Self, DecodeError> {
         let Some(Value::String(item_type)) = fields.get("type") else {
             return Err(DecodeError::missing("native tool item", "type"));
@@ -46,47 +36,31 @@ impl NativeToolItem {
     fn string(&self, key: &str) -> Option<&str> {
         self.fields.get(key).and_then(Value::as_str)
     }
-
-    /// The provider's item id.
     #[must_use]
     pub fn id(&self) -> Option<&str> {
         self.string("id")
     }
-
-    /// The provider call id.
     #[must_use]
     pub fn call_id(&self) -> Option<&str> {
         self.string("call_id")
     }
-
-    /// The provider status, for example `completed`.
     #[must_use]
     pub fn status(&self) -> Option<&str> {
         self.string("status")
     }
-
-    /// `mcp_call` tool name.
     #[must_use]
     pub fn name(&self) -> Option<&str> {
         self.string("name")
     }
-
-    /// `mcp_call` / `mcp_list_tools` server label.
     #[must_use]
     pub fn server_label(&self) -> Option<&str> {
         self.string("server_label")
     }
 
-    /// The field that best describes what the call did (for example a web search query), before sanitising.
     #[must_use]
     pub fn summary_value(&self) -> Option<&Value> {
-        let field = |key: &str| self.fields.get(key).filter(|value| !value.is_null());
-        let action = |key: &str| {
-            self.fields
-                .get("action")
-                .and_then(|action| action.get(key))
-                .filter(|value| !value.is_null())
-        };
+        let field = |k: &str| self.fields.get(k).filter(|v| !v.is_null());
+        let action = |k: &str| self.fields.get("action")?.get(k).filter(|v| !v.is_null());
         match self.kind {
             NativeToolKind::WebSearchCall => action("query")
                 .or_else(|| action("url"))
@@ -103,13 +77,11 @@ impl NativeToolItem {
         }
     }
 
-    /// The sanitised display text of [`NativeToolItem::summary_value`].
     #[must_use]
     pub fn safe_summary(&self) -> Option<String> {
         self.summary_value().map(display::safe_display_text)
     }
 
-    /// The sanitised display text of the whole item, without generated image bytes.
     #[must_use]
     pub fn safe_detail(&self) -> String {
         let mut fields = self.fields.clone();
@@ -119,13 +91,12 @@ impl NativeToolItem {
         display::safe_display_text(&Value::Object(fields))
     }
 
-    /// True for an `image_generation_call` that carries a generated image.
     #[must_use]
     pub fn has_generated_image(&self) -> bool {
         self.kind == NativeToolKind::ImageGenerationCall
             && match self.fields.get("result") {
                 None | Some(Value::Null) => false,
-                Some(Value::String(result)) => !result.is_empty(),
+                Some(Value::String(r)) => !r.is_empty(),
                 Some(_) => true,
             }
     }

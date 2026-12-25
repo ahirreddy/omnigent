@@ -10,11 +10,14 @@ use crate::http::{HttpRequest, HttpResponse};
 use crate::macros::{pub_enums, pub_structs};
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum ServerAuthentication => "Host-based classification, independent of mount discovery." {
-        DatabricksWorkspace => "A Databricks workspace (`databricks.com`, `azuredatabricks.net`): native Databricks OAuth.",
-        DatabricksApp => "A Databricks App (`databricksapps.com`): keeps the platform's inline SSO.",
-        Oidc => "Anything else: the server's own sign-in.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum ServerAuthentication { DatabricksWorkspace, DatabricksApp, Oidc }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum SidebarRead { SeparatePages, Snapshot }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AuthenticationMode { LocalSingleUser, Accounts, Oidc, Proxy, Unsupported { mode: String } }
+}
+
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ServerInfo { pub single_user: bool, pub accounts_enabled: bool, pub login_url: Option<String>, pub needs_setup: bool, pub sidebar_read: SidebarRead, pub session_event_types: Vec<String> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AuthenticationDiscovery { pub mode: AuthenticationMode, pub base_url: String, pub needs_setup: bool }
 }
 
 pub(crate) const WORKSPACE_DOMAINS: [&str; 2] = ["databricks.com", "azuredatabricks.net"];
@@ -70,24 +73,6 @@ fn matches_domain(host: &str, domain: &str) -> bool {
             .is_some_and(|prefix| prefix.ends_with('.'))
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum SidebarRead => "Which first-page sidebar contract discovery confirmed." {
-        SeparatePages => "Separate sessions, pins, project index, order and folder page reads.",
-        Snapshot => "The server accepts a single request for the sidebar's initial pages.",
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ServerInfo => "The authentication and session protocol fields of `GET /v1/info` (`ServerInfoResponse` in `omnigent/server/app.py`)." {
-        pub single_user: bool => "The explicit single-user local runtime.",
-        pub accounts_enabled: bool => "Built-in username/password accounts.",
-        pub login_url: Option<String> => "`\"/auth/login\"` for OIDC, `\"/login\"` for accounts, `None` for header mode.",
-        pub needs_setup: bool => "Accounts mode with no admin yet.",
-        pub sidebar_read: SidebarRead => "The server serves the first sidebar pages in one account-scoped read.",
-        pub session_event_types: Vec<String> => "Session events the connected server implements. Older servers omit this field.",
-    }
-}
-
 impl ServerInfo {
     /// Decodes a `/v1/info` body.
     /// # Errors
@@ -141,24 +126,6 @@ impl ServerInfo {
 fn malformed(detail: &impl ToString) -> HostedAuthError {
     HostedAuthError::MalformedResponse {
         detail: detail.to_string(),
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AuthenticationMode => "How a native client signs in to a server." {
-        LocalSingleUser => "An explicit single-user server on a loopback `http://` root: no credentials.",
-        Accounts => "Username/password accounts.",
-        Oidc => "The server's OIDC sign-in in the system browser.",
-        Proxy => "Identity comes from in front of the server (a proxy, Databricks, an embedding app); the client brings its own bearer.",
-        Unsupported { mode: String => "The mode string as sent." } => "A manifest mode newer than this client. Never mapped onto a known mode.",
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AuthenticationDiscovery => "The result of discovery." {
-        pub mode: AuthenticationMode => "How to sign in.",
-        pub base_url: String => "The canonical API root.",
-        pub needs_setup: bool => "Accounts mode with no admin yet: the user must run first-time setup in the web app.",
     }
 }
 
@@ -307,114 +274,71 @@ pub fn error_text(body: &[u8]) -> Option<String> {
 mod tests {
     use super::*;
     use crate::auth::testing::{APPS_DOMAIN, AZURE_WORKSPACE_DOMAIN, WORKSPACE_DOMAIN, response};
+    use crate::testing::{asserts, chk, eqs, for_cases};
 
     #[test]
     fn host_classification_and_mode_resolution() {
-        use AuthenticationMode as M;
-        use ServerAuthentication as A;
-        let ws_up = WORKSPACE_DOMAIN.to_ascii_uppercase();
-        let app_up = APPS_DOMAIN.to_ascii_uppercase();
-        let az = format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}:8443/omnigent?o=123");
-        for o in [
-            "https://databricks.com".into(),
-            format!("https://DBC-123.CLOUD.{ws_up}"),
-            az,
-        ] {
+        use {AuthenticationMode as M, ServerAuthentication as A};
+        let (ws_up, app_up) = (
+            WORKSPACE_DOMAIN.to_ascii_uppercase(),
+            APPS_DOMAIN.to_ascii_uppercase(),
+        );
+        for_cases! { o in { "https://databricks.com".into(); format!("https://DBC-123.CLOUD.{ws_up}"); format!("https://adb-123.{AZURE_WORKSPACE_DOMAIN}:8443/omnigent?o=123"); } {
             assert_eq!(A::for_origin(Some(&o)), A::DatabricksWorkspace, "{o}");
-        }
-        let app = format!("https://MY-APP.AZURE.{app_up}");
-        for o in ["https://databricksapps.com".into(), app] {
+        }}
+        for_cases! { o in { "https://databricksapps.com".into(); format!("https://MY-APP.AZURE.{app_up}"); } {
             assert_eq!(A::for_origin(Some(&o)), A::DatabricksApp, "{o}");
-        }
-        let oidc_hosts = "https://example.com https://notdatabricks.com https://databricks.com.example.org https://databricksapps.com.example.org https://databricks.com@example.org";
-        for o in oidc_hosts.split(' ').chain(["not a URL"]) {
+        }}
+        let oidc = "https://example.com https://notdatabricks.com https://databricks.com.example.org https://databricksapps.com.example.org https://databricks.com@example.org";
+        for o in oidc.split(' ').chain(["not a URL"]) {
             assert_eq!(A::for_origin(Some(o)), A::Oidc, "{o}");
         }
-        assert!(A::DatabricksApp.uses_in_web_view_auth());
-        assert!(!A::DatabricksWorkspace.uses_in_web_view_auth());
-        assert!(!A::Oidc.uses_in_web_view_auth());
+        asserts! { A::DatabricksApp.uses_in_web_view_auth(); !A::DatabricksWorkspace.uses_in_web_view_auth(); !A::Oidc.uses_in_web_view_auth(); }
         let hosted = ServerEndpoint::new("https://h.example.com/api").unwrap();
         let local = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
-        let org_u = format!("https://acme.cloud.{WORKSPACE_DOMAIN}/api?o=1");
-        let org = ServerEndpoint::new(&org_u).unwrap();
+        let org =
+            ServerEndpoint::new(&format!("https://acme.cloud.{WORKSPACE_DOMAIN}/api?o=1")).unwrap();
         let info = |s: &str| ServerInfo::from_json(s.as_bytes()).unwrap();
         let ac = info(r#"{"single_user":false,"accounts_enabled":true,"login_url":"/login"}"#);
         let oi =
             info(r#"{"single_user":false,"accounts_enabled":false,"login_url":"/auth/login"}"#);
         let sg = info(r#"{"single_user":true,"accounts_enabled":false}"#);
-        for (ep, i, want) in [
-            (&hosted, &ac, M::Accounts),
-            (&hosted, &oi, M::Oidc),
-            (&org, &oi, M::Proxy),
-            (&local, &sg, M::LocalSingleUser),
-            (&hosted, &sg, M::Proxy),
-        ] {
-            assert_eq!(mode_from_info(ep, i), want);
-        }
         let auth = |mode| ManifestAuth {
             mode,
             session_cookie: None,
             native_redirect_uris: vec![],
         };
-        assert_eq!(
-            resolve_mode(&hosted, Some(&auth(AuthMode::Oidc)), &sg),
-            M::Oidc
-        );
-        assert_eq!(
-            resolve_mode(&local, Some(&auth(AuthMode::None)), &sg),
-            M::LocalSingleUser
-        );
-        assert_eq!(
-            resolve_mode(&hosted, Some(&auth(AuthMode::None)), &sg),
-            M::Proxy
-        );
-        let saml = auth(AuthMode::Unknown {
-            value: "saml".into(),
-        });
-        let want = M::Unsupported {
-            mode: "saml".into(),
-        };
-        assert_eq!(resolve_mode(&hosted, Some(&saml), &sg), want);
+        for_cases! { (ep, i, want) in { (&hosted, &ac, M::Accounts); (&hosted, &oi, M::Oidc); (&org, &oi, M::Proxy); (&local, &sg, M::LocalSingleUser); (&hosted, &sg, M::Proxy); } {
+            assert_eq!(mode_from_info(ep, i), want);
+        }}
+        eqs! {
+            resolve_mode(&hosted, Some(&auth(AuthMode::Oidc)), &sg) => M::Oidc;
+            resolve_mode(&local, Some(&auth(AuthMode::None)), &sg) => M::LocalSingleUser;
+            resolve_mode(&hosted, Some(&auth(AuthMode::None)), &sg) => M::Proxy;
+            resolve_mode(&hosted, Some(&auth(AuthMode::Unknown { value: "saml".into() })), &sg) => M::Unsupported { mode: "saml".into() };
+        }
     }
 
     #[test]
     fn info_decoding_and_json_response_policy() {
         use HostedAuthError as E;
-        assert!(matches!(
-            ServerInfo::from_json(b"{}"),
-            Err(E::MalformedResponse { .. })
-        ));
-        let bad = br#"{"single_user":false,"accounts_enabled":false,"login_url":5}"#;
-        assert!(ServerInfo::from_json(bad).is_err());
-        let unauth = E::Unauthorized {
-            reason: Some("nope".into()),
-        };
-        for (st, ct, body, accept_202, want) in [
-            (200, "application/json; charset=utf-8", "{}", false, Ok(())),
-            (
-                202,
-                "application/json",
-                "{}",
-                false,
-                Err(E::HttpStatus { status: 202 }),
-            ),
-            (202, "application/json", "{}", true, Ok(())),
-            (302, "text/html", "", false, Err(E::RedirectNotAllowed)),
-            (403, "application/json", "{}", false, Err(E::Forbidden)),
-            (
-                401,
-                "application/json",
-                r#"{"error":"nope"}"#,
-                false,
-                Err(unauth),
-            ),
-        ] {
-            assert_eq!(
-                check_json_response(&response(st, ct, body), accept_202),
-                want
-            );
+        chk! {
+            ServerInfo::from_json(b"{}") => Err(E::MalformedResponse { .. });
+            check_json_response(&response(200, "text/html", "<html>"), false) => Err(E::MalformedResponse { .. });
         }
-        let html = check_json_response(&response(200, "text/html", "<html>"), false);
-        assert!(matches!(html, Err(E::MalformedResponse { .. })));
+        assert!(
+            ServerInfo::from_json(
+                br#"{"single_user":false,"accounts_enabled":false,"login_url":5}"#
+            )
+            .is_err()
+        );
+        for_cases! { (st, ct, body, accept_202, want) in {
+            (200, "application/json; charset=utf-8", "{}", false, Ok(()));
+            (202, "application/json", "{}", false, Err(E::HttpStatus { status: 202 }));
+            (202, "application/json", "{}", true, Ok(()));
+            (302, "text/html", "", false, Err(E::RedirectNotAllowed));
+            (403, "application/json", "{}", false, Err(E::Forbidden));
+            (401, "application/json", r#"{"error":"nope"}"#, false, Err(E::Unauthorized { reason: Some("nope".into()) }));
+        } { assert_eq!(check_json_response(&response(st, ct, body), accept_202), want); }}
     }
 }

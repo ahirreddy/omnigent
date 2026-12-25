@@ -31,25 +31,23 @@ public enum PlatformError: Error, Equatable, CustomStringConvertible {
 public enum Pasteboard {
   /// Replaces the pasteboard text with `string`.
   public static func copy(_ string: String) { _ = write(string) }
-  /// Replaces the pasteboard text and returns whether the platform accepted it.
-  public static func write(_ string: String) -> Bool {
-    #if os(iOS)
+  #if os(iOS)
+    /// Replaces the pasteboard text and returns whether the platform accepted it.
+    public static func write(_ string: String) -> Bool {
       UIPasteboard.general.string = string
       return true
-    #elseif os(macOS)
-      let pasteboard = NSPasteboard.general
-      pasteboard.clearContents()
-      return pasteboard.setString(string, forType: .string)
-    #endif
-  }
-  /// Current plain text on the pasteboard, if any.
-  public static var string: String? {
-    #if os(iOS)
-      UIPasteboard.general.string
-    #elseif os(macOS)
-      NSPasteboard.general.string(forType: .string)
-    #endif
-  }
+    }
+    /// Current plain text on the pasteboard, if any.
+    public static var string: String? { UIPasteboard.general.string }
+  #elseif os(macOS)
+    /// Replaces the pasteboard text and returns whether the platform accepted it.
+    public static func write(_ string: String) -> Bool {
+      NSPasteboard.general.clearContents()
+      return NSPasteboard.general.setString(string, forType: .string)
+    }
+    /// Current plain text on the pasteboard, if any.
+    public static var string: String? { NSPasteboard.general.string(forType: .string) }
+  #endif
 }
 
 /// Application-level cross-platform notification constants.
@@ -99,9 +97,9 @@ extension NativeImage {
       return (image, pixels ?? image.size)
     #else
       guard let image = UIImage(data: data) else { return nil }
-      let size = CGSize(
-        width: image.size.width * image.scale, height: image.size.height * image.scale)
-      return (image, size)
+      return (
+        image, CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+      )
     #endif
   }
 }

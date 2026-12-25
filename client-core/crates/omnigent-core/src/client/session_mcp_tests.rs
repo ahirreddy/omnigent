@@ -1,15 +1,13 @@
 //! A started session's `/mcp` panel merging and source fetching.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::{
     AgentMcp, AgentMcpServer, LiveMcpRead, LiveMcpServer, McpAccount, McpLive, McpPanel,
     McpPanelSession, McpPanelSources, McpSignIn, SourceRead, mcp_panel, mcp_settings_target,
 };
-use crate::client::SessionError as E;
 use crate::client::harness_inventory::HostMcpServer;
 use crate::client::server_admin::McpService;
-use crate::client::test_support::{RouteTransport, connected, json_str, run, still_pending};
-use crate::testing::{asserts, chk, eqs};
+use crate::client::test_support::prelude::*;
+use SessionError as E;
 use std::pin::pin;
 const LIVE: &str = "/v1/sessions/conv_a/live-mcp-servers";
 fn part<'a>(p: &[&'a str], i: usize) -> Option<&'a str> {

@@ -8,9 +8,7 @@ const EXPORT_PAGE_LIMIT: u32 = 500;
 
 pub(super) fn record(kind: &str, value: Value, path: &str) -> Result<String, SessionError> {
     let Value::Object(fields) = value else {
-        return Err(SessionError::MalformedResponse {
-            detail: format!("{path}: not an object"),
-        });
+        return Err(malformed(path)("not an object".into()));
     };
     let mut line = Map::new();
     line.insert("record_type".to_owned(), Value::from(kind));
@@ -20,8 +18,6 @@ pub(super) fn record(kind: &str, value: Value, path: &str) -> Result<String, Ses
 
 impl<T: HttpTransport> ClientCore<T> {
     /// `session_id`'s metadata and full history as JSON Lines (`.jsonl`), as the web exports it.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request; the read errors; [`SessionError::MalformedResponse`] for a page that is not the expected shape, and [`SessionError::InvalidPagination`] for a page that would repeat itself.
     pub async fn export_transcript(&self, session_id: &str) -> Result<String, SessionError> {
         dispatched!(self, {
             let path = session_path(session_id, "")?;

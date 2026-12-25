@@ -73,6 +73,7 @@ ffi_enums! {
 
 impl From<&core::attachments::DraftItem> for DraftAttachment {
     fn from(item: &core::attachments::DraftItem) -> Self {
+        use {UploadState as S, UploadStatus as U};
         let f = item.file();
         Self {
             id: item.id().get(),
@@ -81,17 +82,17 @@ impl From<&core::attachments::DraftItem> for DraftAttachment {
             byte_count: u64_of(f.data().len()),
             is_image: f.is_image(),
             status: match item.state() {
-                UploadState::Staged => UploadStatus::Staged,
-                UploadState::Uploading { progress } => UploadStatus::Uploading {
+                S::Staged => U::Staged,
+                S::Uploading { progress } => U::Uploading {
                     progress: *progress,
                 },
-                UploadState::Uploaded(a) => UploadStatus::Uploaded {
+                S::Uploaded(a) => U::Uploaded {
                     file_id: a.id.clone(),
                 },
-                UploadState::Failed(e) => UploadStatus::Failed {
+                S::Failed(e) => U::Failed {
                     message: e.to_string(),
                 },
-                UploadState::Uncertain(e) => UploadStatus::Uncertain {
+                S::Uncertain(e) => U::Uncertain {
                     message: e.to_string(),
                 },
             },
@@ -124,10 +125,10 @@ pub struct AttachmentProgress {
     attempt: UploadAttempt,
 }
 
-export_impl!(AttachmentProgress {
+export_impl! { AttachmentProgress {
     fn report(fraction: f64) -> bool => |this|
         this.sessions.report_attachment_progress(&this.attempt, fraction);
-});
+} }
 
 pub(crate) const RENEWAL_RETRY_MS: u64 = 60_000;
 
@@ -172,8 +173,7 @@ debug_name!(ClientCore);
 
 impl Drop for ClientCore {
     fn drop(&mut self) {
-        self.inner.begin_generation();
-        post(&self.inner.tx, Msg::Shutdown);
+        self.inner.shutdown();
     }
 }
 
@@ -215,9 +215,16 @@ impl Inner {
             error: error.into(),
         }));
     }
-    pub(crate) fn disconnect_and_require_sign_in(&self, resolved: &Resolved, error: CoreError) {
+    fn drop_connection(&self) {
         self.post(Msg::Disconnected(ConnectionPhase::Disconnected));
         self.sessions.disconnect();
+    }
+    fn shutdown(&self) {
+        self.begin_generation();
+        self.post(Msg::Shutdown);
+    }
+    pub(crate) fn disconnect_and_require_sign_in(&self, resolved: &Resolved, error: CoreError) {
+        self.drop_connection();
         self.sign_in_required(resolved, Some(error));
     }
 
@@ -408,7 +415,7 @@ impl Inner {
         }
         let recent = lock(&self.auth).recent_manifest.take();
         let saved_base = self.saved_endpoint(server_url);
-        let resolved = match connection::resolve(
+        let mut resolved = match connection::resolve(
             &self.transport,
             server_url,
             self.config.url_policy,
@@ -423,11 +430,9 @@ impl Inner {
                 return Err(self.fail(server_url, e));
             }
         };
-        let admin_view = !lock(&self.auth).admin_view_off;
-        let resolved = Resolved {
-            endpoint: resolved.endpoint.with_admin_view(admin_view),
-            ..resolved
-        };
+        resolved.endpoint = resolved
+            .endpoint
+            .with_admin_view(!lock(&self.auth).admin_view_off);
         self.check_generation(generation)?;
         if saved_base.as_deref() != Some(resolved.endpoint.base_url())
             && let (Some(cache), Some(server)) = (
@@ -510,7 +515,9 @@ impl Inner {
                         expected_user_id,
                     )
                     .await?;
-                self.schedule_renewal(generation, resolved, &server, &session);
+                if let Some(delay) = session.renewal_delay_ms(self.host.unix_ms()) {
+                    self.schedule_renewal(generation, resolved, &server, delay);
+                }
                 Ok(ConnectionPhase::Connected { server: connected })
             }
             Err(e) if e.is_network_failure() => {
@@ -567,28 +574,17 @@ impl Inner {
         }
     }
 
-    fn schedule_renewal_after(
-        self: &Arc<Self>,
-        generation: u64,
-        delay_ms: u64,
-        resolved: Resolved,
-        server: OidcServer,
-    ) {
-        self.schedule_renewal_task(generation, delay_ms, move |inner| {
-            inner.renew(generation, resolved, server)
-        });
-    }
-
     fn schedule_renewal(
         self: &Arc<Self>,
         generation: u64,
         resolved: &Resolved,
         server: &OidcServer,
-        session: &oidc::OidcSession,
+        delay_ms: u64,
     ) {
-        if let Some(delay) = session.renewal_delay_ms(self.host.unix_ms()) {
-            self.schedule_renewal_after(generation, delay, resolved.clone(), server.clone());
-        }
+        let (resolved, server) = (resolved.clone(), server.clone());
+        self.schedule_renewal_task(generation, delay_ms, move |inner| {
+            inner.renew(generation, resolved, server)
+        });
     }
 
     async fn renew(self: Arc<Self>, generation: u64, resolved: Resolved, server: OidcServer) {
@@ -602,28 +598,25 @@ impl Inner {
         }
         match refreshed {
             Ok(session) => {
-                if self
+                let ok = self
                     .rotate_credential(
                         generation,
                         &resolved,
                         session.token.clone(),
                         session.expires_at_ms,
                     )
-                    .await
-                {
-                    self.schedule_renewal(generation, &resolved, &server, &session);
+                    .await;
+                if ok && let Some(delay) = session.renewal_delay_ms(self.host.unix_ms()) {
+                    self.schedule_renewal(generation, &resolved, &server, delay);
                 }
             }
             Err(error) => {
-                let dead = matches!(
-                    error.failure(),
-                    AuthFailure::Expired | AuthFailure::EndedByServer | AuthFailure::SignInRequired
-                );
-                if dead {
-                    self.disconnect_and_require_sign_in(&resolved, error.into());
+                let error = CoreError::from(error);
+                if error.requires_sign_in() {
+                    self.disconnect_and_require_sign_in(&resolved, error);
                 } else {
                     self.emit_connection_error(error);
-                    self.schedule_renewal_after(generation, RENEWAL_RETRY_MS, resolved, server);
+                    self.schedule_renewal(generation, &resolved, &server, RENEWAL_RETRY_MS);
                 }
             }
         }
@@ -826,21 +819,16 @@ impl Inner {
     }
 }
 
-export_impl!(ClientCore {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one argument per host trait keeps the Swift initializer explicit"
-    )]
+export_impl! { ClientCore {
+    #[allow(clippy::too_many_arguments, reason = "one argument per host trait keeps the Swift initializer explicit")]
     new fn new(
         http: Arc<dyn HttpTransport>, streams: Arc<dyn EventStreamTransport>,
         sockets: Arc<dyn WebSocketTransport>, clock: Arc<dyn Clock>,
         scheduler: Arc<dyn Scheduler>, secure_store: Arc<dyn SecureStore>,
         entropy: Arc<dyn EntropySource>, config: HostConfig,
     ) -> Result<Arc<Self>, CoreError> => {
-        let entropy = ForeignEntropy(entropy);
+        let (entropy, transport, store) = (ForeignEntropy(entropy), CoreTransport::Foreign(ForeignHttp(http)), ForeignStore(secure_store));
         let seed = entropy.seed()?;
-        let transport = CoreTransport::Foreign(ForeignHttp(http));
-        let store = ForeignStore(secure_store);
         let oidc = OidcCredentials::new(transport.clone(), store.clone());
         let databricks = config.databricks.as_ref().map(|s| Arc::new(DatabricksAuth::new(s)));
         Ok(Self::build(
@@ -864,14 +852,11 @@ export_impl!(ClientCore {
             None, None, None, None, 0x5eed,
         ))
     };
-});
+} }
 
 session_methods! {
     fn subscribe(listener: Arc<dyn CoreListener>) -> u64 => raw |this| this.inner.listeners.add(listener);
-    fn needs_account_setup() -> bool => raw |this| lock(&this.inner.auth)
-        .resolved
-        .as_ref()
-        .is_some_and(|r| r.mode == CoreMode::Accounts && r.needs_setup);
+    fn needs_account_setup() -> bool => raw |this| lock(&this.inner.auth).resolved.as_ref().is_some_and(|r| r.mode == CoreMode::Accounts && r.needs_setup);
     fn begin_oidc_sign_in(redirect_uri: String) -> Result<OidcChallenge> => raw |this| {
         let inner = &this.inner;
         let resolved = inner.resolved()?;
@@ -881,16 +866,15 @@ session_methods! {
         }
         let attempt = oidc::begin_sign_in(&server, &redirect_uri, inner.entropy()?)?;
         let mut ch = OidcChallenge {
-            attempt_id: 0,
-            authorize_url: attempt.authorize_url().to_owned(),
-            callback_scheme: attempt.redirect().scheme().to_owned(),
-            redirect_uri: attempt.redirect().as_str().to_owned(),
+            attempt_id: 0, authorize_url: attempt.authorize_url().to_owned(),
+            callback_scheme: attempt.redirect().scheme().to_owned(), redirect_uri: attempt.redirect().as_str().to_owned(),
         };
-        let mut auth = lock(&inner.auth);
-        auth.next_attempt = auth.next_attempt.wrapping_add(1);
-        ch.attempt_id = auth.next_attempt;
-        auth.attempts.insert(ch.attempt_id, attempt);
-        drop(auth);
+        {
+            let mut auth = lock(&inner.auth);
+            auth.next_attempt = auth.next_attempt.wrapping_add(1);
+            ch.attempt_id = auth.next_attempt;
+            auth.attempts.insert(ch.attempt_id, attempt);
+        }
         inner.post(Msg::Phase(ConnectionPhase::SigningIn { base_url: resolved.endpoint.base_url().to_owned() }));
         Ok(ch)
     };
@@ -898,39 +882,33 @@ session_methods! {
         let inner = &this.inner;
         let (generation, attempt) = {
             let mut auth = lock(&inner.auth);
-            let attempt = auth.attempts.remove(&attempt_id)
-                .ok_or_else(|| CoreError::invalid_state("This sign-in is no longer in progress."))?;
+            let attempt = auth.attempts.remove(&attempt_id).ok_or_else(|| CoreError::invalid_state("This sign-in is no longer in progress."))?;
             (auth.generation, attempt)
         };
         let resolved = inner.resolved()?;
         let res = inner.oidc()?.complete_sign_in(&attempt, &callback_url, inner.host.unix_ms()).await;
         inner.check_generation(generation)?;
         let signed_in = res.map_err(|e| inner.require_sign_in_err(&resolved, e))?;
-        if let Some(error) = signed_in.stale_grant_error {
-            inner.emit_connection_error(error);
-        }
+        if let Some(error) = signed_in.stale_grant_error { inner.emit_connection_error(error); }
         let connected = inner.establish(generation, &resolved, Some(signed_in.session.token.clone()), signed_in.user_id).await?;
-        inner.schedule_renewal(generation, &resolved, attempt.server(), &signed_in.session);
+        if let Some(delay) = signed_in.session.renewal_delay_ms(inner.host.unix_ms()) {
+            inner.schedule_renewal(generation, &resolved, attempt.server(), delay);
+        }
         Ok(connected)
     };
     fn cancel_oidc_sign_in(attempt_id: u64) -> () => raw |this| {
-        if lock(&this.inner.auth).attempts.remove(&attempt_id).is_some()
-            && let Ok(resolved) = this.inner.resolved()
-        {
+        if lock(&this.inner.auth).attempts.remove(&attempt_id).is_some() && let Ok(resolved) = this.inner.resolved() {
             this.inner.sign_in_required(&resolved, None);
         }
     };
     async fn begin_browser_login() -> BrowserLoginInfo => raw |this| {
         let inner = &this.inner;
-        let generation = lock(&inner.auth).generation;
-        let resolved = inner.resolved()?;
+        let (generation, resolved) = (lock(&inner.auth).generation, inner.resolved()?);
         let pkce = PkcePair::generate(inner.entropy()?)?;
         let resp = inner.transport.send(ticket::ticket_request(&resolved.endpoint, &pkce.challenge)?).await?;
         inner.check_generation(generation)?;
         let login = ticket::browser_login_from_response(&resolved.endpoint, &resp, pkce.verifier, inner.host.unix_ms())?;
-        let info = BrowserLoginInfo {
-            login_url: login.login_url.clone(), user_code: login.user_code.clone(), expires_at_ms: login.expires_at_ms,
-        };
+        let info = BrowserLoginInfo { login_url: login.login_url.clone(), user_code: login.user_code.clone(), expires_at_ms: login.expires_at_ms };
         inner.post(Msg::Phase(ConnectionPhase::AwaitingBrowserLogin {
             base_url: resolved.endpoint.base_url().to_owned(), login: info.clone(),
         }));
@@ -949,11 +927,9 @@ session_methods! {
             return Ok(());
         }
         inner.post(Msg::Saved(SavedMsg::ForgetAccount));
-        let resolved = inner.resolved()?;
-        let user = lock(&inner.auth).connected_user.clone();
+        let (resolved, user) = (inner.resolved()?, lock(&inner.auth).connected_user.clone());
         let generation = inner.begin_generation();
-        inner.post(Msg::Disconnected(ConnectionPhase::Disconnected));
-        inner.sessions.disconnect();
+        inner.drop_connection();
         let res = match &resolved.mode {
             CoreMode::Oidc => {
                 let report = inner.oidc()?.sign_out(&OidcServer::new(resolved.endpoint.base_url())?).await;
@@ -973,15 +949,12 @@ session_methods! {
             CoreMode::Proxy if resolved.databricks_workspace.is_some() => inner.forget_databricks_grant(&resolved).await,
             CoreMode::LocalSingleUser | CoreMode::Proxy | CoreMode::Unsupported { .. } => Ok(()),
         };
-        if inner.check_generation(generation).is_ok() {
-            inner.sign_in_required(&resolved, None);
-        }
+        if inner.check_generation(generation).is_ok() { inner.sign_in_required(&resolved, None); }
         res
     };
     fn disconnect() -> () => raw |this| {
         this.inner.begin_generation();
-        this.inner.post(Msg::Disconnected(ConnectionPhase::Disconnected));
-        this.inner.sessions.disconnect();
+        this.inner.drop_connection();
     };
     fn add_attachment(session_id: String, filename: String, media_type: Option<String>, data: Vec<u8>) -> Result<u64> => raw |this| {
         let file = UploadFile::under(&filename, media_type.as_deref(), data, &this.sessions().attachment_policy())?;
@@ -1001,10 +974,7 @@ session_methods! {
         this.require_non_demo()?;
         Ok(this.sessions().prepare_paired_workspace_request(&account_id, generation, kind, request)?)
     };
-    fn shutdown() -> () => raw |this| {
-        this.inner.begin_generation();
-        this.inner.post(Msg::Shutdown);
-    };
+    fn shutdown() -> () => raw |this| this.inner.shutdown();
     async fn discover_server(server_url: String) -> ServerDiscovery => raw |this| {
         drop(this.inner.direct_auth()?);
         let (url, discovery) = connection::discover(&this.inner.transport, &server_url, this.inner.config.url_policy).await?;
@@ -1049,9 +1019,6 @@ session_methods! {
         this.events_published().await;
         res
     };
-}
-
-session_methods! {
     post forget_saved_server(server_url: String) => Msg::Saved(SavedMsg::ForgetServer(server_url));
     post refresh_sessions() => Msg::List(ListMsg::Refresh);
     post load_more_sessions() => Msg::List(ListMsg::LoadMore);

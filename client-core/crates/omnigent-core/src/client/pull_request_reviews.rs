@@ -1,91 +1,62 @@
 //! A pull request's inline review threads, read and written through the session's host.
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::{github_resource, pr_query};
-use crate::client::json::{
-    as_object, opt_bool_or, opt_object, opt_objects, opt_str, opt_u64, req_str,
-};
+use crate::client::json::Obj;
 use crate::client::requests::{invalid_input, malformed, validate_identifier};
 use crate::client::{ClientCore, SessionError};
 use crate::http::HttpTransport;
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{enum_table, pub_structs};
 
 /// The provider's longest comment, in Unicode scalar values (the web's `MAX_PULL_REQUEST_COMMENT_CHARACTERS`).
 pub const MAX_REVIEW_COMMENT_CHARACTERS: usize = 65_536;
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ReviewSide => "Which side of the diff a thread anchors to." {
-        Left => "The base: removed lines and the old numbers of unchanged ones.",
-        Right => "The head: added lines and the new numbers of unchanged ones.",
+client_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ReviewSide => "Diff side a review thread anchors to." {
+        Left, Right,
     }
 }
 
-impl ReviewSide {
-    pub(crate) const fn wire(self) -> &'static str {
-        match self {
-            Self::Left => "LEFT",
-            Self::Right => "RIGHT",
-        }
-    }
+enum_table! {
+    impl ReviewSide;
+    pub(crate) const fn wire;
+    fn from_wire;
+    { Left => "LEFT", Right => "RIGHT" }
+}
 
+impl ReviewSide {
     pub(crate) fn parse(value: Option<&str>) -> Option<Self> {
-        match value {
-            Some("LEFT") => Some(Self::Left),
-            Some("RIGHT") => Some(Self::Right),
-            _ => None,
-        }
+        value.and_then(Self::from_wire)
     }
 }
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewComment => "One comment of a review thread." {
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub publication: Option<crate::pull_request_publication::CommentPublication> => "Provider actions and reactions for this exact comment.",
-        pub id: String => "Stable id.",
-        pub author: Option<String> => "The author's login.",
-        pub body: String => "Markdown.",
-        pub created_at: Option<String> => "ISO-8601 creation time.",
-        pub url: Option<String> => "Its page.",
-        pub minimized: bool => "The provider hides it.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub publication: Option<crate::pull_request_publication::CommentPublication>,
+        pub id: String, pub author: Option<String>, pub body: String,
+        pub created_at: Option<String>, pub url: Option<String>, pub minimized: bool,
     }
     #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewCommentPage => "A page of a thread's comments." {
-        pub comments: Vec<ReviewComment> => "The comments, oldest first.",
-        pub has_more: bool => "Older comments remain.",
-        pub next_cursor: Option<String> => "Where the next page starts.",
-        pub warning: Option<String> => "Why some could not be read.",
+        pub comments: Vec<ReviewComment>, pub has_more: bool,
+        pub next_cursor: Option<String>, pub warning: Option<String>,
     }
-    #[allow(clippy::struct_excessive_bools, reason = "independent facts the host reports about one thread")] #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewThread => "An inline review thread." {
-        pub id: String => "Stable id.",
-        pub path: String => "The file.",
-        pub side: Option<ReviewSide> => "The side it anchors to; `None` for one this client does not know.",
-        pub line: Option<u64> => "Its last line at the current revision; `None` once outdated.",
-        pub start_line: Option<u64> => "Its first line, for a range.",
-        pub start_side: Option<ReviewSide> => "The first line's side, when it differs.",
-        pub original_line: Option<u64> => "Its last line when it was written.",
-        pub original_start_line: Option<u64> => "Its first line when it was written.",
-        pub on_file: bool => "About the whole file rather than lines.",
-        pub resolved: bool => "Resolved on the provider.",
-        pub outdated: bool => "The lines changed since it was written.",
-        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub can_change_resolution: bool => "The viewer may change this thread’s current resolved state.",
-        pub can_reply: bool => "The account can reply.",
-        pub diff_hunk: String => "The patch lines it was written on.",
-        pub comments: ReviewCommentPage => "Its newest comments.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewThread => "An inline review thread." {
+        pub id: String, pub path: String, pub side: Option<ReviewSide>,
+        pub line: Option<u64>, pub start_line: Option<u64>, pub start_side: Option<ReviewSide>,
+        pub original_line: Option<u64>, pub original_start_line: Option<u64>,
+        pub on_file: bool, pub resolved: bool, pub outdated: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub can_change_resolution: bool,
+        pub can_reply: bool, pub diff_hunk: String, pub comments: ReviewCommentPage,
     }
     #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewThreadsPage => "A page of the PR's threads at one revision." {
-        pub threads: Vec<ReviewThread> => "The threads.",
-        pub has_more: bool => "More threads remain.",
-        pub next_cursor: Option<String> => "Where the next page starts.",
-        pub warning: Option<String> => "Why some could not be read.",
-        pub head_sha: String => "The head the threads were read at.",
-        pub base_sha: String => "The base the threads were read at.",
+        pub threads: Vec<ReviewThread>, pub has_more: bool,
+        pub next_cursor: Option<String>, pub warning: Option<String>,
+        pub head_sha: String, pub base_sha: String,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewAnchor => "Where a new thread goes: a line, or a range of one side, at the revision on screen." {
-        pub path: String => "The file.",
-        pub side: ReviewSide => "The side.",
-        pub line: u64 => "The last line.",
-        pub start_line: Option<u64> => "The first line of a range.",
-        pub head_sha: String => "The head on screen.",
-        pub base_sha: String => "The base on screen.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewAnchor => "Diff location for a new review thread." {
+        pub path: String, pub side: ReviewSide, pub line: u64,
+        pub start_line: Option<u64>, pub head_sha: String, pub base_sha: String,
     }
 }
 
@@ -100,82 +71,50 @@ pub fn review_comment_problem(body: &str) -> Option<String> {
         .then(|| format!("A comment can be at most {MAX_REVIEW_COMMENT_CHARACTERS} characters."))
 }
 
-fn decode_comment(object: &Map<String, Value>) -> Result<ReviewComment, String> {
-    Ok(ReviewComment {
-        publication: crate::pull_request_publication::CommentPublication::read(object),
-        id: req_str(object, "id")?,
-        author: opt_str(object, "author")?,
-        body: opt_str(object, "body")?.unwrap_or_default(),
-        created_at: opt_str(object, "created_at")?,
-        url: opt_str(object, "url")?,
-        minimized: opt_bool_or(object, "minimized", false)?,
-    })
+fn decode_comment(obj: Obj<'_>) -> Result<ReviewComment, String> {
+    decode_obj! { obj => ReviewComment {
+        publication = crate::pull_request_publication::CommentPublication::read(obj.0),
+        id: req_str, author: str, body: str_or, created_at: str, url: str, minimized: bool,
+    }}
 }
 
-fn decode_comment_page(object: &Map<String, Value>) -> Result<ReviewCommentPage, String> {
-    Ok(ReviewCommentPage {
-        comments: opt_objects(object, "data")?
-            .into_iter()
-            .map(decode_comment)
-            .collect::<Result<_, _>>()?,
-        has_more: opt_bool_or(object, "has_more", false)?,
-        next_cursor: opt_str(object, "next_cursor")?,
-        warning: opt_str(object, "warning")?,
-    })
+fn decode_comment_page(obj: Obj<'_>) -> Result<ReviewCommentPage, String> {
+    decode_obj! { obj => ReviewCommentPage {
+        comments: map_objs("data", decode_comment), has_more: bool, next_cursor: str, warning: str,
+    }}
 }
 
-fn decode_thread(object: &Map<String, Value>) -> Result<ReviewThread, String> {
-    let comments = match opt_object(object, "comments")? {
-        Some(page) => decode_comment_page(page)?,
-        None => ReviewCommentPage::default(),
-    };
-    let resolved = opt_bool_or(object, "resolved", false)?;
+fn decode_thread(obj: Obj<'_>) -> Result<ReviewThread, String> {
+    let comments = obj
+        .obj("comments")?
+        .map_or_else(|| Ok(ReviewCommentPage::default()), decode_comment_page)?;
+    let resolved = obj.bool("resolved")?;
     let res_key = if resolved {
         "can_unresolve"
     } else {
         "can_resolve"
     };
-    Ok(ReviewThread {
-        can_change_resolution: opt_bool_or(object, res_key, false)?,
-        id: req_str(object, "id")?,
-        path: req_str(object, "path")?,
-        side: ReviewSide::parse(opt_str(object, "side")?.as_deref()),
-        line: opt_u64(object, "line")?,
-        start_line: opt_u64(object, "start_line")?,
-        start_side: ReviewSide::parse(opt_str(object, "start_side")?.as_deref()),
-        original_line: opt_u64(object, "original_line")?,
-        original_start_line: opt_u64(object, "original_start_line")?,
-        on_file: opt_str(object, "subject_type")?.as_deref() == Some("FILE"),
-        resolved,
-        outdated: opt_bool_or(object, "outdated", false)?,
-        can_reply: opt_bool_or(object, "can_reply", false)?,
-        diff_hunk: opt_str(object, "diff_hunk")?.unwrap_or_default(),
-        comments,
-    })
+    decode_obj! { obj => ReviewThread {
+        can_change_resolution: bool(res_key), id: req_str, path: req_str,
+        side = ReviewSide::parse(obj.str("side")?.as_deref()), line: opt_u64, start_line: opt_u64,
+        start_side = ReviewSide::parse(obj.str("start_side")?.as_deref()),
+        original_line: opt_u64, original_start_line: opt_u64,
+        on_file = obj.str("subject_type")?.as_deref() == Some("FILE"),
+        = resolved, outdated: bool, can_reply: bool, diff_hunk: str_or, = comments,
+    }}
 }
 
 /// Decodes a page of threads.
-/// # Errors
-/// A description of the first malformed field.
 pub fn decode_threads_page(value: &Value) -> Result<ReviewThreadsPage, String> {
-    let object = as_object(value, "review threads")?;
-    Ok(ReviewThreadsPage {
-        threads: opt_objects(object, "data")?
-            .into_iter()
-            .map(decode_thread)
-            .collect::<Result<_, _>>()?,
-        has_more: opt_bool_or(object, "has_more", false)?,
-        next_cursor: opt_str(object, "next_cursor")?,
-        warning: opt_str(object, "warning")?,
-        head_sha: opt_str(object, "head_sha")?.unwrap_or_default(),
-        base_sha: opt_str(object, "base_sha")?.unwrap_or_default(),
-    })
+    let obj = Obj::of(value, "review threads")?;
+    decode_obj! { obj => ReviewThreadsPage {
+        threads: map_objs("data", decode_thread), has_more: bool, next_cursor: str,
+        warning: str, head_sha: str_or, base_sha: str_or,
+    }}
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// A page of `pr_url`'s review threads: the first, or the one after `after`'s cursor at its revision (`after` = cursor, head, base).
-    /// # Errors
-    /// The host read errors (see [`ClientCore::pull_request_info`]) and [`SessionError::MalformedResponse`].
     pub async fn pull_request_review_threads(
         &self,
         session_id: &str,
@@ -185,18 +124,17 @@ impl<T: HttpTransport> ClientCore<T> {
         let path = github_resource(session_id, "review-threads")?;
         let mut query = pr_query(Some(pr_url));
         if let Some((cursor, head, base)) = after {
-            query.push(("after", cursor.to_owned()));
-            query.push(("head_sha", head.to_owned()));
-            query.push(("base_sha", base.to_owned()));
+            query.extend([
+                ("after", cursor.to_owned()),
+                ("head_sha", head.to_owned()),
+                ("base_sha", base.to_owned()),
+            ]);
         }
-        let result = self.host_resource_read(&path, &query).await;
-        self.dispatch();
-        decode_threads_page(&result?).map_err(malformed(&path))
+        let value = dispatch!(self, self.host_resource_read(&path, &query).await)?;
+        decode_threads_page(&value).map_err(malformed(&path))
     }
 
     /// The page of `thread_id`'s comments after `cursor`.
-    /// # Errors
-    /// As [`ClientCore::pull_request_review_threads`].
     pub async fn review_thread_comments(
         &self,
         session_id: &str,
@@ -208,10 +146,9 @@ impl<T: HttpTransport> ClientCore<T> {
         let path = github_resource(session_id, &format!("review-threads/{thread_id}/comments"))?;
         let mut query = pr_query(Some(pr_url));
         query.push(("after", cursor.to_owned()));
-        let result = self.host_resource_read(&path, &query).await;
-        self.dispatch();
-        let value = result?;
-        decode_comment_page(as_object(&value, "comments").map_err(malformed(&path))?)
+        let value = dispatch!(self, self.host_resource_read(&path, &query).await)?;
+        Obj::of(&value, "comments")
+            .and_then(decode_comment_page)
             .map_err(malformed(&path))
     }
 
@@ -221,25 +158,22 @@ impl<T: HttpTransport> ClientCore<T> {
         body: &str,
         request: &Value,
         field: &str,
-        decode: impl FnOnce(&Map<String, Value>) -> Result<R, String>,
+        decode: impl FnOnce(Obj<'_>) -> Result<R, String>,
     ) -> Result<R, SessionError> {
         if let Some(reason) = review_comment_problem(body) {
             return Err(invalid_input(reason));
         }
-        let result = self.write_pull_request_resource(path, request).await;
-        self.dispatch();
-        let value = result?;
-        let bad = malformed(path);
-        let object = as_object(&value, field).map_err(&bad)?;
-        let nested = opt_object(object, field)
-            .map_err(&bad)?
-            .ok_or_else(|| bad(format!("`{field}` is missing")))?;
-        decode(nested).map_err(&bad)
+        let value = dispatch!(self, self.write_pull_request_resource(path, request).await)?;
+        Obj::of(&value, field)
+            .and_then(|obj| {
+                obj.obj(field)?
+                    .ok_or_else(|| format!("`{field}` is missing"))
+            })
+            .and_then(decode)
+            .map_err(malformed(path))
     }
 
     /// Replies to `thread_id`; answers the reply as the provider stored it.
-    /// # Errors
-    /// [`SessionError::InvalidInput`] for a blank or too-long reply; the write errors, with the host's reason in [`SessionError::Rejected`].
     pub async fn reply_to_review_thread(
         &self,
         session_id: &str,
@@ -249,14 +183,17 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<ReviewComment, SessionError> {
         validate_identifier(thread_id)?;
         let path = github_resource(session_id, &format!("review-threads/{thread_id}/replies"))?;
-        let request = json!({ "pr_url": pr_url, "body": body });
-        self.post_review_item(&path, body, &request, "comment", decode_comment)
-            .await
+        self.post_review_item(
+            &path,
+            body,
+            &json!({"pr_url": pr_url, "body": body}),
+            "comment",
+            decode_comment,
+        )
+        .await
     }
 
     /// Starts a review thread at `anchor`; answers the thread as the provider stored it.
-    /// # Errors
-    /// As [`ClientCore::reply_to_review_thread`].
     pub async fn create_review_thread(
         &self,
         session_id: &str,

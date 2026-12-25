@@ -12,7 +12,6 @@ nonisolated struct CLIPlanStep: Hashable, Sendable {
   var text: String
   var status: Status
 }
-
 nonisolated enum CLIToolCall: Hashable, Sendable {
   case command(String)
   case read(String)
@@ -92,7 +91,6 @@ nonisolated enum CLIToolCall: Hashable, Sendable {
       ? String(line.prefix(argumentCharacters)) + "\u{2026}" : line
   }
 }
-
 nonisolated struct CLIToolStep: Hashable, Sendable, Identifiable {
   let entry: ToolEntry
   let call: CLIToolCall
@@ -120,7 +118,6 @@ nonisolated struct CLIToolStep: Hashable, Sendable, Identifiable {
     return recorded
   }
 }
-
 nonisolated enum CLIToolCell: Hashable, Sendable, Identifiable {
   case explored([CLIToolStep])
   case call(CLIToolStep)
@@ -144,7 +141,6 @@ nonisolated enum CLIToolCell: Hashable, Sendable, Identifiable {
     return cells
   }
 }
-
 nonisolated struct CLIExploredLine: Hashable, Sendable, Identifiable {
   var steps: [CLIToolStep]
   var id: String { steps.first?.id ?? "" }
@@ -176,7 +172,6 @@ nonisolated struct CLIExploredLine: Hashable, Sendable, Identifiable {
     return nil
   }
 }
-
 nonisolated struct CLIToolArguments: Hashable, Sendable {
   struct Field: Hashable, Sendable {
     var key: String
@@ -244,18 +239,11 @@ nonisolated struct CLIToolArguments: Hashable, Sendable {
     }
   }
 }
-
 enum CLIShell {
   nonisolated static func lines(_ script: String) -> [String] {
     script.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
   }
-  static func highlighted(_ text: String, _ palette: CLIPalette) -> AttributedString {
-    CodeHighlighting.attributed(text, spans: CodeHighlighting.spans(text, language: "bash")) {
-      CLICodeHighlightCache.color($0, palette).color
-    }
-  }
 }
-
 nonisolated enum CLIDiffCounts {
   static func append(to line: inout CLILineText, added: Int, removed: Int, _ palette: CLIPalette) {
     line.append(" (")
@@ -265,7 +253,6 @@ nonisolated enum CLIDiffCounts {
     line.append(")")
   }
 }
-
 enum CLIDiffFiles {
   static let previewRows = 12
   static let maxRows = 400
@@ -278,7 +265,6 @@ enum CLIDiffFiles {
     }
   }
 }
-
 extension CLIExploredLine {
   func outputTrees(palette: CLIPalette, isOpen: (String) -> Bool, action: (String) -> String)
     -> [CLIWorkTree]
@@ -305,7 +291,6 @@ extension CLIExploredLine {
     return text
   }
 }
-
 struct CLIToolLines: Equatable {
   let entries: [ToolEntry]
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -360,7 +345,6 @@ struct CLIToolLines: Equatable {
     return stack
   }
 }
-
 nonisolated enum CLIAgentTool {
   static let names: Set<String> = [
     "spawn_agent", "agent", "task", "subagent", "sub_agent", "delegate", "start_agent",
@@ -369,7 +353,6 @@ nonisolated enum CLIAgentTool {
     names.contains((entry.primary?.activity?.title ?? "").lowercased())
   }
 }
-
 struct CLIAgentLine {
   enum Phase {
     case started
@@ -406,7 +389,6 @@ struct CLIAgentLine {
     ).named("tool-\(entry.id)-\(phase == .started ? "started" : "finished")")
   }
 }
-
 extension CLIToolStep {
   @MainActor static func actions(
     for steps: [Self], isExpanded: Bool, toggle: @escaping @MainActor () -> Void
@@ -435,7 +417,6 @@ extension CLIToolStep {
     return actions
   }
 }
-
 extension CLIToolStep {
   nonisolated var isEdit: Bool {
     if case .edit = call { return true }
@@ -456,7 +437,7 @@ extension CLIToolStep {
     } else if case .command(let script) = call {
       line.append(entry.isRunning ? "Running" : "Ran", bold: true)
       line.append(" ")
-      line.append(shell: CLIShell.lines(script).first ?? "", palette)
+      line.append(shell: CLIShell.lines(script).first ?? "")
     } else if case .other(let name, let arguments) = call {
       let verb = entry.isRunning ? "Calling " : "Called "
       line.append(entry.call == nil ? "" : verb, bold: true)
@@ -516,7 +497,6 @@ extension CLIToolStep {
     return details
   }
 }
-
 struct CLIToolLine {
   static let previewLines = 3
   static let commandLines = 2
@@ -570,14 +550,12 @@ struct CLIToolLine {
     }
   }
 }
-
 nonisolated struct CLIDiffFile: Hashable, Sendable {
   enum Change: Hashable, Sendable {
     case added
     case deleted
     case edited
   }
-
   struct Row: Hashable, Sendable {
     var kind: DiffLineKind?
     var number: Int?
@@ -612,7 +590,6 @@ nonisolated struct CLIDiffFile: Hashable, Sendable {
     for index in file.rows.indices { file.rows[index].number = index + 1 }
     return file
   }
-
   private struct Reader {
     let hasGutter: Bool
     var files: [CLIDiffFile] = []
@@ -661,7 +638,6 @@ nonisolated struct CLIDiffFile: Hashable, Sendable {
     }
   }
 }
-
 enum CLIDiffRows {
   nonisolated static func sign(_ kind: DiffLineKind?) -> String {
     switch kind {

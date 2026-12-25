@@ -7,7 +7,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Review conversations and an optional new conversation editor for a diff line or file.
 public struct PullRequestReviewThreadsView {
   private let threads: [PullRequestReviewThreadState]
@@ -55,8 +54,7 @@ public struct PullRequestReviewThreadsView {
   }
 }
 private final class RequestReviewContent: NativeSlot {
-  let draft = RequestNewThread()
-  let local = NativeSlot()
+  let (draft, local) = (RequestNewThread(), NativeSlot())
   let threads = RequestCardList<RequestReviewThread>()
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -157,8 +155,8 @@ private final class RequestReviewThread: NativeSlot {
       PullRequestCommentField(
         prompt: "Write a reply…", text: thread.reply, isBusy: actions.isBusy, problem: nil,
         destination: .provider(account: actions.account, providerName: actions.providerName),
-        setText: { actions.setReply?(thread.id, $0) },
-        post: post, postTitle: "Reply", stageTitle: actions.stageTitle, stage: stage
+        setText: { actions.setReply?(thread.id, $0) }, post: post, postTitle: "Reply",
+        stageTitle: actions.stageTitle, stage: stage
       ).mount(in: reply, context: ctx)
     } else {
       reply.content = nil
@@ -530,12 +528,12 @@ private final class RequestLocalCard: NativeSlot {
     }
   }
   private func heading(
-    _ comment: PullRequestLocalCommentState, actions: PullRequestLocalCommentActions,
-    editing: Bool, in ctx: NativeViewContext
+    _ comment: PullRequestLocalCommentState, actions: PullRequestLocalCommentActions, editing: Bool,
+    in ctx: NativeViewContext
   ) -> NativeView {
     let parts =
-      ["Local comment", comment.lineLabel]
-      + (comment.earlier ? ["Earlier revision"] : []) + (comment.addressed ? ["Addressed"] : [])
+      ["Local comment", comment.lineLabel] + (comment.earlier ? ["Earlier revision"] : [])
+      + (comment.addressed ? ["Addressed"] : [])
     let row = prRow()
     row.append(ctx.prLabel(parts.joined(separator: " \u{00B7} "), style: .caption1), share: 1)
     let enabled = ctx.isEnabled && !actions.isBusy

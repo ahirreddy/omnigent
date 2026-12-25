@@ -35,8 +35,8 @@ bool MakePipe(int fds[2], std::string* error) {
     *error = std::string("pipe failed: ") + std::strerror(errno);
     return false;
   }
-  for (int index = 0; index < 2; ++index) {
-    if (fcntl(fds[index], F_SETFD, FD_CLOEXEC) != 0) {
+  for (int i = 0; i < 2; ++i) {
+    if (fcntl(fds[i], F_SETFD, FD_CLOEXEC) != 0) {
       *error = std::string("fcntl failed: ") + std::strerror(errno);
       close(fds[0]);
       close(fds[1]);
@@ -46,14 +46,22 @@ bool MakePipe(int fds[2], std::string* error) {
   return true;
 }
 
+std::vector<char*> ToPtrs(std::vector<std::string>& values) {
+  std::vector<char*> ptrs;
+  ptrs.reserve(values.size() + 1);
+  for (std::string& v : values) ptrs.push_back(v.data());
+  ptrs.push_back(nullptr);
+  return ptrs;
+}
+
 #if defined(__APPLE__)
 double MachToSeconds(uint64_t ticks) {
-  static mach_timebase_info_data_t timebase = [] {
+  static const mach_timebase_info_data_t kTimebase = [] {
     mach_timebase_info_data_t info{};
     mach_timebase_info(&info);
     return info;
   }();
-  return static_cast<double>(ticks) * timebase.numer / timebase.denom / 1e9;
+  return static_cast<double>(ticks) * kTimebase.numer / kTimebase.denom / 1e9;
 }
 
 std::vector<pid_t> ChildrenOf(pid_t pid) {
@@ -64,46 +72,70 @@ std::vector<pid_t> ChildrenOf(pid_t pid) {
   return children;
 }
 #else
-/// pid -> parent pid for every process visible in /proc.
 std::map<pid_t, pid_t> ParentMap() {
   std::map<pid_t, pid_t> parents;
-  DIR* directory = opendir("/proc");
-  if (directory == nullptr) {
-    return parents;
-  }
-  while (dirent* entry = readdir(directory)) {
+  DIR* dir = opendir("/proc");
+  if (!dir) return parents;
+  while (dirent* entry = readdir(dir)) {
     char* end = nullptr;
     const long pid = std::strtol(entry->d_name, &end, 10);
-    if (end == entry->d_name || *end != '\0') {
-      continue;
-    }
+    if (end == entry->d_name || *end != '\0') continue;
     std::ifstream stat("/proc/" + std::string(entry->d_name) + "/stat");
     std::string line;
-    if (!std::getline(stat, line)) {
-      continue;
-    }
+    if (!std::getline(stat, line)) continue;
     const size_t close_paren = line.rfind(')');
-    if (close_paren == std::string::npos) {
-      continue;
-    }
+    if (close_paren == std::string::npos) continue;
     std::istringstream fields(line.substr(close_paren + 2));
     std::string state;
     long parent = 0;
     fields >> state >> parent;
     parents[static_cast<pid_t>(pid)] = static_cast<pid_t>(parent);
   }
-  closedir(directory);
+  closedir(dir);
   return parents;
 }
 
-std::vector<pid_t> ChildrenOf(pid_t pid, const std::map<pid_t, pid_t>& parents) {
-  std::vector<pid_t> children;
-  for (const auto& [child, parent] : parents) {
-    if (parent == pid) {
-      children.push_back(child);
+bool ProcessCpuTicks(pid_t pid, double* cpu_seconds, std::string* error) {
+  std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
+  std::string line;
+  if (!std::getline(stat, line)) {
+    *error = "cannot read /proc/" + std::to_string(pid) + "/stat";
+    return false;
+  }
+  const size_t close_paren = line.rfind(')');
+  if (close_paren == std::string::npos) {
+    *error = "malformed /proc/" + std::to_string(pid) + "/stat";
+    return false;
+  }
+  std::istringstream fields(line.substr(close_paren + 2));
+  std::string field;
+  unsigned long long utime = 0, stime = 0;
+  for (int i = 3; i <= 15 && fields >> field; ++i) {
+    if (i == 14) utime = std::strtoull(field.c_str(), nullptr, 10);
+    else if (i == 15) stime = std::strtoull(field.c_str(), nullptr, 10);
+  }
+  *cpu_seconds = static_cast<double>(utime + stime) / static_cast<double>(sysconf(_SC_CLK_TCK));
+  return true;
+}
+
+bool ProcessCpuSchedstat(pid_t pid, double* cpu_seconds) {
+  const std::string tasks = "/proc/" + std::to_string(pid) + "/task";
+  DIR* dir = opendir(tasks.c_str());
+  if (!dir) return false;
+  unsigned long long total = 0;
+  bool any = false;
+  while (dirent* entry = readdir(dir)) {
+    if (entry->d_name[0] == '.') continue;
+    std::ifstream schedstat(tasks + "/" + entry->d_name + "/schedstat");
+    unsigned long long runtime = 0;
+    if (schedstat >> runtime) {
+      total += runtime;
+      any = true;
     }
   }
-  return children;
+  closedir(dir);
+  *cpu_seconds = static_cast<double>(total) / 1e9;
+  return any;
 }
 #endif
 
@@ -112,13 +144,15 @@ std::vector<pid_t> Descendants(pid_t root) {
 #if !defined(__APPLE__)
   const std::map<pid_t, pid_t> parents = ParentMap();
 #endif
-  for (size_t index = 0; index < all.size(); ++index) {
+  for (size_t i = 0; i < all.size(); ++i) {
 #if defined(__APPLE__)
-    const std::vector<pid_t> children = ChildrenOf(all[index]);
-#else
-    const std::vector<pid_t> children = ChildrenOf(all[index], parents);
-#endif
+    const auto children = ChildrenOf(all[i]);
     all.insert(all.end(), children.begin(), children.end());
+#else
+    for (const auto& [child, parent] : parents) {
+      if (parent == all[i]) all.push_back(child);
+    }
+#endif
   }
   return all;
 }
@@ -127,19 +161,13 @@ std::vector<pid_t> Descendants(pid_t root) {
 
 std::string FindExecutableOnPath(const std::string& name) {
   const char* path = std::getenv("PATH");
-  if (path == nullptr) {
-    return "";
-  }
+  if (!path) return "";
   std::stringstream entries(path);
-  std::string directory;
-  while (std::getline(entries, directory, ':')) {
-    if (directory.empty()) {
-      continue;
-    }
-    const std::string candidate = directory + "/" + name;
-    if (access(candidate.c_str(), X_OK) == 0) {
-      return candidate;
-    }
+  std::string dir;
+  while (std::getline(entries, dir, ':')) {
+    if (dir.empty()) continue;
+    const std::string candidate = dir + "/" + name;
+    if (access(candidate.c_str(), X_OK) == 0) return candidate;
   }
   return "";
 }
@@ -150,87 +178,62 @@ bool SpawnWithPipes(const std::vector<std::string>& argv, const std::vector<std:
     *error = "empty command line";
     return false;
   }
-  int in[2];
-  int out[2];
-  int err[2];
-  if (!MakePipe(in, error)) {
-    return false;
-  }
-  if (!MakePipe(out, error)) {
-    close(in[0]);
-    close(in[1]);
-    return false;
-  }
-  if (!MakePipe(err, error)) {
-    close(in[0]);
-    close(in[1]);
-    close(out[0]);
-    close(out[1]);
-    return false;
+  int pipes[3][2] = {{-1, -1}, {-1, -1}, {-1, -1}};
+  for (int i = 0; i < 3; ++i) {
+    if (!MakePipe(pipes[i], error)) {
+      for (int j = 0; j < i; ++j) {
+        close(pipes[j][0]);
+        close(pipes[j][1]);
+      }
+      return false;
+    }
   }
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
-  posix_spawn_file_actions_adddup2(&actions, in[0], STDIN_FILENO);
-  posix_spawn_file_actions_adddup2(&actions, out[1], STDOUT_FILENO);
-  posix_spawn_file_actions_adddup2(&actions, err[1], STDERR_FILENO);
+  posix_spawn_file_actions_adddup2(&actions, pipes[0][0], STDIN_FILENO);
+  posix_spawn_file_actions_adddup2(&actions, pipes[1][1], STDOUT_FILENO);
+  posix_spawn_file_actions_adddup2(&actions, pipes[2][1], STDERR_FILENO);
 
-  std::vector<std::string> environment;
-  for (char** entry = environ; *entry != nullptr; ++entry) {
-    environment.emplace_back(*entry);
-  }
-  environment.insert(environment.end(), env_extra.begin(), env_extra.end());
-  std::vector<char*> env_pointers;
-  for (std::string& entry : environment) {
-    env_pointers.push_back(entry.data());
-  }
-  env_pointers.push_back(nullptr);
-  std::vector<std::string> arguments = argv;
-  std::vector<char*> arg_pointers;
-  for (std::string& argument : arguments) {
-    arg_pointers.push_back(argument.data());
-  }
-  arg_pointers.push_back(nullptr);
+  std::vector<std::string> env;
+  for (char** entry = environ; *entry != nullptr; ++entry) env.emplace_back(*entry);
+  env.insert(env.end(), env_extra.begin(), env_extra.end());
+  std::vector<std::string> args = argv;
+  auto env_ptrs = ToPtrs(env);
+  auto arg_ptrs = ToPtrs(args);
 
   pid_t pid = -1;
-  const int status = posix_spawn(&pid, arguments[0].c_str(), &actions, nullptr, arg_pointers.data(),
-                                 env_pointers.data());
+  const int status = posix_spawn(&pid, args[0].c_str(), &actions, nullptr, arg_ptrs.data(),
+                                 env_ptrs.data());
   posix_spawn_file_actions_destroy(&actions);
-  close(in[0]);
-  close(out[1]);
-  close(err[1]);
+  close(pipes[0][0]);
+  close(pipes[1][1]);
+  close(pipes[2][1]);
   if (status != 0) {
-    close(in[1]);
-    close(out[0]);
-    close(err[0]);
-    *error = "cannot start " + arguments[0] + ": " + std::strerror(status);
+    close(pipes[0][1]);
+    close(pipes[1][0]);
+    close(pipes[2][0]);
+    *error = "cannot start " + args[0] + ": " + std::strerror(status);
     return false;
   }
   child->pid = pid;
-  child->stdin_fd = in[1];
-  child->stdout_fd = out[0];
-  child->stderr_fd = err[0];
+  child->stdin_fd = pipes[0][1];
+  child->stdout_fd = pipes[1][0];
+  child->stderr_fd = pipes[2][0];
   return true;
 }
 
 bool RunCapture(const std::vector<std::string>& argv, std::string* output, int* exit_status,
                 std::string* error) {
   ChildProcess child;
-  if (!SpawnWithPipes(argv, {}, &child, error)) {
-    return false;
-  }
+  if (!SpawnWithPipes(argv, {}, &child, error)) return false;
   close(child.stdin_fd);
-  // Merge both streams; read stdout then stderr (version and encoder lists are small).
   for (int fd : {child.stdout_fd, child.stderr_fd}) {
     char buffer[4096];
     while (true) {
-      const ssize_t count = read(fd, buffer, sizeof(buffer));
-      if (count < 0 && errno == EINTR) {
-        continue;
-      }
-      if (count <= 0) {
-        break;
-      }
-      output->append(buffer, static_cast<size_t>(count));
+      const ssize_t n = read(fd, buffer, sizeof(buffer));
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) break;
+      output->append(buffer, static_cast<size_t>(n));
     }
     close(fd);
   }
@@ -259,66 +262,6 @@ bool ReapChild(pid_t pid, double* cpu_seconds, std::string* error) {
   return true;
 }
 
-#if !defined(__APPLE__)
-namespace {
-
-/// utime + stime from /proc/<pid>/stat: cumulative (exited threads included), 10 ms ticks.
-bool ProcessCpuTicks(pid_t pid, double* cpu_seconds, std::string* error) {
-  std::ifstream stat("/proc/" + std::to_string(pid) + "/stat");
-  std::string line;
-  if (!std::getline(stat, line)) {
-    *error = "cannot read /proc/" + std::to_string(pid) + "/stat";
-    return false;
-  }
-  const size_t close_paren = line.rfind(')');
-  if (close_paren == std::string::npos) {
-    *error = "malformed /proc/" + std::to_string(pid) + "/stat";
-    return false;
-  }
-  std::istringstream fields(line.substr(close_paren + 2));
-  std::string field;
-  // Fields after the command: state is field 3; utime and stime are fields 14 and 15.
-  unsigned long long utime = 0;
-  unsigned long long stime = 0;
-  for (int index = 3; index <= 15 && fields >> field; ++index) {
-    if (index == 14) {
-      utime = std::strtoull(field.c_str(), nullptr, 10);
-    } else if (index == 15) {
-      stime = std::strtoull(field.c_str(), nullptr, 10);
-    }
-  }
-  *cpu_seconds = static_cast<double>(utime + stime) / static_cast<double>(sysconf(_SC_CLK_TCK));
-  return true;
-}
-
-/// Sum of the live threads' run time from /proc/<pid>/task/*/schedstat (nanoseconds).
-bool ProcessCpuSchedstat(pid_t pid, double* cpu_seconds) {
-  const std::string tasks = "/proc/" + std::to_string(pid) + "/task";
-  DIR* directory = opendir(tasks.c_str());
-  if (directory == nullptr) {
-    return false;
-  }
-  unsigned long long total = 0;
-  bool any = false;
-  while (dirent* entry = readdir(directory)) {
-    if (entry->d_name[0] == '.') {
-      continue;
-    }
-    std::ifstream schedstat(tasks + "/" + entry->d_name + "/schedstat");
-    unsigned long long runtime = 0;
-    if (schedstat >> runtime) {
-      total += runtime;
-      any = true;
-    }
-  }
-  closedir(directory);
-  *cpu_seconds = static_cast<double>(total) / 1e9;
-  return any;
-}
-
-}  // namespace
-#endif
-
 bool ProcessCpuTime(pid_t pid, double* cpu_seconds, std::string* error) {
 #if defined(__APPLE__)
   rusage_info_v2 info{};
@@ -329,11 +272,8 @@ bool ProcessCpuTime(pid_t pid, double* cpu_seconds, std::string* error) {
   *cpu_seconds = MachToSeconds(info.ri_user_time + info.ri_system_time);
   return true;
 #else
-  // Nanosecond run time of the live threads; the tick count also covers exited threads.
   double ticks = 0;
-  if (!ProcessCpuTicks(pid, &ticks, error)) {
-    return false;
-  }
+  if (!ProcessCpuTicks(pid, &ticks, error)) return false;
   double precise = 0;
   *cpu_seconds = ProcessCpuSchedstat(pid, &precise) ? std::max(precise, ticks) : ticks;
   return true;
@@ -368,9 +308,7 @@ std::vector<pid_t> DescendantProcesses(pid_t root) {
 int SignalDescendants(pid_t root, int signal_number) {
   int count = 0;
   for (pid_t pid : DescendantProcesses(root)) {
-    if (kill(pid, signal_number) == 0) {
-      ++count;
-    }
+    if (kill(pid, signal_number) == 0) ++count;
   }
   return count;
 }
@@ -388,8 +326,7 @@ bool ProcessTreeResidentBytes(pid_t pid, long long* bytes, std::string* error) {
     }
 #else
     std::ifstream statm("/proc/" + std::to_string(member) + "/statm");
-    long long size = 0;
-    long long resident = 0;
+    long long size = 0, resident = 0;
     if (statm >> size >> resident) {
       total += resident * sysconf(_SC_PAGESIZE);
       any = true;

@@ -77,18 +77,20 @@ pub fn is_databricks_response(response: &HttpResponse) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::testing::{APPS_DOMAIN, ScriptedTransport};
-    use crate::http::HttpHeader;
+    use crate::{
+        auth::testing::{APPS_DOMAIN, ScriptedTransport},
+        http::HttpHeader,
+        testing::eqs,
+    };
     use futures::executor::block_on;
     #[allow(clippy::unnecessary_wraps, reason = "matches ScriptedTransport::push")]
     fn head(status: u16, headers: &[(&str, &str)]) -> Result<HttpResponse, TransportError> {
-        let headers = headers
-            .iter()
-            .map(|(n, v)| HttpHeader::new(*n, *v))
-            .collect();
         Ok(HttpResponse {
             status,
-            headers,
+            headers: headers
+                .iter()
+                .map(|(n, v)| HttpHeader::new(*n, *v))
+                .collect(),
             body: Vec::new(),
         })
     }
@@ -100,50 +102,39 @@ mod tests {
                 .unwrap()
                 .to_string()
         };
-        let t = ScriptedTransport::new();
+        let (t, skipped) = (ScriptedTransport::new(), ScriptedTransport::new());
         t.push(head(200, &[("server", "databricks")]));
-        assert_eq!(
-            exp(&t, "https://workspace.example.com"),
-            "https://workspace.example.com/omnigent"
-        );
+        let w1 = exp(&t, "https://workspace.example.com");
         let req = t.take().remove(0);
-        assert_eq!((req.method.as_str(), req.headers), ("HEAD", vec![]));
         t.push(head(200, &[("server", "nginx")]));
-        assert_eq!(
-            exp(&t, "https://app.example.com"),
-            "https://app.example.com/"
+        let w2 = exp(&t, "https://app.example.com");
+        let (mounted, app, fake) = (
+            "https://workspace.example.com/omnigent",
+            format!("https://my-app.aws.{APPS_DOMAIN}"),
+            "https://databricksapps.com.example.org",
         );
-        let skipped = ScriptedTransport::new();
-        let mounted = "https://workspace.example.com/omnigent";
-        assert_eq!(exp(&skipped, mounted), mounted);
-        let app = format!("https://my-app.aws.{APPS_DOMAIN}");
-        assert_eq!(exp(&skipped, &app), format!("{app}/"));
-        assert_eq!(skipped.take(), []);
+        let (s1, s2, st) = (exp(&skipped, mounted), exp(&skipped, &app), skipped.take());
         t.push(head(200, &[("server", "databricks")]));
-        let fake = "https://databricksapps.com.example.org";
-        assert_eq!(exp(&t, fake), format!("{fake}/omnigent"));
+        let f1 = exp(&t, fake);
         t.take();
         t.push(head(302, &[("location", "https://localhost:9999/")]));
-        assert_eq!(
-            (exp(&t, "https://localhost:8443"), t.take().len()),
-            ("https://localhost:8443/".into(), 1)
-        );
+        let (r1, r1_n) = (exp(&t, "https://localhost:8443"), t.take().len());
         t.push(head(302, &[("location", "/elsewhere")]));
         t.push(head(200, &[("server", "databricks")]));
-        assert_eq!(
-            exp(&t, "https://localhost:8443"),
-            "https://localhost:8443/omnigent"
-        );
-        assert_eq!(t.take()[1].url, "https://localhost:8443/elsewhere");
+        let (r2, r2_url) = (exp(&t, "https://localhost:8443"), t.take()[1].url.clone());
         for _ in 0..=MAX_PROBE_REDIRECTS {
             t.push(head(302, &[("location", "/loop")]));
         }
-        assert_eq!(exp(&t, "https://h.example.com"), "https://h.example.com/");
+        let looped = exp(&t, "https://h.example.com");
         let to = TransportError::Timeout {
             message: "8s".into(),
         };
         t.fail(to.clone());
-        let u = Url::parse("https://h.example.com").unwrap();
-        assert_eq!(block_on(expand_if_needed(&t, &u)), Err(to));
+        eqs! {
+            (w1.as_str(), req.method.as_str(), req.headers, w2.as_str()) => ("https://workspace.example.com/omnigent", "HEAD", vec![], "https://app.example.com/");
+            (s1.as_str(), s2, st, f1) => (mounted, format!("{app}/"), vec![], format!("{fake}/omnigent"));
+            (r1.as_str(), r1_n, r2.as_str(), r2_url.as_str(), looped.as_str()) => ("https://localhost:8443/", 1, "https://localhost:8443/omnigent", "https://localhost:8443/elsewhere", "https://h.example.com/");
+            block_on(expand_if_needed(&t, &Url::parse("https://h.example.com").unwrap())) => Err(to);
+        }
     }
 }

@@ -29,14 +29,17 @@ impl IntentId {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum SessionPatch => "A change to one field of a session's list row." {
-        Title(String) => "The title.",
-        Pin(Option<String>) => "The pin's sort key, or `None` for unpinned.",
-        Archived(bool) => "Archived or restored. Archiving also unpins, as the server does.",
-        Project(Option<String>) => "The project it is filed in, or `None` for no project.",
-        Removed => "The row leaves the list (deleted, or left by the caller).",
-        Muted(bool) => "Muted or unmuted for the caller.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum SessionPatch { Title(String), Pin(Option<String>), Archived(bool), Project(Option<String>), Removed, Muted(bool) }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum WritePolicy { Replayable, AtMostOnce }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum IntentState { Queued, InFlight, Unclear, Held }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum Departure { Superseded(Box<SessionSummary>), Gone, GaveUp }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum Turn { Go, Wait, Left(Departure) }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum Begun { Recorded(IntentId), Unneeded(Box<SessionSummary>) }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum IntentTimerKind { Hold, ReindexHold, Unclear }
+}
+
+pub_structs! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct IntentTimer { pub intent: IntentId, pub kind: IntentTimerKind }
 }
 
 impl SessionPatch {
@@ -100,45 +103,6 @@ impl SessionPatch {
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum WritePolicy => "Whether a write may be sent a second time." {
-        Replayable => "Sending it twice ends in the same state (a metadata `PATCH`, or a `DELETE` whose `404` means done): it is sent once more after the link returns.",
-        AtMostOnce => "Never sent again.",
-    }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum IntentState => "Where an intent is in its life." {
-        Queued => "Waiting for the intents ahead of it on the session's lane.",
-        InFlight => "Its write is with the server.",
-        Unclear => "Its write was lost with the link; it goes again when the link returns.",
-        Held => "The server accepted it; it masks its field until a server row agrees or the hold ends.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum Departure => "Why an intent left the ledger before its caller sent it." {
-        Superseded(Box<SessionSummary>) => "A later intent for the same field replaced it; the row as the later one left it.",
-        Gone => "The session was removed.",
-        GaveUp => "The link did not return in time.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum Turn => "What [`IntentLedger::turn`] tells the caller of an intent." {
-        Go => "Send the write now.",
-        Wait => "Not yet; the waker fires when that may have changed.",
-        Left(Departure) => "The intent is no longer in the ledger.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum Begun => "What [`IntentLedger::begin`] did with a new intent." {
-        Recorded(IntentId) => "Recorded; the caller sends its write when [`IntentLedger::turn`] says so.",
-        Unneeded(Box<SessionSummary>) => "It put the field back to what the row said before a queued intent, so both were dropped and there is nothing to send.",
-    }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum IntentTimerKind => "Which of the host's two timers an intent needs." {
-        Hold => "The hold after an accepted write.",
-        ReindexHold => "The hold after an accepted mute, through the list's reindex window.",
-        Unclear => "The wait for the link to return after a lost write.",
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct IntentTimer => "A timer the host runs for one intent; when it fires the host reports it back." {
-        pub intent: IntentId => "The intent.",
-        pub kind: IntentTimerKind => "Which wait it bounds.",
-    }
-}
-
 impl IntentTimer {
     /// How long to wait before reporting the timer back.
     #[must_use]
@@ -151,12 +115,10 @@ impl IntentTimer {
     }
 }
 
-#[derive(Debug)]
-struct SessionIntent {
-    id: IntentId,
-    patch: SessionPatch,
-    state: IntentState,
-    waker: Option<Waker>,
+pub_structs! {
+    #[derive(Debug)] struct SessionIntent { id: IntentId, patch: SessionPatch, state: IntentState, waker: Option<Waker> }
+    /// Pending list-row intents, keyed by scope and then session.
+    #[derive(Debug, Default)] pub struct IntentLedger { next_id: u64, lanes: BTreeMap<String, BTreeMap<String, Lane>>, departed: BTreeMap<IntentId, Departure> }
 }
 
 impl SessionIntent {
@@ -172,14 +134,6 @@ impl SessionIntent {
 }
 
 type Lane = Vec<SessionIntent>;
-
-/// Pending list-row intents, keyed by scope and then session.
-#[derive(Debug, Default)]
-pub struct IntentLedger {
-    next_id: u64,
-    lanes: BTreeMap<String, BTreeMap<String, Lane>>,
-    departed: BTreeMap<IntentId, Departure>,
-}
 
 fn wake_all(lane: &mut Lane) {
     for intent in lane {
@@ -246,16 +200,14 @@ impl IntentLedger {
             replaced.wake();
             let restores = patch.agrees_with(&overlay(lane.get(..index).unwrap_or_default(), base));
             let id = replaced.id;
+            let mut row = overlay(lane, base);
             if restores {
-                let row = Box::new(overlay(lane, base));
-                unneeded = Some(row.clone());
-                self.departed.insert(id, Departure::Superseded(row));
+                unneeded = Some(Box::new(row.clone()));
             } else {
-                let mut row = overlay(lane, base);
                 patch.apply(&mut row);
-                self.departed
-                    .insert(id, Departure::Superseded(Box::new(row)));
             }
+            self.departed
+                .insert(id, Departure::Superseded(Box::new(row)));
         }
         if let Some(row) = unneeded {
             self.prune();

@@ -71,12 +71,8 @@ impl From<&str> for SecretString {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TokenSet => "Tokens a sign-in or refresh produced." {
-        pub access_token: SecretString => "The bearer (or session-cookie) value for API requests.",
-        pub refresh_token: Option<SecretString> => "The grant to mint the next access token, when the server issued one.",
-        pub expires_at_ms: Option<u64> => "When `access_token` stops working, in ms since the Unix epoch; `None` when unknown.",
-        pub user_id: Option<String> => "The server's user id for the signed-in account, when it said.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TokenSet { pub access_token: SecretString, pub refresh_token: Option<SecretString>, pub expires_at_ms: Option<u64>, pub user_id: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SecureStoreKey { pub namespace: String, pub account: String }
 }
 
 impl TokenSet {
@@ -84,13 +80,6 @@ impl TokenSet {
     #[must_use]
     pub fn is_expired(&self, now_ms: u64) -> bool {
         self.expires_at_ms.is_some_and(|expiry| expiry <= now_ms)
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SecureStoreKey => "Where a secret lives in the host's secure store." {
-        pub namespace: String => "Which flow owns the item, e.g. [`SecureStoreKey::OIDC_NAMESPACE`].",
-        pub account: String => "The item within the namespace, usually a normalized server origin or a scope string.",
     }
 }
 
@@ -112,22 +101,15 @@ impl SecureStoreKey {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Error))] pub enum SecureStoreError => "Why the host's secure store failed." {
-        Unavailable { message: String => "Host-provided detail (e.g. the `OSStatus`)." } => "The store cannot be read right now, typically because the device is locked.",
-        Other { message: String => "Host-provided detail." } => "Any other storage failure.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] #[cfg_attr(feature = "uniffi", derive(uniffi::Error))] pub enum SecureStoreError {
+        #[error("secure storage unavailable: {message}")] Unavailable { message: String },
+        #[error("secure storage failed: {message}")] Other { message: String },
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum EntropyError {
+        #[error("random bytes unavailable: {message}")] Unavailable { message: String },
+        #[error("asked for {requested} random bytes, got {received}")] ShortRead { requested: usize, received: usize },
     }
 }
-
-impl fmt::Display for SecureStoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unavailable { message } => write!(f, "secure storage unavailable: {message}"),
-            Self::Other { message } => write!(f, "secure storage failed: {message}"),
-        }
-    }
-}
-
-impl std::error::Error for SecureStoreError {}
 
 #[cfg(feature = "uniffi")]
 impl From<uniffi::UnexpectedUniFFICallbackError> for SecureStoreError {
@@ -155,13 +137,6 @@ pub trait SecureStore {
 
     /// Removes `key`.
     fn delete(&self, key: SecureStoreKey) -> impl Future<Output = Result<(), SecureStoreError>>;
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum EntropyError => "Why the host could not supply random bytes." {
-        #[error("random bytes unavailable: {message}")] Unavailable { message: String => "Host-provided detail." } => "The platform RNG failed.",
-        #[error("asked for {requested} random bytes, got {received}")] ShortRead { requested: usize => "Bytes asked for.", received: usize => "Bytes returned.", } => "The host returned fewer bytes than requested.",
-    }
 }
 
 /// Cryptographically secure random bytes from the host (`SecRandomCopyBytes`, `crypto.getRandomValues`).
@@ -206,12 +181,11 @@ pub fn is_header_safe_token(token: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{asserts, eqs};
 
     #[test]
     fn secrets_redact_tokens_expire_and_header_safety_enforced() {
         let secret = SecretString::from("hunter2".to_owned());
-        assert!(!secret.is_empty() && SecretString::new("").is_empty());
-        assert_eq!(format!("{secret:?}"), "SecretString(<redacted>)");
         let tokens = TokenSet {
             access_token: secret.clone(),
             refresh_token: Some(SecretString::new("refresh-me")),
@@ -219,17 +193,14 @@ mod tests {
             user_id: Some("u1".into()),
         };
         let debug = format!("{tokens:?}");
-        assert!(!debug.contains("hunter2") && !debug.contains("refresh-me"));
-        assert!(!tokens.is_expired(999) && tokens.is_expired(1_000));
-        assert!(
-            !TokenSet {
-                expires_at_ms: None,
-                ..tokens
-            }
-            .is_expired(u64::MAX)
-        );
-        assert_eq!(secret.into_inner(), "hunter2");
-        assert!(is_header_safe_token("eyJ.abc-_~+/=.sig"));
+        asserts! {
+            !secret.is_empty(); SecretString::new("").is_empty();
+            !debug.contains("hunter2") && !debug.contains("refresh-me");
+            !tokens.is_expired(999); tokens.is_expired(1_000);
+            !TokenSet { expires_at_ms: None, ..tokens }.is_expired(u64::MAX);
+            is_header_safe_token("eyJ.abc-_~+/=.sig");
+        }
+        eqs! { format!("{secret:?}") => "SecretString(<redacted>)"; secret.into_inner() => "hunter2"; }
         for bad in ["", "a b", "a;b", "a\"b", "a\nb", "é"] {
             assert!(!is_header_safe_token(bad), "{bad:?}");
         }

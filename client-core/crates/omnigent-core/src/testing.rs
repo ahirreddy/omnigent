@@ -36,7 +36,25 @@ macro_rules! asserts {
     ($($c:expr;)+) => { $(assert!($c);)+ };
 }
 
+/// Asserts that `format!("{val:?}")` contains every `|`-separated needle in `wants`.
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "shared across crate test modules"
+)]
+pub(crate) fn dbg_has(val: &impl std::fmt::Debug, wants: &str) {
+    let text = format!("{val:?}");
+    for want in wants.split('|') {
+        assert!(text.contains(want), "got {text}, missing {want}");
+    }
+}
+
+/// Asserts every `val => wants;` pair via [`dbg_has`] without `rustfmt` wrapping.
+macro_rules! dbg_has_all {
+    ($($v:expr => $w:expr;)+) => { $($crate::testing::dbg_has(&$v, $w);)+ };
+}
+
 pub(crate) use asserts;
 pub(crate) use chk;
+pub(crate) use dbg_has_all;
 pub(crate) use eqs;
 pub(crate) use for_cases;

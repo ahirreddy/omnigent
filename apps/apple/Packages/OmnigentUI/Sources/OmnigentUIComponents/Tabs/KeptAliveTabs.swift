@@ -6,7 +6,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 extension NativeViewContext {
   /// Whether this view belongs to a kept-alive hidden tab.
   public var isTabContentHidden: Bool {
@@ -15,12 +14,10 @@ extension NativeViewContext {
   }
   private enum IsTabContentHiddenOption: NativeContextKey { static let defaultValue = false }
 }
-
 nonisolated enum KeptTabPlace: Hashable, Sendable {
   case hidden, whole
   case pane(TabPane, isFocused: Bool)
   case tile(String, isFocused: Bool)
-
   var pane: TabPane? { if case .pane(let pane, _) = self { pane } else { nil } }
   var isUnfocusedPane: Bool {
     switch self {
@@ -29,7 +26,6 @@ nonisolated enum KeptTabPlace: Hashable, Sendable {
     }
   }
 }
-
 /// Keeps native tab views mounted while hidden or rearranged across panes.
 public struct KeptAliveTabs<Item: Identifiable> {
   let items: [Item]
@@ -39,7 +35,6 @@ public struct KeptAliveTabs<Item: Identifiable> {
   let layout: PaneLayout<String>?
   let updateContent: (NativeView, Item, NativeViewContext) -> Void
   let content: (Item, NativeViewContext) -> NativeView
-
   /// Creates a tab container with retained, updateable content.
   public init(
     _ items: [Item], shownID: Item.ID,
@@ -50,12 +45,10 @@ public struct KeptAliveTabs<Item: Identifiable> {
       items, fraction: 0.5, hinge: nil, place: { $0.id == shownID ? .whole : .hidden },
       updateContent: updateContent, content: content)
   }
-
   /// Creates tabs whose content is fixed when first mounted.
   public init(_ items: [Item], shownID: Item.ID, content: @escaping (Item) -> NativeView) {
     self.init(items, shownID: shownID) { item, _ in content(item) }
   }
-
   init(
     _ items: [Item], fraction: Double, hinge: CGRect?, layout: PaneLayout<String>? = nil,
     place: @escaping (Item) -> KeptTabPlace,
@@ -67,27 +60,22 @@ public struct KeptAliveTabs<Item: Identifiable> {
     self.updateContent = updateContent
     self.content = content
   }
-
   /// Builds the container, deferring child construction until the column has a size.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let view = KeptTabsSurface<Item>()
     view.show(self, in: context)
     return view
   }
-
   /// Updates visible tabs and reports visibility changes without remounting them.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? KeptTabsSurface<Item>)?.show(self, in: context)
   }
 }
-
 private final class KeptTabSlot: NativeLayoutView {
   private(set) var content: NativeView?
   private(set) var active = false
-  private var lastVisibleSize: CGSize?
-  private var lastVisibleWidth: LayoutWidth?
+  private var (lastVisibleSize, lastVisibleWidth): (CGSize?, LayoutWidth?) = (nil, nil)
   private var deliveredWidth: LayoutWidth?
-
   func prepare(_ place: KeptTabPlace, in parent: NativeViewContext) -> NativeViewContext? {
     let hidden = parent.isTabContentHidden || place == .hidden
     let width = hidden ? lastVisibleWidth ?? parent.layoutWidth : parent.layoutWidth
@@ -113,12 +101,10 @@ private final class KeptTabSlot: NativeLayoutView {
     if hidden { context.layoutWidth = width } else { lastVisibleWidth = parent.layoutWidth }
     return context
   }
-
   func mount(_ view: NativeView) {
     content = view
     addSubview(view)
   }
-
   override func arrange(in rect: CGRect) {
     guard let content else { return }
     let minimum = UnmeasuredMinimum.column
@@ -132,20 +118,16 @@ private final class KeptTabSlot: NativeLayoutView {
     content.place(in: target)
   }
 }
-
 final class KeptTabsSurface<Item: Identifiable>: NativeLayoutView {
-  private var slots: [Item.ID: KeptTabSlot] = [:]
-  private var tabs: KeptAliveTabs<Item>?
+  private var (slots, tabs): ([Item.ID: KeptTabSlot], KeptAliveTabs<Item>?) = ([:], nil)
   private var context = NativeViewContext()
   private var lastColumnSize: CGSize?
   private var needsRefresh = false
-
   func show(_ next: KeptAliveTabs<Item>, in context: NativeViewContext, refresh: Bool = true) {
     (tabs, self.context) = (next, context)
     if refresh { needsRefresh = true }
     arrange(in: bounds)
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     LayoutTally.count("kept tabs measure")
     if limit.width == nil || limit.height == nil, let tabs,
@@ -156,7 +138,6 @@ final class KeptTabsSurface<Item: Identifiable>: NativeLayoutView {
     }
     return super.preferredSize(in: limit)
   }
-
   override func arrange(in rect: CGRect) {
     guard let tabs, !rect.isEmpty else { return }
     #if os(macOS)
@@ -184,7 +165,6 @@ final class KeptTabsSurface<Item: Identifiable>: NativeLayoutView {
       slot.arrange(in: slot.bounds)
     }
   }
-
   private func reconcile(_ tabs: KeptAliveTabs<Item>) {
     let kept = Set(tabs.items.map(\.id))
     for (key, slot) in slots where !kept.contains(key) {
@@ -207,7 +187,6 @@ final class KeptTabsSurface<Item: Identifiable>: NativeLayoutView {
     }
   }
 }
-
 /// State of a side-question tab opened from a transcript.
 nonisolated public struct SideChatTabState: Hashable, Sendable {
   /// Loading or display phase of the side question.
@@ -223,43 +202,36 @@ nonisolated public struct SideChatTabState: Hashable, Sendable {
   public var phase: Phase
   /// Parent session title.
   public var sessionTitle: String
-
   /// Creates the side chat tab state.
   public init(phase: Phase, sessionTitle: String) {
     (self.phase, self.sessionTitle) = (phase, sessionTitle)
   }
 }
-
 /// Read-only side question and answer page with a link back to the session.
 public struct SideChatTabView {
   private let state: SideChatTabState
   private let openConversation: @MainActor () -> Void
-
   /// Creates the side chat view.
   public init(state: SideChatTabState, openConversation: @escaping @MainActor () -> Void) {
     self.state = state
     self.openConversation = openConversation
   }
-
   /// Creates the side question and answer page.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let view = SideChatSurface()
     update(view, in: context)
     return view
   }
-
   /// Refreshes the question, answer, and origin action.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? SideChatSurface)?.show(state, in: context, open: openConversation)
   }
 }
-
 private final class SideChatSurface: NativeLayoutView {
   private let canvas = ThemeBackdrop(.canvas, in: .init())
   private let scroll = NativeScrollPane(content: NativeView())
   private var presentation: Presentation?
   private var open: (@MainActor () -> Void)?
-
   private struct Presentation: Equatable {
     let state: SideChatTabState
     let palette: NativeColor
@@ -268,14 +240,11 @@ private final class SideChatSurface: NativeLayoutView {
     let insets: ContentInsets
     let maximum: CGFloat
   }
-
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addSubview(canvas)
-    addSubview(scroll)
+    addSubviews([canvas, scroll])
     identify("sidechat-tab")
   }
-
   func show(
     _ state: SideChatTabState, in context: NativeViewContext, open: @escaping @MainActor () -> Void
   ) {
@@ -283,8 +252,8 @@ private final class SideChatSurface: NativeLayoutView {
     canvas.configure(.canvas, in: context)
     let column = SideChatColumn(in: context, padding: Theme.Spacing.section)
     let next = Presentation(
-      state: state, palette: context.controlAccent, font: context.font(.body),
-      dark: context.isDark, insets: column.insets, maximum: column.maximum)
+      state: state, palette: context.controlAccent, font: context.font(.body), dark: context.isDark,
+      insets: column.insets, maximum: column.maximum)
     guard presentation != next else { return }
     presentation = next
     _ = countsRenders("sidechat")
@@ -326,11 +295,9 @@ private final class SideChatSurface: NativeLayoutView {
     scroll.replaceContent(content)
   }
 }
-
 struct SideChatColumn {
   let maximum: CGFloat
   let insets: ContentInsets
-
   init(in context: NativeViewContext, padding: CGFloat = 0) {
     if context.hasDeviceHinge {
       let gutter = TranscriptColumnInsets(layoutWidth: context.layoutWidth, hasHinge: true)
@@ -343,12 +310,10 @@ struct SideChatColumn {
       (maximum, insets) = (Theme.transcriptWidth, ContentInsets(padding))
     }
   }
-
   func wrap(_ content: NativeView) -> NativeView {
     ContentColumn(content, maximum: maximum, insets: insets)
   }
 }
-
 /// Shared copy for side-chat empty and pending states.
 nonisolated public enum SideChatCopy {
   /// Empty-state heading.
@@ -361,7 +326,6 @@ nonisolated public enum SideChatCopy {
   public static let stillStarting =
     "Still waiting for the agent to start the side chat. It opens here when it does."
 }
-
 struct SideChatIntro {
   func makeView(in context: NativeViewContext) -> NativeView {
     NativeStack(
@@ -375,7 +339,6 @@ struct SideChatIntro {
     ).named("sidechat-empty")
   }
 }
-
 /// Model and effort choices configured on a pending side-chat tab.
 public struct PendingSideChatSettings {
   /// Configuration choices inherited from the parent session.
@@ -384,18 +347,16 @@ public struct PendingSideChatSettings {
   public var selectModel: @MainActor (String?) -> Void
   /// Selects an effort level (`nil` keeps the session default).
   public var selectEffort: @MainActor (String?) -> Void
-
   /// Creates the pending side chat settings.
   public init(
     configuration: ComposerConfiguration, selectModel: @escaping @MainActor (String?) -> Void,
     selectEffort: @escaping @MainActor (String?) -> Void
   ) {
-    self.configuration = configuration
-    self.selectModel = selectModel
-    self.selectEffort = selectEffort
+    (self.configuration, self.selectModel, self.selectEffort) = (
+      configuration, selectModel, selectEffort
+    )
   }
 }
-
 /// New side-chat tab prior to sending its first message.
 public struct PendingSideChatView {
   @NativeValue private var draft: String
@@ -408,31 +369,25 @@ public struct PendingSideChatView {
   private let dismissFailure: @MainActor () -> Void
   private let openParent: @MainActor (String) -> Void
   private let settings: PendingSideChatSettings?
-
   /// Creates the pending side chat view.
   public init(
     draft: NativeValue<String>, parent: CreatingSession, isStarting: Bool, failure: String?,
     asked: String? = nil, isLate: Bool = false, send: @escaping @MainActor () -> Void,
     dismissFailure: @escaping @MainActor () -> Void,
-    openParent: @escaping @MainActor (String) -> Void,
-    settings: PendingSideChatSettings? = nil
+    openParent: @escaping @MainActor (String) -> Void, settings: PendingSideChatSettings? = nil
   ) {
     _draft = draft
     (self.parent, self.isStarting, self.failure, self.asked, self.isLate, self.settings) = (
       parent, isStarting, failure, asked, isLate, settings
     )
-    self.send = send
-    self.dismissFailure = dismissFailure
-    self.openParent = openParent
+    (self.send, self.dismissFailure, self.openParent) = (send, dismissFailure, openParent)
   }
-
   /// Creates the first-message composer and its origin link.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let page = PendingSideChatSurface()
     update(page, in: context)
     return page
   }
-
   /// Updates delivery and model choices without replacing the editor.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     guard let page = view as? PendingSideChatSurface else { return }
@@ -451,24 +406,20 @@ public struct PendingSideChatView {
       composer: composer, question: asked, late: isLate, in: context)
   }
 }
-
 private final class PendingSideChatSurface: NativeLayoutView {
-  private let canvas = ThemeBackdrop(.canvas, in: .init())
-  private let header = NativeSlot(frame: .zero)
+  private let (canvas, header) = (ThemeBackdrop(.canvas, in: .init()), NativeSlot(frame: .zero))
   private let composer = NativeSlot(frame: .zero)
   private let scroll = NativeScrollPane(content: NativeView())
   private var scrollToQuestion = false
   private var question: String?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     identify("sidechat-pending")
     for child in [canvas, header, scroll, composer] as [NativeView] { addSubview(child) }
   }
-
   func show(
-    origin: SessionOriginBar, composer source: TranscriptComposer,
-    question: String?, late: Bool, in context: NativeViewContext
+    origin: SessionOriginBar, composer source: TranscriptComposer, question: String?, late: Bool,
+    in context: NativeViewContext
   ) {
     canvas.configure(.canvas, in: context)
     header.content = origin.makeView(in: context)
@@ -497,15 +448,12 @@ private final class PendingSideChatSurface: NativeLayoutView {
                 font: context.font(.callout), color: .secondaryText)
             ).named("sidechat-starting"),
           ])
-      } else {
-        SideChatIntro().makeView(in: context)
-      }
+      } else { SideChatIntro().makeView(in: context) }
     scroll.replaceContent(column.wrap(body))
     if question != nil, self.question != question { scrollToQuestion = true }
     (self.question, scroll.centersShortContent) = (question, question == nil)
     requestLayout()
   }
-
   override func arrange(in rect: CGRect) {
     canvas.place(in: rect)
     let top = min(rect.height, header.contentSizeThatFits(width: rect.width).height)

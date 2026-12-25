@@ -1,40 +1,34 @@
 //! A new project from a repository or a folder, as the web's `NewProjectButton` makes one.
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
-use super::json::{as_object, put_opt, req_str};
+use super::json::Obj;
 use super::projects::{ProjectSummary, project_from};
 use super::requests::{host_path, invalid_input, uncertain_ack};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::pub_structs;
 use crate::sandbox::{
     derive_repo_name, fits_sandbox_workspace, is_valid_sandbox_branch, is_valid_sandbox_repo_url,
 };
 
 const SANDBOX_HOST: &str = "__sandbox__";
 
-pub_enums! {
+client_enums! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[cfg_attr(feature = "uniffi", uniffi(name = "ProjectRunTarget"))] pub enum ProjectTarget => "Where a new project's sessions run." {
-        Host { host_id: String => "The host." } => "One of the caller's hosts, by id.",
-        Sandbox { provider: Option<String> => "Its provider; `None` for the server's default." } => "A new sandbox of this provider (`None` for the server's default) for each session.",
+        Host { host_id: String },
+        Sandbox { provider: Option<String> },
     }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "RepositoryProjectRequest"))] pub struct RepositoryProject => "What a project from a repository is made of." {
-        pub name: String => "The project's name.",
-        pub icon: Option<String> => "Its emoji icon.",
-        pub target: ProjectTarget => "Where it runs.",
-        pub url: String => "The repository's HTTPS or SSH URL.",
-        pub branch: String => "The branch; blank for the default.",
-        pub destination: String => "Where a host clones it, `~/`-relative or absolute; unused for a sandbox.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "RepositoryProjectRequest"))] pub struct RepositoryProject => "New project from a repository." {
+        pub name: String, pub icon: Option<String>, pub target: ProjectTarget,
+        pub url: String, pub branch: String, pub destination: String,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "FolderProjectRequest"))] pub struct FolderProject => "A project whose sessions start in a folder on a host (the web's Folder source)." {
-        pub name: String => "The project's name.",
-        pub icon: Option<String> => "Its emoji icon.",
-        pub host_id: Option<String> => "The host its sessions run on; `None` leaves the host to each session.",
-        pub workspace: Option<String> => "The sessions' working directory on that host.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "FolderProjectRequest"))] pub struct FolderProject => "New project from a host folder." {
+        pub name: String, pub icon: Option<String>,
+        pub host_id: Option<String>, pub workspace: Option<String>,
     }
 }
 
@@ -44,29 +38,52 @@ pub fn is_single_path_component(name: &str) -> bool {
     name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
 }
 
+fn match_reason(
+    reason: &str,
+    rules: &[(&[&str], &'static str)],
+    fallback: &'static str,
+) -> &'static str {
+    let lower = reason.to_lowercase();
+    rules
+        .iter()
+        .find_map(|(words, msg)| words.iter().any(|w| lower.contains(w)).then_some(*msg))
+        .unwrap_or(fallback)
+}
+
 /// What a failed folder create tells the user, from the host's reason (`friendlyDirectoryError`).
 #[must_use]
 pub fn directory_failure_message(reason: &str) -> &'static str {
-    let reason = reason.to_lowercase();
-    let says = |words: &[&str]| words.iter().any(|word| reason.contains(word));
-    if says(&["already exists"]) {
-        "That folder already exists. Choose a different folder."
-    } else if says(&["permission denied", "not your host"]) {
-        "You can\u{2019}t create folders there. Reconnect your host or choose another location."
-    } else if says(&[
-        "host not found",
-        "host is offline",
-        "host unavailable",
-        "disconnected",
-    ]) {
-        "The host is offline. Reconnect it and try again."
-    } else if says(&["timeout", "timed out"]) {
-        "The host didn\u{2019}t respond. Check its connection and try again."
-    } else if says(&["not a directory", "parent is a file", "path must"]) {
-        "That folder can\u{2019}t be created. Uncheck the box to choose another location."
-    } else {
-        "The folder couldn\u{2019}t be created. Check the host and try again."
-    }
+    match_reason(
+        reason,
+        &[
+            (
+                &["already exists"],
+                "That folder already exists. Choose a different folder.",
+            ),
+            (
+                &["permission denied", "not your host"],
+                "You can\u{2019}t create folders there. Reconnect your host or choose another location.",
+            ),
+            (
+                &[
+                    "host not found",
+                    "host is offline",
+                    "host unavailable",
+                    "disconnected",
+                ],
+                "The host is offline. Reconnect it and try again.",
+            ),
+            (
+                &["timeout", "timed out"],
+                "The host didn\u{2019}t respond. Check its connection and try again.",
+            ),
+            (
+                &["not a directory", "parent is a file", "path must"],
+                "That folder can\u{2019}t be created. Uncheck the box to choose another location.",
+            ),
+        ],
+        "The folder couldn\u{2019}t be created. Check the host and try again.",
+    )
 }
 
 /// Why a repository and branch can't be used, as the web words it (`sandboxRepoProblem`), or `None` when they can.
@@ -83,12 +100,8 @@ pub fn project_repository_problem(url: &str, branch: &str) -> Option<String> {
     if !fits_sandbox_workspace(url, branch) {
         return Some("Repository URL and branch must be at most 256 characters together.".into());
     }
-    if !is_valid_sandbox_branch(branch) {
-        return Some(
-            "Enter a valid branch name or leave it blank for the default branch.".to_owned(),
-        );
-    }
-    None
+    (!is_valid_sandbox_branch(branch))
+        .then(|| "Enter a valid branch name or leave it blank for the default branch.".to_owned())
 }
 
 /// Where a host clones `url` unless the user says otherwise: `~/<repository name>`.
@@ -101,29 +114,44 @@ pub fn default_clone_destination(url: &str) -> Option<String> {
 /// What a failed clone tells the user, from the server's reason (`friendlyCloneError`).
 #[must_use]
 pub fn clone_failure_message(reason: &str) -> &'static str {
-    let reason = reason.to_lowercase();
-    if reason.contains("update this host") {
-        "This host is too old to clone repositories. Update omnigent on it and try again."
-    } else if reason.contains("already exists") {
-        "That destination already exists. It may be a checkout from an earlier attempt: create a folder project from it, or choose a different folder name."
-    } else if reason.contains("lost contact") {
-        "The host stopped responding during the clone. The clone may have finished, so check the destination before retrying."
-    } else if reason.contains("did not finish") {
-        "The host didn\u{2019}t finish the clone in time. It may still finish, so check the destination before retrying."
-    } else if reason.contains("took too long") {
-        "The clone took too long and was stopped. Delete the partial folder, then try again."
-    } else if reason.contains("doesn't exist or isn't writable") {
-        "The parent folder doesn\u{2019}t exist or can\u{2019}t be written to. Choose another location."
-    } else if reason.contains("could not clone") {
-        "Git couldn\u{2019}t clone the repository. Check the URL, the branch, and the host\u{2019}s Git access."
-    } else if reason.contains("host not found")
-        || reason.contains("host is offline")
-        || reason.contains("disconnected")
-    {
-        "The host is offline. Reconnect it and try again."
-    } else {
-        "The repository couldn\u{2019}t be cloned. Check the details and try again."
-    }
+    match_reason(
+        reason,
+        &[
+            (
+                &["update this host"],
+                "This host is too old to clone repositories. Update omnigent on it and try again.",
+            ),
+            (
+                &["already exists"],
+                "That destination already exists. It may be a checkout from an earlier attempt: create a folder project from it, or choose a different folder name.",
+            ),
+            (
+                &["lost contact"],
+                "The host stopped responding during the clone. The clone may have finished, so check the destination before retrying.",
+            ),
+            (
+                &["did not finish"],
+                "The host didn\u{2019}t finish the clone in time. It may still finish, so check the destination before retrying.",
+            ),
+            (
+                &["took too long"],
+                "The clone took too long and was stopped. Delete the partial folder, then try again.",
+            ),
+            (
+                &["doesn't exist or isn't writable"],
+                "The parent folder doesn\u{2019}t exist or can\u{2019}t be written to. Choose another location.",
+            ),
+            (
+                &["could not clone"],
+                "Git couldn\u{2019}t clone the repository. Check the URL, the branch, and the host\u{2019}s Git access.",
+            ),
+            (
+                &["host not found", "host is offline", "disconnected"],
+                "The host is offline. Reconnect it and try again.",
+            ),
+        ],
+        "The repository couldn\u{2019}t be cloned. Check the details and try again.",
+    )
 }
 
 const fn project_failure_message(error: &SessionError) -> &'static str {
@@ -149,10 +177,22 @@ fn reason_of(error: &SessionError) -> String {
     }
 }
 
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.filter(|text| !text.is_empty())
+}
+
+fn trimmed_non_empty(value: &str) -> Option<&str> {
+    non_empty(Some(value.trim()))
+}
+
+fn decode_path(answer: &Value, route: &str) -> Result<String, SessionError> {
+    Obj::of(answer, route)
+        .and_then(|obj| obj.req_str("path"))
+        .map_err(uncertain_ack(route))
+}
+
 impl<T: HttpTransport> ClientCore<T> {
     /// Clones `url` (at `branch`, else its default) onto `host_id` at `path`; returns the checkout's absolute path.
-    /// # Errors
-    /// `InvalidIdentifier` before any request; the write errors; `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn clone_host_repository(
         &self,
         host_id: &str,
@@ -160,9 +200,10 @@ impl<T: HttpTransport> ClientCore<T> {
         branch: Option<&str>,
         path: &str,
     ) -> Result<String, SessionError> {
-        let result = self.clone_repository(host_id, url, branch, path).await;
-        self.dispatch();
-        result
+        dispatch!(
+            self,
+            self.clone_repository(host_id, url, branch, path).await
+        )
     }
 
     async fn clone_repository(
@@ -173,17 +214,11 @@ impl<T: HttpTransport> ClientCore<T> {
         path: &str,
     ) -> Result<String, SessionError> {
         let route = host_path(host_id, "/repositories/clone")?;
-        let branch = branch.map(str::trim).filter(|branch| !branch.is_empty());
-        let body = json!({"url": url.trim(), "branch": branch, "path": path.trim()});
-        let answer = self.write_json("POST", &route, &body).await?;
-        as_object(&answer, &route)
-            .and_then(|object| req_str(object, "path"))
-            .map_err(uncertain_ack(&route))
+        let body = json!({"url": url.trim(), "branch": branch.and_then(trimmed_non_empty), "path": path.trim()});
+        decode_path(&self.write_json("POST", &route, &body).await?, &route)
     }
 
     /// Creates the folder `~/<name>` on `host_id` for a new project's working directory and returns its absolute path.
-    /// # Errors
-    /// [`SessionError::InvalidInput`] with the web's words for a name that isn't one folder or a folder the host refused.
     pub async fn create_project_folder(
         &self,
         host_id: &str,
@@ -196,93 +231,55 @@ impl<T: HttpTransport> ClientCore<T> {
             ));
         }
         let route = host_path(host_id, "/directories")?;
-        let body = json!({"path": format!("~/{name}")});
-        let result = self.write_json("POST", &route, &body).await;
-        self.dispatch();
-        let answer =
-            result.map_err(|error| invalid_input(directory_failure_message(&reason_of(&error))))?;
-        as_object(&answer, &route)
-            .and_then(|object| req_str(object, "path"))
-            .map_err(uncertain_ack(&route))
+        let answer = dispatch!(
+            self,
+            self.write_json("POST", &route, &json!({"path": format!("~/{name}")}))
+                .await
+        )
+        .map_err(|error| invalid_input(directory_failure_message(&reason_of(&error))))?;
+        decode_path(&answer, &route)
     }
 
     /// Makes a project whose sessions start on a host, in a working directory when one is given, as the web's Folder source does.
-    /// # Errors
-    /// [`SessionError::InvalidInput`] with the web's words for a missing name or a refused create.
     pub async fn create_folder_project(
         &self,
         project: &FolderProject,
     ) -> Result<ProjectSummary, SessionError> {
-        let name = project.name.trim();
-        if name.is_empty() {
-            return Err(invalid_input("Enter a project name."));
-        }
-        let mut config = Map::new();
-        put_opt(
-            &mut config,
-            "icon",
-            project
-                .icon
-                .as_deref()
-                .filter(|icon| !icon.is_empty())
-                .map(|v| json!(v)),
+        let name = trimmed_non_empty(&project.name)
+            .ok_or_else(|| invalid_input("Enter a project name."))?;
+        let host_id = non_empty(project.host_id.as_deref());
+        let workspace =
+            host_id.and_then(|_| project.workspace.as_deref().and_then(trimmed_non_empty));
+        let config = json_fields!(;
+            "icon" => non_empty(project.icon.as_deref()),
+            "host_id" => host_id,
+            "workspace" => workspace,
         );
-        if let Some(host_id) = project.host_id.as_deref().filter(|id| !id.is_empty()) {
-            config.insert("host_id".into(), json!(host_id));
-            put_opt(
-                &mut config,
-                "workspace",
-                project
-                    .workspace
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|path| !path.is_empty())
-                    .map(|v| json!(v)),
-            );
-        }
-        let mut body = Map::new();
-        body.insert("name".into(), json!(name));
-        if !config.is_empty() {
-            body.insert("config".into(), Value::Object(config));
-        }
-        let result = self
-            .write_json("POST", "/v1/projects", &Value::Object(body))
-            .await;
-        self.dispatch();
-        let created = result.map_err(|error| invalid_input(project_failure_message(&error)))?;
+        let body = json_map!("name" => name; "config" => (!config.is_empty()).then_some(Value::Object(config)));
+        let created = dispatch!(self, self.write_json("POST", "/v1/projects", &body).await)
+            .map_err(|error| invalid_input(project_failure_message(&error)))?;
         project_from(&created).map_err(uncertain_ack("/v1/projects"))
     }
 
     /// Makes a project from a repository as the web does: checks the inputs, clones onto the host (a sandbox prepares it per session instead), then creates the project with the host, the checkout and the repository in its config.
-    /// # Errors
-    /// [`SessionError::InvalidInput`] with the web's words for a bad name, repository or destination, a failed clone, or a refused create (which names a checkout that already finished).
     pub async fn create_repository_project(
         &self,
         project: &RepositoryProject,
     ) -> Result<ProjectSummary, SessionError> {
         dispatched!(self, {
-            let name = project.name.trim();
-            if name.is_empty() {
-                return Err(invalid_input("Enter a project name."));
-            }
-            if project.url.trim().is_empty() {
-                return Err(invalid_input(
-                    "Add the repository this project starts from.",
-                ));
-            }
+            let name = trimmed_non_empty(&project.name)
+                .ok_or_else(|| invalid_input("Enter a project name."))?;
+            let url = trimmed_non_empty(&project.url)
+                .ok_or_else(|| invalid_input("Add the repository this project starts from."))?;
             if let Some(problem) = project_repository_problem(&project.url, &project.branch) {
                 return Err(invalid_input(problem));
             }
-            let branch = project.branch.trim();
-            let mut repository = Map::new();
-            repository.insert("url".into(), json!(project.url.trim()));
-            if !branch.is_empty() {
-                repository.insert("branch".into(), json!(branch));
-            }
-            let mut config = Map::new();
-            if let Some(icon) = project.icon.as_deref().filter(|icon| !icon.is_empty()) {
-                config.insert("icon".into(), json!(icon));
-            }
+            let branch = trimmed_non_empty(&project.branch);
+            let repository = json_map!("url" => url; "branch" => branch);
+            let mut config = json_fields!(
+                "repository" => repository;
+                "icon" => non_empty(project.icon.as_deref()),
+            );
             let mut checkout = None;
             match &project.target {
                 ProjectTarget::Sandbox { provider } => {
@@ -292,12 +289,15 @@ impl<T: HttpTransport> ClientCore<T> {
                     }
                 }
                 ProjectTarget::Host { host_id } => {
-                    let destination = project.destination.trim();
-                    if destination.is_empty() {
-                        return Err(invalid_input("Choose where to clone the repository."));
-                    }
+                    let destination = trimmed_non_empty(&project.destination)
+                        .ok_or_else(|| invalid_input("Choose where to clone the repository."))?;
                     let path = self
-                        .clone_repository(host_id, &project.url, Some(branch), destination)
+                        .clone_repository(
+                            host_id,
+                            &project.url,
+                            Some(project.branch.trim()),
+                            destination,
+                        )
                         .await
                         .map_err(|error| {
                             invalid_input(clone_failure_message(&reason_of(&error)))
@@ -307,21 +307,22 @@ impl<T: HttpTransport> ClientCore<T> {
                     checkout = Some(path);
                 }
             }
-            config.insert("repository".into(), Value::Object(repository));
-            let body = json!({"name": name, "config": config});
-            let created = match self.write_json("POST", "/v1/projects", &body).await {
-                Ok(created) => created,
-                Err(error) => {
+            let created = self
+                .write_json(
+                    "POST",
+                    "/v1/projects",
+                    &json!({"name": name, "config": config}),
+                )
+                .await
+                .map_err(|error| {
                     let failure = project_failure_message(&error);
-                    let message = checkout.map_or_else(
+                    invalid_input(checkout.map_or_else(
                         || failure.to_owned(),
                         |path| {
                             format!("{failure} The repository is already checked out at {path}.")
                         },
-                    );
-                    return Err(invalid_input(message));
-                }
-            };
+                    ))
+                })?;
             project_from(&created).map_err(uncertain_ack("/v1/projects"))
         })
     }

@@ -532,11 +532,11 @@ nonisolated public struct SessionSummary: Hashable, Sendable, Identifiable, Core
   /// Creates a session summary.
   public init(
     id: String, title: String, preview: String = "", status: SessionListStatus = .idle,
-    isReadOnly: Bool = false, updatedAt: Int64 = 0, workspace: String = "",
-    agentName: String = "", isPinned: Bool = false, isArchived: Bool = false,
-    permissionLevel: Int64? = nil, failureMessage: String? = nil, canRename: Bool = true,
-    canPin: Bool = true, canArchive: Bool = true, attention: SessionAttentionState? = nil,
-    canStop: Bool = false, isNestedMember: Bool = false, family: SessionFamilyInfo? = nil
+    isReadOnly: Bool = false, updatedAt: Int64 = 0, workspace: String = "", agentName: String = "",
+    isPinned: Bool = false, isArchived: Bool = false, permissionLevel: Int64? = nil,
+    failureMessage: String? = nil, canRename: Bool = true, canPin: Bool = true,
+    canArchive: Bool = true, attention: SessionAttentionState? = nil, canStop: Bool = false,
+    isNestedMember: Bool = false, family: SessionFamilyInfo? = nil
   ) {
     record = OmnigentCoreFFI.SessionSummary(
       id: id, title: title, preview: preview, status: status, isReadOnly: isReadOnly,
@@ -791,9 +791,9 @@ nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
   }
 }
 nonisolated extension SessionGroupSort {
-  func ordered(
-    _ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64, custom: [String]
-  ) -> [SessionSummary] {
+  func ordered(_ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64, custom: [String])
+    -> [SessionSummary]
+  {
     if self == .custom {
       let place = Dictionary(zip(custom, custom.indices), uniquingKeysWith: { first, _ in first })
       return sessions.filter { place[$0.orderKey] == nil }
@@ -891,9 +891,9 @@ nonisolated public struct SessionProject: Hashable, Sendable, Identifiable {
   public var isMuted: Bool
   /// Placeholder folder standing in for shared automation runs.
   public var isPlaceholder = false
-  static func rowLabel(
-    info: SessionRowInfo, projectsByID: [String: Self], enclosing: Self?
-  ) -> Self? {
+  static func rowLabel(info: SessionRowInfo, projectsByID: [String: Self], enclosing: Self?)
+    -> Self?
+  {
     if !info.isShared, let enclosing,
       (info.projectID != nil && enclosing.projectID == info.projectID)
         || (info.projectLabel != nil && enclosing.name == info.projectLabel)

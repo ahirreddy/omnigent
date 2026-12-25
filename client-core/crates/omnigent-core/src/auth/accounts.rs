@@ -12,12 +12,7 @@ use crate::http::{HttpHeader, HttpRequest, HttpTransport};
 use crate::macros::pub_structs;
 
 pub_structs! {
-    #[derive(Clone, PartialEq, Eq)] pub struct AccountCredential => "A bearer credential for one account on one server. `Debug` is redacted." {
-        pub token: SecretString => "The bearer token.",
-        pub user_id: String => "The server's user id.",
-        pub expires_at_ms: u64 => "When the token stops working, in ms since the Unix epoch.",
-        pub refresh_token: Option<SecretString> => "A refresh grant, when the server issued one.",
-    }
+    #[derive(Clone, PartialEq, Eq)] pub struct AccountCredential { pub token: SecretString, pub user_id: String, pub expires_at_ms: u64, pub refresh_token: Option<SecretString> }
 }
 
 impl std::fmt::Debug for AccountCredential {
@@ -272,6 +267,7 @@ pub async fn remove_credential<S: SecureStore>(
 mod tests {
     use super::*;
     use crate::auth::testing::{MemoryStore, ScriptedTransport};
+    use crate::testing::eqs;
     use futures::executor::block_on;
     const NOW: u64 = 1_700_000_000_000;
     fn cred(token: &str, user: &str, expires_at_ms: u64) -> AccountCredential {
@@ -284,7 +280,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::too_many_lines, reason = "consolidated test cases")]
     fn login_records_and_keychain_isolation() {
         use HostedAuthError as E;
         let ep = ServerEndpoint::new("https://127.0.0.1:8443/api").unwrap();
@@ -307,35 +302,11 @@ mod tests {
             NOW,
         ))
         .unwrap();
-        assert_eq!(
-            (
-                got.user_id.as_str(),
-                got.expires_at_ms,
-                format!("{got:?}").as_str()
-            ),
-            ("alice", NOW + 3_600_000, "AccountCredential(redacted)")
-        );
-        assert_eq!(
-            block_on(login(
-                &t,
-                &ep,
-                "alice",
-                &SecretString::new("x"),
-                AccountLoginOptions::default(),
-                NOW
-            )),
-            Err(E::Unauthorized {
-                reason: Some("bad pw".into())
-            })
-        );
-        assert_eq!(
-            credential_from_login(br#"{"token":"a b","expires_in":1,"user":{"id":"a"}}"#, NOW),
-            Err(E::Unauthorized { reason: None })
-        );
         let store = MemoryStore::default();
-        let ma = ServerEndpoint::new("https://omni.example/api/a").unwrap();
-        let mb = ServerEndpoint::new("https://omni.example/api/b").unwrap();
-        assert!(block_on(save_credential(&store, &ma, &cred("t", "alice", NOW), NOW)).is_err());
+        let (ma, mb) = (
+            ServerEndpoint::new("https://omni.example/api/a").unwrap(),
+            ServerEndpoint::new("https://omni.example/api/b").unwrap(),
+        );
         let aa = block_on(save_credential(
             &store,
             &ma,
@@ -350,18 +321,15 @@ mod tests {
             NOW,
         ))
         .unwrap();
-        assert_eq!(
-            block_on(load_credential(&store, &aa, NOW))
-                .unwrap()
-                .unwrap()
-                .token
-                .expose(),
-            "t1"
-        );
-        assert_eq!(
-            block_on(load_credential(&store, &aa, NOW + 60_001)),
-            Err(E::CredentialExpired)
-        );
+        eqs! {
+            (got.user_id.as_str(), got.expires_at_ms, format!("{got:?}").as_str()) => ("alice", NOW + 3_600_000, "AccountCredential(redacted)");
+            block_on(login(&t, &ep, "alice", &SecretString::new("x"), AccountLoginOptions::default(), NOW)) => Err(E::Unauthorized { reason: Some("bad pw".into()) });
+            credential_from_login(br#"{"token":"a b","expires_in":1,"user":{"id":"a"}}"#, NOW) => Err(E::Unauthorized { reason: None });
+            block_on(save_credential(&store, &ma, &cred("t", "alice", NOW), NOW)).is_err() => true;
+            block_on(load_credential(&store, &aa, NOW)).unwrap().unwrap().token.expose() => "t1";
+            block_on(load_credential(&store, &aa, NOW + 60_001)) => Err(E::CredentialExpired);
+            AccountCredential::from_record(br#"{"version":2,"token":"t","userID":"a","expiresAtMs":1}"#) => Err(E::InvalidCredentialRecord);
+        }
         block_on(remove_credential(&store, &aa)).unwrap();
         assert_eq!(
             block_on(load_credential(&store, &ab, NOW))
@@ -370,12 +338,6 @@ mod tests {
                 .token
                 .expose(),
             "t2"
-        );
-        assert_eq!(
-            AccountCredential::from_record(
-                br#"{"version":2,"token":"t","userID":"a","expiresAtMs":1}"#
-            ),
-            Err(E::InvalidCredentialRecord)
         );
     }
 }

@@ -1,7 +1,7 @@
 use omnigent_protocol::Field;
 use serde_json::Value;
 
-use super::requests::{malformed, validate_identifier};
+use super::requests::{invalid_identifier, malformed, session_path};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 use crate::sandbox::{
@@ -22,15 +22,11 @@ fn github_full_name(full_name: &str) -> Result<(&str, &str), SessionError> {
     full_name
         .split_once('/')
         .filter(|(owner, name)| part(owner) && part(name))
-        .ok_or_else(|| SessionError::InvalidIdentifier {
-            value: full_name.to_owned(),
-        })
+        .ok_or_else(|| invalid_identifier(full_name))
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The profiles of `provider` matching `search` (all when blank), or only `profile_id`.
-    /// # Errors
-    /// The read errors and [`SessionError::MalformedResponse`].
     pub async fn sandbox_profiles(
         &self,
         provider: &str,
@@ -55,8 +51,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The repositories the caller's GitHub connection sees, newest push first.
-    /// # Errors
-    /// The read errors and [`SessionError::MalformedResponse`].
     pub async fn github_repos(&self) -> Result<GithubRepoList, SessionError> {
         self.get_decoded(
             "/v1/connections/github/repos",
@@ -67,8 +61,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The branch names of the GitHub repository `full_name` (`owner/name`).
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] for a name that is not `owner/name`, the read errors and [`SessionError::MalformedResponse`].
     pub async fn github_branches(&self, full_name: &str) -> Result<Vec<String>, SessionError> {
         let (owner, name) = github_full_name(full_name)?;
         let path = format!("/v1/connections/github/repos/{owner}/{name}/branches");
@@ -76,14 +68,12 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The repositories and profile a fork of `source_id` onto a new sandbox starts from.
-    /// # Errors
-    /// The source's read errors and [`SessionError::MalformedResponse`].
     pub async fn fork_sandbox_defaults(
         &self,
         source_id: &str,
     ) -> Result<ForkSandboxDefaults, SessionError> {
         dispatched!(self, {
-            validate_identifier(source_id)?;
+            let path = session_path(source_id, "/resources/repository-branches")?;
             let (decoded, _) = self.fetch_snapshot(source_id).await?;
             let snapshot = &decoded.snapshot;
             let original: Vec<_> = match &snapshot.labels {
@@ -113,7 +103,6 @@ impl<T: HttpTransport> ClientCore<T> {
             let discoverable = !original.is_empty()
                 && (original.len() == 1 || self.creation_capabilities().await?.fork_workspaces);
             if discoverable {
-                let path = format!("/v1/sessions/{source_id}/resources/repository-branches");
                 match self
                     .get_json(&path, &[])
                     .await

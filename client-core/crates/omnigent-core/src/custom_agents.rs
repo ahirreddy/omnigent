@@ -5,34 +5,47 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value, json};
 
 use crate::client::json::{as_object, opt_array, opt_bool, opt_object, opt_str, opt_u64, req_str};
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{pub_enums, pub_structs, table};
 
 /// The harnesses a custom agent can run on, in menu order (the web's `BRAIN_HARNESS_LABELS`).
-pub const AGENT_HARNESSES: [(&str, &str); 6] = [
-    ("claude-sdk", "Claude SDK"),
-    ("codex", "Codex"),
-    ("cursor", "Cursor"),
-    ("pi", "Pi"),
-    ("antigravity", "Antigravity"),
-    ("copilot", "Copilot"),
-];
+pub const AGENT_HARNESSES: [(&str, &str); 6] = table! {
+    ("claude-sdk", "Claude SDK"), ("codex", "Codex"), ("cursor", "Cursor"),
+    ("pi", "Pi"), ("antigravity", "Antigravity"), ("copilot", "Copilot")
+};
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum McpServerDraft => "An MCP server in the create form." {
-        Stdio { name: String => "Tool name.", command: String => "Executable.", args: Vec<String> => "Arguments.", env: BTreeMap<String, String> => "Environment.", } => "A local subprocess.",
-        Http { name: String => "Tool name.", url: String => "Endpoint.", headers: BTreeMap<String, String> => "Headers.", } => "An HTTP (SSE) endpoint.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum McpServerDraft {
+        Stdio { name: String, command: String, args: Vec<String>, env: BTreeMap<String, String> },
+        Http { name: String, url: String, headers: BTreeMap<String, String> }
     }
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum CredentialAction { #[default] Keep, Replace, Remove }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AgentRemoval { Removed, InUse { message: String } }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct AgentDraft => "The create form." {
-        pub name: String => "`^[a-zA-Z0-9_-]+$`.",
-        pub description: String => "Optional.",
-        pub instructions: String => "Optional; written as `AGENTS.md`.",
-        pub harness: String => "One of [`AGENT_HARNESSES`].",
-        pub model: String => "Required by the omnigent executor.",
-        pub mcp_servers: Vec<McpServerDraft> => "MCP servers; rows without a name and a command or URL are left out.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct AgentDraft {
+        pub name: String, pub description: String, pub instructions: String, pub harness: String, pub model: String, pub mcp_servers: Vec<McpServerDraft>,
     }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ManagedAgent {
+        pub id: String, pub name: String, pub description: Option<String>, pub harness: Option<String>, pub created_at: Option<u64>, pub updated_at: Option<u64>, pub builtin: bool,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AgentMcpServer {
+        pub name: String, pub transport: String, pub url: Option<String>, pub command: Option<String>, pub args: Vec<String>, pub editable: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub description: String, #[cfg_attr(feature = "uniffi", uniffi(default))] pub credential_names: Vec<String>,
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CredentialEdit { pub name: String, pub value: String, pub action: CredentialAction, pub existing: bool }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct McpServerEdit {
+        pub name: String, pub transport: String, pub description: String, pub url: String, pub command: String, pub args: Vec<String>, pub credentials: Vec<CredentialEdit>,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AgentConfig {
+        pub id: String, pub name: String, pub version: u64, pub description: Option<String>, pub instructions: Option<String>,
+        pub model: Option<String>, pub harness: Option<String>, pub mcp_servers: Vec<AgentMcpServer>, pub etag: Option<String>,
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AgentConfigEdit {
+        pub description: String, pub instructions: String, pub model: String, pub harness: String, pub removed_mcp_servers: Vec<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub mcp_servers: Vec<McpServerEdit>,
+    }
+    #[derive(Debug, Clone, PartialEq)] pub struct BundledSession { pub receipt: crate::creation::CreationReceipt, pub launch: crate::fork::RunnerLaunch }
 }
 
 /// The server's rule for agent names (`omnigent/spec/validator.py`).
@@ -67,35 +80,22 @@ impl AgentDraft {
     /// The bundle's `config.yaml`.
     #[must_use]
     pub fn config_yaml(&self) -> String {
-        let mut lines = vec![
-            "spec_version: 1".to_owned(),
-            String::new(),
-            format!("name: {}", self.name.trim()),
-        ];
-        let description = self.description.trim();
-        if !description.is_empty() {
-            lines.push(format!("description: {}", yaml_quote(description)));
+        let mut lines = vec![format!("spec_version: 1\n\nname: {}", self.name.trim())];
+        let desc = self.description.trim();
+        if !desc.is_empty() {
+            lines.push(format!("description: {}", yaml_quote(desc)));
         }
-        lines.extend([
-            String::new(),
-            "executor:".into(),
-            "  type: omnigent".into(),
-            format!("  model: {}", yaml_quote(self.model.trim())),
-            "  config:".into(),
-            format!("    harness: {}", yaml_quote(self.harness.trim())),
-            String::new(),
-            "tools:".into(),
-            "  builtins:".into(),
-            "    - web_search".into(),
-            "    - web_fetch".into(),
-        ]);
+        lines.push(format!(
+            "\nexecutor:\n  type: omnigent\n  model: {}\n  config:\n    harness: {}\n\ntools:\n  builtins:\n    - web_search\n    - web_fetch",
+            yaml_quote(self.model.trim()),
+            yaml_quote(self.harness.trim()),
+        ));
         for server in &self.mcp_servers {
             server.push_yaml(&mut lines);
         }
         lines.push(String::new());
         if !self.instructions.trim().is_empty() {
-            lines.push("instructions: AGENTS.md".into());
-            lines.push(String::new());
+            lines.push("instructions: AGENTS.md\n".into());
         }
         lines.join("\n")
     }
@@ -264,18 +264,6 @@ fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ManagedAgent => "One `GET /v1/agents` row in Settings." {
-        pub id: String => "Agent id.",
-        pub name: String => "Name.",
-        pub description: Option<String> => "Description.",
-        pub harness: Option<String> => "Harness.",
-        pub created_at: Option<u64> => "Created, in seconds.",
-        pub updated_at: Option<u64> => "Last edited, in seconds.",
-        pub builtin: bool => "A server built-in.",
-    }
-}
-
 impl ManagedAgent {
     /// Decodes one agent row.
     /// # Errors
@@ -304,56 +292,6 @@ impl ManagedAgent {
                 || crate::config::session::harness_label(self.harness.as_deref()),
                 |(_, label)| (*label).to_owned(),
             )
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AgentMcpServer => "An MCP server in an agent's configuration; credential values are never returned." {
-        pub name: String => "Tool name.",
-        pub transport: String => "`http` or `stdio`.",
-        pub url: Option<String> => "Endpoint, for `http`.",
-        pub command: Option<String> => "Executable, for `stdio`.",
-        pub args: Vec<String> => "Arguments.",
-        pub editable: bool => "Can be changed here.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub description: String => "Description; may be empty.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub credential_names: Vec<String> => "The names of its stored headers (`http`) or environment variables (`stdio`).",
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum CredentialAction => "What an edit does to one stored credential of an MCP server." {
-        #[default] Keep => "Leave the stored value.",
-        Replace => "Store a new value.",
-        Remove => "Remove it.",
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CredentialEdit => "A header or environment variable in the MCP server editor." {
-        pub name: String => "Name.",
-        pub value: String => "The new value, for [`CredentialAction::Replace`].",
-        pub action: CredentialAction => "What to do.",
-        pub existing: bool => "The server already stores it.",
-    }
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct McpServerEdit => "An added or changed MCP server in the agent editor (the web's `MCPDraft`)." {
-        pub name: String => "Tool name.",
-        pub transport: String => "`http` or `stdio`.",
-        pub description: String => "Description; blank clears it.",
-        pub url: String => "Endpoint, for `http`.",
-        pub command: String => "Executable, for `stdio`.",
-        pub args: Vec<String> => "Arguments, for `stdio`.",
-        pub credentials: Vec<CredentialEdit> => "Headers (`http`) or environment variables (`stdio`).",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AgentConfig => "`GET /v1/agents/{id}/config` and its `ETag`." {
-        pub id: String => "Agent id.",
-        pub name: String => "Name.",
-        pub version: u64 => "Bumped on each change.",
-        pub description: Option<String> => "Description.",
-        pub instructions: Option<String> => "Instructions.",
-        pub model: Option<String> => "Model.",
-        pub harness: Option<String> => "Harness.",
-        pub mcp_servers: Vec<AgentMcpServer> => "MCP servers, by name.",
-        pub etag: Option<String> => "The revision to send with a change, when the server gave one.",
     }
 }
 
@@ -406,17 +344,6 @@ impl AgentConfig {
             mcp_servers,
             etag,
         })
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AgentConfigEdit => "The editable fields of an agent's configuration." {
-        pub description: String => "Description; blank clears it.",
-        pub instructions: String => "Instructions.",
-        pub model: String => "Model.",
-        pub harness: String => "Harness.",
-        pub removed_mcp_servers: Vec<String> => "MCP servers to remove, by name.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub mcp_servers: Vec<McpServerEdit> => "MCP servers to add, or editable ones to change (matched by name).",
     }
 }
 
@@ -566,20 +493,6 @@ pub fn config_patch(current: &AgentConfig, edit: &AgentConfigEdit) -> Result<Val
         patch.insert("mcp_servers".into(), Value::Object(servers));
     }
     Ok(Value::Object(patch))
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq)] pub struct BundledSession => "A session created with an uploaded agent, and its runner launch." {
-        pub receipt: crate::creation::CreationReceipt => "The creation acknowledgement.",
-        pub launch: crate::fork::RunnerLaunch => "The runner launch on the chosen host.",
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AgentRemoval => "What removing an agent did." {
-        Removed => "Removed.",
-        InUse { message: String => "The server's explanation, with the session count." } => "Sessions still use it; nothing was removed. Retry with `force` to remove it anyway.",
-    }
 }
 
 #[cfg(test)]

@@ -155,6 +155,7 @@ pub(super) fn receipt(output: &ToolOutput) -> Option<DetailSection> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{asserts, eqs};
     use serde_json::json;
 
     #[test]
@@ -165,12 +166,7 @@ mod tests {
         )
         .unwrap();
         let got: Value = serde_json::from_str(&message(&call).unwrap().text).unwrap();
-        assert_eq!(
-            got,
-            json!({"session_id":"recipient","message":"line one\nsession_id: different"})
-        );
         call.name = "mcp__other__sys_session_message".into();
-        assert!(message(&call).is_none());
         let handle = json!({"conversation_id":"child","initial_message":{"queued":false,"token":"private"},"debug":"internal"});
         let want = json!({"conversation_id":"child","initial_message":{"queued":false}});
         for v in [
@@ -178,22 +174,18 @@ mod tests {
             json!([{"type":"text","text":handle.to_string()}]),
             json!({"result":handle.to_string()}),
         ] {
-            let got: Value =
-                serde_json::from_str(&receipt(&ToolOutput::Text(v.to_string())).unwrap().text)
-                    .unwrap();
-            assert_eq!(got, want);
+            assert_eq!(
+                serde_json::from_str::<Value>(
+                    &receipt(&ToolOutput::Text(v.to_string())).unwrap().text
+                )
+                .unwrap(),
+                want
+            );
         }
-        assert!(receipt(&ToolOutput::Structured(json!({"queued":"false"}))).is_none());
-        assert!(
-            receipt(&ToolOutput::Structured(
-                json!({"queued":true,"hidden":true})
-            ))
-            .is_none()
-        );
-        let err_obj = json!({"error":{"message":"unavailable"}});
-        assert_eq!(
-            acknowledgement(err_obj.as_object().unwrap()).get("error"),
-            Some(&json!("unavailable"))
-        );
+        eqs! {
+            got => json!({"session_id":"recipient","message":"line one\nsession_id: different"});
+            acknowledgement(json!({"error":{"message":"unavailable"}}).as_object().unwrap()).get("error") => Some(&json!("unavailable"));
+        }
+        asserts! { message(&call).is_none(); receipt(&ToolOutput::Structured(json!({"queued":"false"}))).is_none(); receipt(&ToolOutput::Structured(json!({"queued":true,"hidden":true}))).is_none(); }
     }
 }

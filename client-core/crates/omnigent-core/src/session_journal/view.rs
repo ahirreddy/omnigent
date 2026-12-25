@@ -12,17 +12,15 @@ use crate::macros::{pub_enums, pub_structs};
 use crate::markdown_preview::markdown_preview_text;
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TaskAction => "What a task's menu asks for (`taskMenuAction`)." {
-        Run => "Run a ready task.",
-        Continue => "Continue a stopped task.",
-        Proceed => "Go ahead with a task waiting for the user.",
-        Retry => "Retry a failed task.",
-        Stop => "Stop the workflow and its workers while a task runs.",
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TaskAction { Run, Continue, Proceed, Retry, Stop }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TaskDetail {
+        Text { text: String }, CantStart { failed: String }, Ready { goal: Option<String> },
+        WaitingForYou { text: String }, Started { at: i64, text: Option<String> }
     }
 }
 
 impl TaskAction {
-    /// The menu item's title.
+    /// Menu item title.
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
@@ -34,64 +32,20 @@ impl TaskAction {
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TaskDetail => "The line under a task's name (`stepDetail`)." {
-        Text { text: String => "The text." } => "Plain text: the start of the goal, the newest status text, or what the agent says it is doing.",
-        CantStart { failed: String => "The failed tasks it waits on, joined (\"A and B\")." } => "\"Can't start · A and B failed\".",
-        Ready { goal: Option<String> => "The start of the goal, as plain text." } => "\"Ready · goal\".",
-        WaitingForYou { text: String => "The status text, else \"Respond in the chat\"." } => "\"Waiting for you · text\".",
-        Started { at: i64 => "When it started, in epoch seconds.", text: Option<String> => "The status text.", } => "\"Started 3m ago · text\", for a stopped task.",
-    }
-}
-
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TaskHistoryEntry => "One status in a task's history." {
-        pub id: String => "The entry.",
-        pub status: StepStatus => "The status.",
-        pub text: Option<String> => "The text the agent gave.",
-        pub created_at: i64 => "When, in epoch seconds.",
-        pub restarted: bool => "A start after the task was done or failed: a line marks the new attempt.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TaskHistoryEntry { pub id: String, pub status: StepStatus, pub text: Option<String>, pub created_at: i64, pub restarted: bool }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TaskRow {
+        pub id: String, pub number: u32, pub name: String, pub state: StepState, pub native: bool, pub detail: Option<TaskDetail>,
+        pub goal: Option<String>, pub ended_at: Option<i64>, pub started_at: Option<i64>, pub counts_up: bool, pub action: Option<TaskAction>,
+        pub marker_id: Option<String>, pub failed_names: Vec<String>, pub depends_on_names: Vec<String>, pub pending_names: Vec<String>, pub history: Vec<TaskHistoryEntry>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TaskRow => "One task's row." {
-        pub id: String => "The step or task id.",
-        pub number: u32 => "Its place, from 1.",
-        pub name: String => "Its name.",
-        pub state: StepState => "Where it stands.",
-        pub native: bool => "An item of the agent's own list, which has no history.",
-        pub detail: Option<TaskDetail> => "The line under its name; `None` for none.",
-        pub goal: Option<String> => "Its whole goal, in Markdown, for its history.",
-        pub ended_at: Option<i64> => "When a done or failed task ended, in epoch seconds.",
-        pub started_at: Option<i64> => "When its current attempt started, in epoch seconds.",
-        pub counts_up: bool => "A running task's time counts up from `started_at`.",
-        pub action: Option<TaskAction> => "What its menu offers; `None` for no menu.",
-        pub marker_id: Option<String> => "The chat marker it links to; `None` when there is none to show.",
-        pub failed_names: Vec<String> => "The failed tasks it waits on, by name, when that is why it cannot start.",
-        pub depends_on_names: Vec<String> => "The tasks it waits on, by name.",
-        pub pending_names: Vec<String> => "The tasks it waits on that are not done, by name.",
-        pub history: Vec<TaskHistoryEntry> => "Its statuses, oldest first.",
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[allow(clippy::struct_excessive_bools, reason = "independent facts the app knows about the session")] pub struct TasksContext {
+        pub session_working: bool, pub awaiting_user: bool, pub can_send: bool, pub journal_read: bool, #[cfg_attr(feature = "uniffi", uniffi(default))] pub stopping: bool,
     }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[allow(clippy::struct_excessive_bools, reason = "independent facts the app knows about the session")] pub struct TasksContext => "What the viewer can do from the tab." {
-        pub session_working: bool => "The session's work is in flight: its turn, a background task or a worker agent.",
-        pub awaiting_user: bool => "A question or permission prompt waits for the user (not a workflow question).",
-        pub can_send: bool => "The viewer can send to the session, so the menus and plan controls show.",
-        pub journal_read: bool => "The journal could be read; without it only the agent's own list shows.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub stopping: bool => "The user's Stop was taken and the session hasn't stopped yet.",
-    }
-    #[allow(clippy::struct_excessive_bools, reason = "independent facts the tab shows; mirrored one to one as an FFI record")] #[derive(Debug, Clone, PartialEq, Eq)] pub struct TasksView => "The Tasks tab." {
-        pub plan_name: Option<String> => "The plan's name, the tab's heading.",
-        pub workflow_id: Option<String> => "The saved workflow the plan came from.",
-        pub from_plan: bool => "The tasks come from a plan, the only tasks that say what they wait on.",
-        pub native: bool => "The tasks are the agent's own list.",
-        pub updated_at: Option<i64> => "When the plan or a status last changed, in epoch seconds.",
-        pub summary: String => "\"2 of 5 finished\", \"All 5 tasks done\".",
-        pub finished: usize => "How many tasks finished, done or failed, for the chat's \"Tasks 3/7\".",
-        pub preview: Option<String> => "The chat's one-line preview after the count: the task waiting, running or next.",
-        pub counts: Vec<(StepState, String)> => "Counts after the summary: \"1 waiting for you\", \"2 running\", \"1 failed\".",
-        pub paused: Option<String> => "What an idle list says: \"Stopped\" or \"Run ended\".",
-        pub can_stop: bool => "The plan's stop control shows: the session works, the plan is not complete and the run isn't already stopping.",
-        pub stopping: bool => "A disabled \"Stopping…\" shows in the stop control's place, from Stop until the session stops.",
-        pub can_continue: bool => "The plan's play control shows: the list is paused, the viewer can send and the run isn't stopping.",
-        pub rows: Vec<TaskRow> => "The tasks, in order.",
+    #[allow(clippy::struct_excessive_bools, reason = "independent facts the tab shows; mirrored one to one as an FFI record")] #[derive(Debug, Clone, PartialEq, Eq)] pub struct TasksView {
+        pub plan_name: Option<String>, pub workflow_id: Option<String>, pub from_plan: bool, pub native: bool, pub updated_at: Option<i64>,
+        pub summary: String, pub finished: usize, pub preview: Option<String>, pub counts: Vec<(StepState, String)>, pub paused: Option<String>,
+        pub can_stop: bool, pub stopping: bool, pub can_continue: bool, pub rows: Vec<TaskRow>,
     }
 }
 

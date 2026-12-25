@@ -508,6 +508,7 @@ extension TabStore {
       }
       return
     }
+    let other: String?
     if split == nil {
       let others = tabs.filter { $0.id != id }.map(\.id)
       split = Split(
@@ -519,26 +520,22 @@ extension TabStore {
         if target == .leading { split?.trailing.insert(blank.id) }
         split?.otherSelectedID = blank.id
       }
-      selectedID = id
-      materialized.formUnion([id, split?.otherSelectedID].compactMap(\.self))
-      tabs = arranged(tabs)
-      changed()
-      return
+      other = split?.otherSelectedID
+    } else {
+      guard let source = pane(of: id), source != target else {
+        select(id)
+        return
+      }
+      let (sourceTabs, sourceActive) = (ids(in: source).filter { $0 != id }, activeID(source))
+      let traded = sourceTabs.isEmpty ? activeID(target) : nil
+      place(id, in: target)
+      if let traded { place(traded, in: source) }
+      other = traded ?? (sourceActive == id ? neighbour(of: id, among: sourceTabs) : sourceActive)
+      split?.focused = target
+      split?.otherSelectedID = other
     }
-    guard let source = pane(of: id), source != target else {
-      select(id)
-      return
-    }
-    let (sourceTabs, sourceActive) = (ids(in: source).filter { $0 != id }, activeID(source))
-    let traded = sourceTabs.isEmpty ? activeID(target) : nil
-    place(id, in: target)
-    if let traded { place(traded, in: source) }
-    let replacement =
-      traded ?? (sourceActive == id ? neighbour(of: id, among: sourceTabs) : sourceActive)
-    split?.focused = target
-    split?.otherSelectedID = replacement
     selectedID = id
-    materialized.formUnion([id, replacement].compactMap(\.self))
+    materialized.formUnion([id, other].compactMap(\.self))
     tabs = arranged(tabs)
     changed()
   }
@@ -724,17 +721,10 @@ extension TabStore {
   /// The tabs whose content stays built.
   public func keptAlive(limit: Int = keptAliveLimit) -> [AppTab] {
     let shown = shownTabs
-    var remaining = limit
-    var kept = Set(shown.map(\.id))
-    let isConversation: (AppTabContent) -> Bool = {
-      switch $0 {
-      case .chat, .sideChat, .sideChatSession, .subagent: true
-      default: false
-      }
-    }
-    for tab in shown where isConversation(tab.content) && remaining > 0 { remaining -= 1 }
+    var (remaining, kept) = (limit, Set(shown.map(\.id)))
+    for tab in shown where tab.content.isConversation && remaining > 0 { remaining -= 1 }
     for id in recentIDs where remaining > 0 && !kept.contains(id) {
-      if let tab = tab(id), isConversation(tab.content) {
+      if let tab = tab(id), tab.content.isConversation {
         remaining -= 1
         kept.insert(id)
       }
@@ -794,6 +784,14 @@ nonisolated struct SavedTabPanes: Codable, Hashable, Sendable {
         fraction: axis == .columns ? ratio : 0.5)
     }
     return next
+  }
+}
+extension AppTabContent {
+  var isConversation: Bool {
+    switch self {
+    case .chat, .sideChat, .sideChatSession, .subagent: true
+    default: false
+    }
   }
 }
 extension PaneLayout where Key == String {

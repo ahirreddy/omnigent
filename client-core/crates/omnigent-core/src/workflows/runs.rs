@@ -59,20 +59,12 @@ pub fn run_step_actions(
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum RunStateKind => "How a run's row looks." {
-        Waiting => "A step waits for the user.",
-        Done => "Every step finished.",
-        Running => "The session works on it.",
-        Failed => "A step or the session failed.",
-        Stopped => "It stopped partway.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum RunStateKind { Waiting, Done, Running, Failed, Stopped }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PlanRunControl { Play, Stop, Stopping }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RunState => "A run's state and its one line (\"2 of 5 done\")." {
-        pub kind: RunStateKind => "The kind, for its glyph.",
-        pub label: String => "The line.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RunState { pub kind: RunStateKind, pub label: String }
 }
 
 /// Where a run stands, for its row (`describeWorkflowRun`).
@@ -117,14 +109,6 @@ pub fn describe_run(run: &WorkflowRun, session_working: bool) -> RunState {
         );
     }
     state(RunStateKind::Stopped, counted)
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PlanRunControl => "What a plan's run button shows: stop, continue, or \"Stopping…\" from Stop until the run stops." {
-        Play => "Continue the plan: the agent stopped with tasks it could run and none waiting.",
-        Stop => "Stop the plan while its session works.",
-        Stopping => "Stop was asked; the run is winding down.",
-    }
 }
 
 /// The control a plan shows (`planRunControl` and `planRunButtonState`).

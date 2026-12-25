@@ -1,14 +1,8 @@
 //! Side chats, plan mode and the session goal.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::*;
-use crate::client::test_support::{
-    RouteTransport, body_json, connected, core_ok, header, json_str, live, merge, path_of, record,
-    run,
-};
-use crate::client::{ClientEvent, SessionError as E};
-use crate::testing::{asserts, chk, eqs, for_cases};
-use serde_json::{Value, json};
+use crate::client::test_support::prelude::*;
+use SessionError as E;
 use std::collections::BTreeMap;
 const SESSION: &str = "/v1/sessions/conv_a";
 const EVENTS: &str = "/v1/sessions/conv_a/events";
@@ -140,7 +134,7 @@ fn codex_side_chat_policies_and_row_filtering() {
         ("omnigent.fork.source_id".into(), "conv_b".into()),
     ]
     .into();
-    let cf = connected(RouteTransport::local());
+    let cf = core_local();
     let row = |id: &str, st: &str, labels: Value| json!({"id": id, "agent_id": "a", "status": st, "created_at": 1, "updated_at": 2, "title": id, "labels": labels});
     let rec = record(&cf);
     let err_rows = cf.apply_session_rows(vec![
@@ -173,7 +167,7 @@ fn codex_side_chat_policies_and_row_filtering() {
     }
     eqs! {
         (s1, body_json(&w1)["data"]["content"][0]["text"].as_str(), header(&w1, "x-omnigent-hold-when-host-offline"), draft.as_str()) => (Ok(StartedSideChat::AwaitingFork), Some("/side Why?"), Some("on"), "A draft");
-        run(connected(RouteTransport::local()).start_side_chat("conv_a", Some("codex-native"), "Why?", &def)) => Err(E::StreamNotReady);
+        run(core_local().start_side_chat("conv_a", Some("codex-native"), "Why?", &def)) => Err(E::StreamNotReady);
         (st.draft.as_str(), reply_quote("Look:", "one\r\ntwo\n").as_str(), side_chat_source_id(&forked), side_chat_inherited_before(Some(&forked), Some("claude-native"), 7)) => ("> why?\n\n", "Look:\n\n> one\n> two\n\n", Some("conv_b"), Some(7));
         ids => ["c1"];
     }

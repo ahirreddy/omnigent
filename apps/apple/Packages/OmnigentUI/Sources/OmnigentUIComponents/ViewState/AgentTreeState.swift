@@ -96,8 +96,9 @@ nonisolated public struct AgentTreeState: Hashable, Sendable {
   public func visible(collapsed: Set<String>) -> [AgentTreeNode] {
     var hidden = Set<String>()
     return nodes.filter { node in
-      guard let parent = node.parentID, hidden.contains(parent) || collapsed.contains(parent)
-      else { return true }
+      guard let parent = node.parentID, hidden.contains(parent) || collapsed.contains(parent) else {
+        return true
+      }
       hidden.insert(node.id)
       return false
     }
@@ -110,9 +111,9 @@ public struct AgentTreeActions {
   /// Refresh the agent tree.
   public var refresh: (@MainActor () -> Void)?
   /// Creates agent tree actions.
-  public init(
-    open: (@MainActor (String) -> Void)? = nil, refresh: (@MainActor () -> Void)? = nil
-  ) { (self.open, self.refresh) = (open, refresh) }
+  public init(open: (@MainActor (String) -> Void)? = nil, refresh: (@MainActor () -> Void)? = nil) {
+    (self.open, self.refresh) = (open, refresh)
+  }
 }
 nonisolated enum AgentTreeLayout {
   static let nodeSize = CGSize(width: 180, height: 64)
@@ -173,11 +174,11 @@ nonisolated struct AgentGraphGeometry {
     }
     self.frames = frames
     edges = nodes.enumerated().compactMap { index, node in
-      guard let parent = node.parentID, let from = frames[parent], let to = frames[node.id]
-      else { return nil }
+      guard let parent = node.parentID, let from = frames[parent], let to = frames[node.id] else {
+        return nil
+      }
       let (start, end) = (CGPoint(x: from.midX, y: from.maxY), CGPoint(x: to.midX, y: to.minY))
-      let mid = (start.y + end.y) / 2
-      let path = CGMutablePath()
+      let (mid, path) = ((start.y + end.y) / 2, CGMutablePath())
       path.move(to: start)
       path.addCurve(
         to: end, control1: CGPoint(x: start.x, y: mid), control2: CGPoint(x: end.x, y: mid))
@@ -201,8 +202,7 @@ nonisolated struct AgentGraphGeometry {
     context.restoreGState()
   }
   enum Zoom {
-    static let minimum: CGFloat = 0.4
-    static let maximum: CGFloat = 2
+    static let (minimum, maximum): (CGFloat, CGFloat) = (0.4, 2)
     static func larger(_ scale: CGFloat) -> CGFloat { min(scale * 1.25, maximum) }
     static func smaller(_ scale: CGFloat) -> CGFloat { max(scale / 1.25, minimum) }
   }
@@ -231,9 +231,9 @@ nonisolated public struct SubagentChild: Hashable, Sendable, Identifiable {
   public var startedAt: Date?
   /// Creates a sub-agent child summary.
   public init(
-    id: String, sectionID: String? = nil, title: String, agent: String? = nil,
-    goal: String? = nil, activity: String? = nil, error: String? = nil,
-    status: AgentTreeActivity, statusLabel: String? = nil, startedAt: Date? = nil
+    id: String, sectionID: String? = nil, title: String, agent: String? = nil, goal: String? = nil,
+    activity: String? = nil, error: String? = nil, status: AgentTreeActivity,
+    statusLabel: String? = nil, startedAt: Date? = nil
   ) {
     (self.id, self.sectionID, self.startedAt) = (id, sectionID ?? "child-\(id)", startedAt)
     (self.title, self.agent, self.goal, self.activity) = (title, agent, goal, activity)
@@ -269,8 +269,7 @@ nonisolated public struct SubagentGroup: Hashable, Sendable {
         waiting ? .needsYou : (detail("state").flatMap(AgentTreeActivity.init(rawValue:)) ?? .idle)
       return SubagentChild(
         id: id, sectionID: section.id, title: section.title, agent: detail("agent"),
-        goal: detail("goal"), activity: detail("activity"), error: detail("error"),
-        status: status,
+        goal: detail("goal"), activity: detail("activity"), error: detail("error"), status: status,
         statusLabel: waiting || section.summary.isEmpty ? status.title : section.summary,
         startedAt: detail("started").flatMap(TimeInterval.init).map(
           Date.init(timeIntervalSince1970:)))

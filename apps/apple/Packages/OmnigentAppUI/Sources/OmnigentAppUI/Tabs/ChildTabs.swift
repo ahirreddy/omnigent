@@ -88,9 +88,6 @@ final class ForkedSideChats {
     let gaveUp: @MainActor () -> Void
     let timeout: Task<Void, Never>
     var isLate = false
-    func takes(_ child: ListedChild) -> Bool {
-      !before.contains(child.id) && (!isLate || child.isSideChat)
-    }
   }
   private struct Parent {
     var paired: Set<String> = []
@@ -105,7 +102,13 @@ final class ForkedSideChats {
   ) -> WaitID {
     let (parentID, id, patience) = (conversation.sessionID, WaitID(), patience)
     let timeout = Task { [weak self] in
-      if (try? await Task.sleep(for: patience)) != nil { self?.lapse(id, of: parentID) }
+      guard (try? await Task.sleep(for: patience)) != nil, let self,
+        var parent = parents[parentID],
+        let index = parent.waits.firstIndex(where: { $0.id == id })
+      else { return }
+      parent.waits[index].isLate = true
+      parents[parentID] = parent
+      parent.waits[index].late()
     }
     var parent = parents[parentID] ?? Parent()
     parent.waits.append(
@@ -115,8 +118,22 @@ final class ForkedSideChats {
     if parent.watch == nil {
       parent.watch = Task { [weak self] in
         for await children in Observations({ conversation.listedChildren }) {
-          guard !Task.isCancelled, let self else { return }
-          pair(children, of: parentID)
+          guard !Task.isCancelled, let self, var parent = parents[parentID] else { return }
+          var paired: [(wait: Wait, childID: String)] = []
+          for child in children where !parent.paired.contains(child.id) {
+            guard
+              let index = parent.waits.firstIndex(where: {
+                !$0.before.contains(child.id) && (!$0.isLate || child.isSideChat)
+              })
+            else { continue }
+            parent.paired.insert(child.id)
+            paired.append((parent.waits.remove(at: index), child.id))
+          }
+          keep(parent, for: parentID)
+          for (wait, childID) in paired {
+            wait.timeout.cancel()
+            wait.forked(childID)
+          }
         }
       }
     }
@@ -141,35 +158,9 @@ final class ForkedSideChats {
   func isLate(_ id: WaitID, of parentID: String) -> Bool {
     parents[parentID]?.waits.contains { $0.id == id && $0.isLate } == true
   }
-  private func pair(_ children: [ListedChild], of parentID: String) {
-    guard var parent = parents[parentID] else { return }
-    var paired: [(wait: Wait, childID: String)] = []
-    for child in children where !parent.paired.contains(child.id) {
-      guard let index = parent.waits.firstIndex(where: { $0.takes(child) }) else { continue }
-      parent.paired.insert(child.id)
-      paired.append((parent.waits.remove(at: index), child.id))
-    }
-    keep(parent, for: parentID)
-    for (wait, childID) in paired {
-      wait.timeout.cancel()
-      wait.forked(childID)
-    }
-  }
-  private func lapse(_ id: WaitID, of parentID: String) {
-    guard var parent = parents[parentID],
-      let index = parent.waits.firstIndex(where: { $0.id == id })
-    else { return }
-    parent.waits[index].isLate = true
-    parents[parentID] = parent
-    parent.waits[index].late()
-  }
   private func keep(_ parent: Parent, for parentID: String) {
-    if parent.waits.isEmpty {
-      parent.watch?.cancel()
-      parents[parentID] = nil
-    } else {
-      parents[parentID] = parent
-    }
+    if parent.waits.isEmpty { parent.watch?.cancel() }
+    parents[parentID] = parent.waits.isEmpty ? nil : parent
   }
 }
 extension WindowTabs {
@@ -201,11 +192,10 @@ extension WindowTabs {
     _ sessionID: String, from sourceID: String, in ownerID: String,
     openChild: @MainActor (String) -> Void
   ) {
-    let list = session.connection.sessionList
     if sessionID == ownerID {
       groups.showChat(ownerID)
     } else if knownChildren(of: ownerID, and: sourceID).runs(
-      sessionID, under: ownerID, listedParent: { list.parent(of: $0) })
+      sessionID, under: ownerID, listedParent: session.connection.sessionList.parent(of:))
     {
       openChild(sessionID)
     } else {
@@ -294,19 +284,15 @@ struct SessionChatPage: PageContent {
     drop.configure(account: session.tabs.gridAccount) { [tabs = session.tabs] in
       tabs.gridSplit($0, beside: target, edge: $1)
     }
-    if let existing = surface.chatSlot.content, surface.conversation === chat.conversation {
-      chat.update(existing, in: context)
-    } else {
-      surface.conversation = chat.conversation
-      surface.chatSlot.content = chat.makeView(in: context)
+    if surface.conversation !== chat.conversation {
+      (surface.conversation, surface.chatSlot.content) = (chat.conversation, nil)
     }
+    surface.chatSlot.mount(chat, in: context)
     let discovery = DiscoverSideChats(
       session: session, conversation: chat.conversation, ownerID: ownerID)
     let background = source != nil ? context.setting(\.isTabContentHidden, true) : context
-    if let host = surface.discovery.content {
-      discovery.update(host, in: background)
-    } else if source == nil {
-      surface.discovery.content = discovery.makeView(in: background)
+    if surface.discovery.content != nil || source == nil {
+      surface.discovery.mount(discovery, in: background)
     }
   }
   private final class ChatSurface: NativeSlot {
@@ -319,29 +305,23 @@ struct DiscoverSideChats: PageAdapter {
   let session: ServerSession
   let conversation: ConversationStore
   let ownerID: String
-  private struct Scope: Hashable {
-    var server: ConnectedServer
-    var parentID: String
-    var ownerID: String
-  }
-  private var scope: Scope? {
+  private var scope: [AnyHashable]? {
     guard session.tabs.page == .session(ownerID), let server = session.connection.connectedServer,
       SessionToolsAdapter.offersSideChat(conversation)
     else { return nil }
-    return Scope(server: server, parentID: conversation.sessionID, ownerID: ownerID)
+    return [server, conversation.sessionID, ownerID]
   }
   var identity: AnyHashable { TabPageOwner(session, conversation.sessionID, ownerID) }
   func render(in page: PageAdapterContent<Self>) {
     let scope = scope
     page.load("side chats", key: scope) {
-      guard let scope, let group = session.tabs.groups[scope.ownerID],
-        let core = session.connection.core
+      guard let scope, let group = session.tabs.groups[ownerID], let core = session.connection.core
       else { return }
       do {
-        let ids = try await core.listSideChats(sessionId: scope.parentID)
-        guard !Task.isCancelled, self.scope == scope, group === session.tabs.groups[scope.ownerID]
+        let ids = try await core.listSideChats(sessionId: conversation.sessionID)
+        guard !Task.isCancelled, self.scope == scope, group === session.tabs.groups[ownerID]
         else { return }
-        group.restoreSideChats(ids, ownerID: scope.ownerID)
+        group.restoreSideChats(ids, ownerID: ownerID)
       } catch  where !Task.isCancelled {
         Logger(subsystem: "ai.omnigent.app", category: "side-chats").debug(
           "Side chat discovery failed: \(String(describing: error), privacy: .private)")
@@ -396,21 +376,6 @@ extension ServerSession {
     return destination
   }
   private func childPlacement(of sessionID: String) async -> ChildPlacement? {
-    if let known = knownPlacement(of: sessionID) { return known }
-    guard connection.sessionList.sessionWithoutActivity(sessionID) == nil,
-      let core = connection.core
-    else { return nil }
-    let tree: AgentTree
-    do { tree = try await core.agentTree(sessionId: sessionID) } catch {
-      Logger(subsystem: "ai.omnigent.app", category: "tabs").error(
-        "A linked session's parent is unknown: \(String(describing: error), privacy: .public)")
-      return nil
-    }
-    guard tree.rootId != sessionID else { return nil }
-    let node = tree.nodes.first { $0.sessionId == sessionID }
-    return (tree.rootId, node?.isSideChat ?? false, node?.name)
-  }
-  private func knownPlacement(of sessionID: String) -> ChildPlacement? {
     for (ownerID, group) in tabs.groups {
       if let tab = group.tabs.first(where: { $0.content.discoverableChildID == sessionID }) {
         if case .sideChatSession = tab.content { return (ownerID, true, nil) }
@@ -426,16 +391,29 @@ extension ServerSession {
         !$0.isEmpty && $0 != id
       }
     }
-    guard var ownerID = parent(sessionID) else { return nil }
-    for _ in 0..<32 {
-      guard let next = parent(ownerID), next != sessionID else { break }
-      ownerID = next
+    if var ownerID = parent(sessionID) {
+      for _ in 0..<32 {
+        guard let next = parent(ownerID), next != sessionID else { break }
+        ownerID = next
+      }
+      let settings = connection.openConversation(sessionID)?.header?.settings
+      return (
+        ownerID, known.sideChats.contains(sessionID) || settings?.isSideChat == true,
+        known.names[sessionID]
+      )
     }
-    let settings = connection.openConversation(sessionID)?.header?.settings
-    return (
-      ownerID, known.sideChats.contains(sessionID) || settings?.isSideChat == true,
-      known.names[sessionID]
-    )
+    guard list.sessionWithoutActivity(sessionID) == nil, let core = connection.core else {
+      return nil
+    }
+    let tree: AgentTree
+    do { tree = try await core.agentTree(sessionId: sessionID) } catch {
+      Logger(subsystem: "ai.omnigent.app", category: "tabs").error(
+        "A linked session's parent is unknown: \(String(describing: error), privacy: .public)")
+      return nil
+    }
+    guard tree.rootId != sessionID else { return nil }
+    let node = tree.nodes.first { $0.sessionId == sessionID }
+    return (tree.rootId, node?.isSideChat ?? false, node?.name)
   }
 }
 extension PendingSideChatView: PageContent {}
@@ -517,7 +495,23 @@ struct PendingSideChatTab: PageAdapter {
       ($0.isStarting, $0.isLate, $0.failure) = (true, false, nil)
       if asksAgent { ($0.asked, $0.text) = (text, "") }
     }
-    let wait = asksAgent ? awaitFork(of: parent, session: session, tabID: tabID) : nil
+    let wait: ForkedSideChats.WaitID? =
+      asksAgent
+      ? session.forkedSideChats.awaitFork(
+        of: parent, late: { drafts.update(tabID) { $0.isLate = true } },
+        gaveUp: {
+          drafts.update(tabID) {
+            $0.giveBack(
+              "The agent didn't report a side chat for this question. Check it is running, then send again."
+            )
+          }
+        },
+        forked: { childID in
+          let typed = drafts.draft(tabID).text
+          if !typed.isEmpty { parent.composer.seedDraft(typed, forSession: childID) }
+          drafts.remove(tabID)
+          session.tabs.bindSideChat(tabID, to: childID, of: parentID)
+        }) : nil
     let choice = drafts.draft(tabID)
     Task {
       let started: StartedSideChat
@@ -540,26 +534,6 @@ struct PendingSideChatTab: PageAdapter {
       session.tabs.replace(
         tabID, with: .sideChatSession(parentID: parentID, childID: created.sessionId))
     }
-  }
-  private static func awaitFork(of parent: ConversationStore, session: ServerSession, tabID: String)
-    -> ForkedSideChats.WaitID
-  {
-    let (drafts, parentID) = (session.sideChatDrafts, parent.sessionID)
-    return session.forkedSideChats.awaitFork(
-      of: parent, late: { drafts.update(tabID) { $0.isLate = true } },
-      gaveUp: {
-        drafts.update(tabID) {
-          $0.giveBack(
-            "The agent didn't report a side chat for this question. Check it is running, then send again."
-          )
-        }
-      },
-      forked: { childID in
-        let typed = drafts.draft(tabID).text
-        if !typed.isEmpty { parent.composer.seedDraft(typed, forSession: childID) }
-        drafts.remove(tabID)
-        session.tabs.bindSideChat(tabID, to: childID, of: parentID)
-      })
   }
   static func settings(
     parent: ConversationStore, draft: SideChatDrafts.Draft,
@@ -663,21 +637,9 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     default: true
     }
   }
-  var discoverableChildID: String? {
-    switch self {
-    case .sideChatSession(_, let id): id
-    case .subagent(_, let id): id
-    default: nil
-    }
-  }
+  var discoverableChildID: String? { if case .chat = self { nil } else { conversationID } }
   /// The sessions a built tab keeps open: its session's, and a side chat's or sub-agent's own.
-  public var openSessionIDs: [String] {
-    switch self {
-    case .sideChatSession(let parentID, let childID): [parentID] + (childID.map { [$0] } ?? [])
-    case .subagent(let parentID, let childID): [parentID, childID]
-    default: sessionID.map { [$0] } ?? []
-    }
-  }
+  public var openSessionIDs: [String] { [sessionID, discoverableChildID].compactMap(\.self) }
   /// The sidebar row that shows this content, when there is one.
   public var destination: SidebarDestination? {
     switch self {
@@ -910,12 +872,6 @@ struct SessionlessTabOption: Equatable, Identifiable {
   let id: String
   let title: String
   let workspace: String
-  init(id: String, title: String, workspace: String) {
-    (self.id, self.title, self.workspace) = (id, title, workspace)
-  }
-  init(_ session: OmnigentCoreFFI.SessionSummary) {
-    self.init(id: session.id, title: session.title, workspace: session.workspace)
-  }
   func matches(_ search: String) -> Bool {
     search.isEmpty || title.localizedCaseInsensitiveContains(search)
       || workspace.localizedCaseInsensitiveContains(search)
@@ -930,8 +886,9 @@ extension WindowTabs {
       !$0.isArchived && !$0.id.hasPrefix("temp:") && $0.configuration?.parentId == nil
         && (!chrome || remoteBrowserMode(permissionLevel: $0.permissionLevel) == .control)
         && (!sandbox || session.sandboxChromeHosts.contains($0.configuration?.hostId ?? ""))
-        && (search.isEmpty || SessionlessTabOption($0).matches(search))
-    }.sortedNewestFirst.map(SessionlessTabOption.init)
+    }.sortedNewestFirst.map {
+      SessionlessTabOption(id: $0.id, title: $0.title, workspace: $0.workspace)
+    }.filter { $0.matches(search) }
   }
 }
 private struct SessionlessNewTabPage: PageContent {
@@ -976,8 +933,7 @@ private final class SessionlessPicker: NativeSlot {
     let (titleFont, pathFont) = (context.font(.body), context.font(.caption1))
     super.init(frame: .zero)
     identify("newtab-session-picker")
-    heading.isHeading = true
-    done.onPress = { [weak self] in self?.screen?.close() }
+    (heading.isHeading, done.onPress) = (true, { [weak self] in self?.screen?.close() })
     newSession.onPress = { [weak self] in
       guard let screen = self?.screen else { return }
       screen.close()
@@ -988,6 +944,7 @@ private final class SessionlessPicker: NativeSlot {
       query = $0
       refreshList()
     }
+    search.onEscape = { [weak self] in self?.screen?.close() }
     search.onMoveSelection = { [weak self] down in
       guard let self, list.isEnabled, !filtered.isEmpty else { return }
       _ = list.moveSelection(by: list.selection.isEmpty ? 1 : (down ? 1 : -1))
@@ -999,18 +956,18 @@ private final class SessionlessPicker: NativeSlot {
       else { return }
       activate(target)
     }
-    search.onEscape = { [weak self] in self?.screen?.close() }
-    list.intercellSpacing = CGSize(width: 0, height: 2)
-    (list.selectionMode, list.activationPolicy) = (.single(allowsEmpty: true), .singleClick)
+    (list.intercellSpacing, list.selectionMode, list.activationPolicy) = (
+      CGSize(width: 0, height: 2), .single(allowsEmpty: true), .singleClick
+    )
     (list.activatesOnReturn, list.activatesOnSpace, list.emptyView) = (true, true, empty)
     list.dismissKeyboardOnDrag()
     list.makeRow = { _ in SessionlessRowView(titleFont: titleFont, pathFont: pathFont) }
+    list.onActivate = { [weak self] id, _ in self?.activate(id) }
     list.configureRow = { [weak self] view, id, state in
       guard let self, let option = filteredByID[id], let row = view as? SessionlessRowView
       else { return }
       row.show(option, enabled: state.isEnabled, locale: locale)
     }
-    list.onActivate = { [weak self] id, _ in self?.activate(id) }
     let header = NativeStack(.horizontal, spacing: 8, alignment: .center)
     header.append(heading, share: 1)
     header.append(done)

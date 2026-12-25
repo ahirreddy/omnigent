@@ -1,16 +1,14 @@
 //! A pull request's changed files, patches and commits, read through the session's host.
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 use url::Url;
 
 use super::{PullRequestPatch, decode_patch, github_resource};
-use crate::client::json::{
-    as_object, opt_bool_or, opt_objects, opt_str, opt_str_non_empty, opt_u64, req_str, req_u64,
-};
-use crate::client::requests::{invalid_input, malformed};
+use crate::client::json::Obj;
+use crate::client::requests::{invalid_input, malformed, malformed_detail, rejected};
 use crate::client::{ClientCore, SessionError};
 use crate::http::HttpTransport;
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::pub_structs;
 
 /// The most commits the server lists for one pull request (GitHub's own limit).
 pub const PULL_REQUEST_COMMITS_LIMIT: u64 = 250;
@@ -26,18 +24,13 @@ pub const COMPARE_UNSUPPORTED: &str =
 /// The revision a read is pinned to: the base and head the panel shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Revision<'a> {
-    /// The base commit.
     pub base_sha: &'a str,
-    /// The head commit.
     pub head_sha: &'a str,
 }
 
-pub_enums! {
+client_enums! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestFileStatus"))] pub enum ChangedFileStatus => "How a file changed in the pull request." {
-        Created => "Added.",
-        Modified => "Changed in place.",
-        Deleted => "Removed.",
-        Renamed => "Moved, possibly with changes.",
+        Created, Modified, Deleted, Renamed,
     }
 }
 
@@ -53,42 +46,27 @@ impl ChangedFileStatus {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestChangedFile"))] pub struct ChangedFile => "One file the pull request changes, as the provider lists it." {
-        pub path: String => "The current path (the new name of a renamed file).",
-        pub status: ChangedFileStatus => "How it changed.",
-        pub lines_added: Option<u64> => "Added lines; `None` when the provider has no line counts.",
-        pub lines_removed: Option<u64> => "Removed lines; `None` when the provider has no line counts.",
-        pub previous_path: Option<String> => "The old path of a renamed file.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestChangedFile"))] pub struct ChangedFile => "Changed file in a pull request." {
+        pub path: String, pub status: ChangedFileStatus,
+        pub lines_added: Option<u64>, pub lines_removed: Option<u64>, pub previous_path: Option<String>,
     }
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestChanges => "The pull request's changed files, as the Changes list shows them." {
-        pub available: bool => "`false` when the session has no workspace to read them from.",
-        pub files: Vec<ChangedFile> => "The files, in the provider's order.",
-        pub has_more: bool => "The provider truncated the list.",
-        pub warning: Option<String> => "Why the list may be incomplete.",
-        pub total_count: Option<u64> => "The provider's total changed-file count, when known.",
-        pub head_sha: Option<String> => "The head the list describes, when the read was pinned and verified.",
-        pub base_sha: Option<String> => "The base the list describes, when the read was pinned and verified.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestChanges => "Pull request changed files listing." {
+        pub available: bool, pub files: Vec<ChangedFile>, pub has_more: bool,
+        pub warning: Option<String>, pub total_count: Option<u64>,
+        pub head_sha: Option<String>, pub base_sha: Option<String>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestFileContents => "One file's full text before and after the pull request, for expanding context." {
-        pub path: String => "The file.",
-        pub before: Option<String> => "The text at the base; `None` for an added file.",
-        pub after: Option<String> => "The text at the head; `None` for a deleted file.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestFileContents => "Before/after file text for context expansion." {
+        pub path: String, pub before: Option<String>, pub after: Option<String>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CommitHeadOf => "Another pull request whose head is a commit, such as a stacked PR's parent." {
-        pub number: u64 => "Its number.",
-        pub url: Option<String> => "Its page.",
-        pub state: Option<String> => "`OPEN`, `MERGED` or `CLOSED`.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CommitHeadOf => "Another PR headed by a commit." {
+        pub number: u64, pub url: Option<String>, pub state: Option<String>,
     }
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestCommit => "One commit of the pull request." {
-        pub sha: String => "The full commit id.",
-        pub title: String => "The first line of the message.",
-        pub author: Option<String> => "The git author.",
-        pub date: Option<String> => "The author date, ISO 8601.",
-        pub head_of: Vec<CommitHeadOf> => "Other pull requests this commit heads.",
+        pub sha: String, pub title: String, pub author: Option<String>,
+        pub date: Option<String>, pub head_of: Vec<CommitHeadOf>,
     }
     #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestCommits => "The pull request's commits, oldest first." {
-        pub commits: Vec<PullRequestCommit> => "At most [`PULL_REQUEST_COMMITS_LIMIT`].",
-        pub has_more: bool => "The pull request has more commits than listed.",
+        pub commits: Vec<PullRequestCommit>, pub has_more: bool,
     }
 }
 
@@ -111,76 +89,35 @@ fn pinned_query(
 }
 
 /// Decodes a `/changes` body.
-/// # Errors
-/// A description of the first malformed field.
 pub fn decode_changes(value: &Value) -> Result<PullRequestChanges, String> {
-    let object = as_object(value, "changes")?;
-    let files = opt_objects(object, "data")?
-        .into_iter()
-        .map(|file| {
-            Ok(ChangedFile {
-                path: req_str(file, "path")?,
-                status: ChangedFileStatus::parse(opt_str(file, "status")?.as_deref()),
-                lines_added: opt_u64(file, "lines_added")?,
-                lines_removed: opt_u64(file, "lines_removed")?,
-                previous_path: opt_str(file, "previous_path")?,
-            })
-        })
-        .collect::<Result<_, String>>()?;
-    Ok(PullRequestChanges {
-        available: true,
-        files,
-        has_more: opt_bool_or(object, "has_more", false)?,
-        warning: opt_str_non_empty(object, "warning")?,
-        total_count: opt_u64(object, "total_count")?,
-        head_sha: opt_str(object, "head_sha")?,
-        base_sha: opt_str(object, "base_sha")?,
-    })
-}
-
-fn decode_head_of(commit: &Map<String, Value>) -> Result<Vec<CommitHeadOf>, String> {
-    opt_objects(commit, "head_of")?
-        .into_iter()
-        .map(|pr| {
-            Ok(CommitHeadOf {
-                number: req_u64(pr, "number")?,
-                url: opt_str(pr, "url")?,
-                state: opt_str(pr, "state")?,
-            })
-        })
-        .collect()
+    let obj = Obj::of(value, "changes")?;
+    let files = obj.map_objs("data", |file| {
+        decode_obj! { file => ChangedFile {
+            path: req_str, status = ChangedFileStatus::parse(file.str("status")?.as_deref()),
+            lines_added: opt_u64, lines_removed: opt_u64, previous_path: str,
+        }}
+    })?;
+    decode_obj! { obj => PullRequestChanges {
+        available = true, = files, has_more: bool, warning: non_empty,
+        total_count: opt_u64, head_sha: str, base_sha: str,
+    }}
 }
 
 /// Decodes a `/commits` body.
-/// # Errors
-/// A description of the first malformed field.
 pub fn decode_commits(value: &Value) -> Result<PullRequestCommits, String> {
-    let object = as_object(value, "commits")?;
-    let commits = opt_objects(object, "data")?
-        .into_iter()
-        .map(|commit| {
-            Ok(PullRequestCommit {
-                sha: req_str(commit, "sha")?,
-                title: opt_str(commit, "title")?.unwrap_or_default(),
-                author: opt_str(commit, "author")?,
-                date: opt_str(commit, "date")?,
-                head_of: decode_head_of(commit)?,
-            })
-        })
-        .collect::<Result<_, String>>()?;
-    Ok(PullRequestCommits {
-        commits,
-        has_more: opt_bool_or(object, "has_more", false)?,
-    })
+    let obj = Obj::of(value, "commits")?;
+    let commits = obj.map_objs("data", |commit| {
+        decode_obj! { commit => PullRequestCommit {
+            sha: req_str, title: str_or, author: str, date: str,
+            head_of: map_objs("head_of", |pr| decode_obj! { pr => CommitHeadOf { number: req_u64, url: str, state: str } }),
+        }}
+    })?;
+    decode_obj! { obj => PullRequestCommits { = commits, has_more: bool } }
 }
 
 fn decode_file_contents(value: &Value) -> Result<PullRequestFileContents, String> {
-    let object = as_object(value, "session.github.file_diff")?;
-    Ok(PullRequestFileContents {
-        path: req_str(object, "path")?,
-        before: opt_str(object, "before")?,
-        after: opt_str(object, "after")?,
-    })
+    let obj = Obj::of(value, "session.github.file_diff")?;
+    decode_obj! { obj => PullRequestFileContents { path: req_str, before: str, after: str } }
 }
 
 fn file_segments(path: &str) -> Result<Vec<&str>, SessionError> {
@@ -221,8 +158,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The pull request's changed files, pinned to `revision` when given.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::Rejected`] with the host's reason (a revision the PR moved past among them); [`SessionError::HostOffline`]; the read errors; [`SessionError::MalformedResponse`].
     pub async fn pull_request_changes(
         &self,
         session_id: &str,
@@ -237,8 +172,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The whole of `pr_url` as one unified-diff patch, pinned to `revision` when given; the answer names the revision it was read at.
-    /// # Errors
-    /// As [`ClientCore::pull_request_changes`], with a `404` an error.
     pub async fn pull_request_patch(
         &self,
         session_id: &str,
@@ -246,15 +179,15 @@ impl<T: HttpTransport> ClientCore<T> {
         revision: Option<Revision<'_>>,
     ) -> Result<PullRequestPatch, SessionError> {
         let path = github_resource(session_id, "diff")?;
-        let query = pinned_query(pr_url, revision);
-        let result = self.host_resource_read(&path, &query).await;
-        self.dispatch();
-        decode_patch(&result?).map_err(malformed(&path))
+        let value = dispatch!(
+            self,
+            self.host_resource_read(&path, &pinned_query(pr_url, revision))
+                .await
+        )?;
+        decode_patch(&value).map_err(malformed(&path))
     }
 
     /// One file's text before and after the pull request, for expanding unchanged context.
-    /// # Errors
-    /// [`SessionError::InvalidInput`] for a path with empty, `.` or `..` segments; otherwise as [`ClientCore::pull_request_patch`].
     pub async fn pull_request_file_contents(
         &self,
         session_id: &str,
@@ -277,14 +210,14 @@ impl<T: HttpTransport> ClientCore<T> {
         put("previous_path", previous_path);
         put("head_sha", revision.map(|revision| revision.head_sha));
         put("base_sha", revision.map(|revision| revision.base_sha));
-        let result = self.host_resource_read_at(&path, &segments, &query).await;
-        self.dispatch();
-        decode_file_contents(&result?).map_err(malformed(&path))
+        let value = dispatch!(
+            self,
+            self.host_resource_read_at(&path, &segments, &query).await
+        )?;
+        decode_file_contents(&value).map_err(malformed(&path))
     }
 
     /// The pull request's commits at `head_sha`, oldest first; `None` when the server or host predates the commit routes (it answers `404`).
-    /// # Errors
-    /// As [`ClientCore::pull_request_patch`], except a `404`.
     pub async fn pull_request_commits(
         &self,
         session_id: &str,
@@ -300,8 +233,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// One commit's patch, read by its full id; `None` when the server or host predates the commit routes.
-    /// # Errors
-    /// As [`ClientCore::pull_request_commits`].
     pub async fn pull_request_commit_diff(
         &self,
         session_id: &str,
@@ -317,8 +248,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The pull request's changes after `from_sha`, one of its commits, up to `head_sha`.
-    /// # Errors
-    /// As [`ClientCore::pull_request_patch`]; a server or host without the route is [`SessionError::Rejected`] with [`COMPARE_UNSUPPORTED`].
     pub async fn pull_request_compare_diff(
         &self,
         session_id: &str,
@@ -333,22 +262,16 @@ impl<T: HttpTransport> ClientCore<T> {
         ];
         self.github_get_opt(session_id, "compare-diff", &query, decode_patch)
             .await?
-            .ok_or_else(|| SessionError::Rejected {
-                status: 404,
-                message: COMPARE_UNSUPPORTED.to_owned(),
-            })
+            .ok_or_else(|| rejected(404, COMPARE_UNSUPPORTED))
     }
 }
 
 pub(super) fn append_segments(url: &str, segments: &[&str]) -> Result<String, SessionError> {
-    let mut parsed = Url::parse(url).map_err(|error| SessionError::MalformedResponse {
-        detail: format!("the request URL: {error}"),
-    })?;
+    let mut parsed =
+        Url::parse(url).map_err(|error| malformed_detail(format!("the request URL: {error}")))?;
     parsed
         .path_segments_mut()
-        .map_err(|()| SessionError::MalformedResponse {
-            detail: "the request URL cannot carry a path".to_owned(),
-        })?
+        .map_err(|()| malformed_detail("the request URL cannot carry a path"))?
         .extend(segments);
     Ok(parsed.into())
 }

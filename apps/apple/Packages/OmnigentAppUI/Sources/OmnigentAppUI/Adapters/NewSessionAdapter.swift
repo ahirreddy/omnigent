@@ -33,12 +33,7 @@ enum NewSessionAdapter {
     hidingUnconfigured selectedID: String? = nil
   ) -> (choices: [OmnigentUIComponents.HarnessChoice], groups: [String: AgentPickerGroup]) {
     let rank: (AgentPickerGroup) -> Int = {
-      switch $0 {
-      case .harness: 0
-      case .otherHarness: 1
-      case .agent: 2
-      case .custom: 3
-      }
+      $0 == .harness ? 0 : $0 == .otherHarness ? 1 : $0 == .agent ? 2 : 3
     }
     let sorted = catalog.agents.filter(\.supportsCreation).enumerated().map {
       (index: $0, agent: $1, group: group($1))
@@ -70,16 +65,17 @@ enum NewSessionAdapter {
     case .custom: .custom
     }
   }
+  private static func machine(_ host: OmnigentCoreFFI.CreationHost, isOnline: Bool) -> ComposerHost
+  {
+    ComposerHost(
+      id: host.hostId, name: ExecutionContext.hostDisplayName(host.name) ?? host.hostId,
+      kind: host.sandboxProvider == nil ? .machine : .cloud, isOnline: isOnline)
+  }
   static func hosts(_ catalog: OmnigentCoreFFI.CreationCatalog?) -> [ComposerHost] {
-    let sandboxes = catalog.map { sandboxProviderOptions(catalog: $0) } ?? []
-    let machines = (catalog?.hosts ?? []).map {
-      ComposerHost(
-        id: $0.hostId, name: ExecutionContext.hostDisplayName($0.name) ?? $0.hostId,
-        kind: $0.sandboxProvider == nil ? .machine : .cloud, isOnline: $0.isAvailable)
-    }
-    return sandboxes.map {
+    let sandboxes = (catalog.map { sandboxProviderOptions(catalog: $0) } ?? []).map {
       ComposerHost(id: sandboxHostID($0.provider), name: $0.label, kind: .cloud, isOnline: true)
-    } + machines
+    }
+    return sandboxes + (catalog?.hosts ?? []).map { machine($0, isOnline: $0.isAvailable) }
   }
   static func nestedHosts(_ catalog: OmnigentCoreFFI.CreationCatalog?, choices: NestedHostChoices)
     -> [ComposerHost]
@@ -89,9 +85,7 @@ enum NewSessionAdapter {
       ? hosts(catalog).filter { sandboxProvider(hostID: $0.id) != nil } : []
     return sandboxes
       + (catalog?.hosts ?? []).filter { choices.hostIds.contains($0.hostId) }.map {
-        ComposerHost(
-          id: $0.hostId, name: ExecutionContext.hostDisplayName($0.name) ?? $0.hostId,
-          kind: $0.sandboxProvider == nil ? .machine : .cloud, isOnline: $0.status == "online")
+        machine($0, isOnline: $0.status == "online")
       }
   }
   static func approvalModes(_ agent: OmnigentCoreFFI.CreationAgent?, selected: String?)
@@ -215,10 +209,7 @@ enum SandboxAdapter {
         isOwner: false))?.phase
   }
   static func isAlive(_ phase: SandboxPhase) -> Bool {
-    switch phase {
-    case .launching, .actionRequired, .waking, .running, .agentAsleep: true
-    case .failed, .asleep, .offline, .unknown: false
-    }
+    ![.failed, .asleep, .offline, .unknown].contains(phase)
   }
   static func runtimeTarget(
     _ store: ConversationStore, accountID: String?, expectedProvider: String,
@@ -291,20 +282,23 @@ struct SandboxChoices: Equatable {
       return problem
     }
     guard let provider = profileProvider(catalog) else { return nil }
+    let (loading, failed) = (
+      "Loading sandbox profiles\u{2026}", "Could not load sandbox profiles. Try again."
+    )
     switch sandboxes?.profiles[provider] {
     case .loaded(let page):
       switch profileCheck(page, provider: provider, sandboxes: sandboxes) {
-      case .pending: return "Loading sandbox profiles\u{2026}"
-      case .failed: return "Could not load sandbox profiles. Try again."
+      case .pending: return loading
+      case .failed: return failed
       case .changed:
         return "This profile changed or is unavailable. Choose a profile again before launching."
-      case .current: break
+      case .current:
+        return sandboxProfileProblem(
+          page: page, provider: provider,
+          selected: profile.map { Self.profile($0, provider: provider) })
       }
-      return sandboxProfileProblem(
-        page: page, provider: provider,
-        selected: profile.map { Self.profile($0, provider: provider) })
-    case .failed: return "Could not load sandbox profiles. Try again."
-    case .idle, .loading, nil: return "Loading sandbox profiles\u{2026}"
+    case .failed: return failed
+    case .idle, .loading, nil: return loading
     }
   }
   func profileCheck(_ page: SandboxProfilePage, provider: String, sandboxes: SandboxStore?)

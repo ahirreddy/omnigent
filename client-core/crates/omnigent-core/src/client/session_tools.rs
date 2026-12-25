@@ -2,16 +2,18 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::create::FirstMessage;
 use super::events::SendPayload;
-use super::json::{as_object, opt_u64, put_opt, req_str};
-use super::requests::{malformed, session_path, uncertain, uncertain_ack, validate_identifier};
+use super::json::Obj;
+use super::requests::{
+    malformed, malformed_detail, session_path, uncertain, uncertain_ack, validate_identifier,
+};
 use super::sessions::decode_snapshot_value;
 use super::{ClientCore, SessionError, lock};
 use crate::http::HttpTransport;
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::pub_structs;
 use crate::terminal::OWNER_LEVEL;
 
 /// What goes before a side question sent to a session whose agent forks the side chat itself.
@@ -37,32 +39,27 @@ const CODEX_SUBAGENT_WRAPPER: &str = "codex-native-ui-subagent";
 const COLLABORATION_LABEL: &str = "omnigent.codex_native.collaboration_mode";
 const PLAN: &str = "plan";
 
-pub_enums! {
+client_enums! {
     #[derive(Debug, Clone, PartialEq, Eq)] pub enum SideChatDelivery => "How a side chat's first message reaches an agent." {
-        ForkThenSend => "The server forks the conversation and the message goes to the fork ([`ClientCore::create_side_chat`]).",
-        SendToParent { prefix: String => "What goes before the message, [`SIDE_CHAT_COMMAND_PREFIX`]." } => "`prefix` and the message go to the session itself: its agent forks its own thread and reports the side chat as a new child.",
+        ForkThenSend, SendToParent { prefix: String },
     }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SideChatStart => "How a side chat starts: as a draft in a tab of its own, whatever the harness." {
-        pub draft: String => "The composer's starting text, empty or a quote.",
-        pub delivery: SideChatDelivery => "How the first message sent from it is delivered.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SideChatStart => "How a side chat starts." {
+        pub draft: String, pub delivery: SideChatDelivery,
     }
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct SideChatConfig => "The model and effort a new side chat starts on (web `SideChatModelSettings`); `None` keeps what the session it forks runs." {
-        pub model_override: Option<String> => "The model.",
-        pub reasoning_effort: Option<String> => "The reasoning effort.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct SideChatConfig => "Model and effort overrides for a new side chat." {
+        pub model_override: Option<String>, pub reasoning_effort: Option<String>,
     }
     #[derive(Debug, Clone, PartialEq)] pub struct CreatedSideChat => "A side chat created by its first message." {
-        pub session_id: String => "The side chat session.",
-        pub first_message: FirstMessage => "The first message's outcome.",
+        pub session_id: String, pub first_message: FirstMessage,
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq)] pub enum StartedSideChat => "What a side chat's first message did ([`ClientCore::start_side_chat`])." {
-        Created(CreatedSideChat) => "The server forked the side chat.",
-        AwaitingFork => "The session's agent took the question and forks the side chat itself: it is the next child the session reports.",
+client_enums! {
+    #[derive(Debug, Clone, PartialEq)] pub enum StartedSideChat => "Result of sending a side chat's first message." {
+        Created(CreatedSideChat), AwaitingFork,
     }
 }
 
@@ -153,10 +150,9 @@ pub fn side_chat_inherited_before(
     (forked && harness != Some(CODEX_NATIVE_HARNESS)).then_some(created_at)
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum GoalControl => "How a session takes a goal." {
-        Managed => "Through the goal endpoints, with progress and pause.",
-        Command { backend: String => "The agent that runs the goal." } => "As a `/goal <condition>` message to `backend` (\"Claude\", \"Codex\").",
+client_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum GoalControl => "How a session accepts a goal." {
+        Managed, Command { backend: String },
     }
 }
 
@@ -232,25 +228,21 @@ fn goal_path(session_id: &str) -> String {
 }
 
 fn decode_goal(value: &Value) -> Result<Option<SessionGoal>, String> {
-    let object = as_object(value, "goal response")?;
-    let goal = object.get("goal").ok_or("`goal` is missing")?;
+    let obj = Obj::of(value, "goal response")?;
+    let goal = obj.get("goal").ok_or("`goal` is missing")?;
     if goal.is_null() {
         return Ok(None);
     }
-    let goal = as_object(goal, "goal")?;
-    Ok(Some(SessionGoal {
-        objective: req_str(goal, "objective")?,
-        status: req_str(goal, "status")?,
-        token_budget: opt_u64(goal, "token_budget")?,
-        tokens_used: opt_u64(goal, "tokens_used")?.unwrap_or_default(),
-        time_used_seconds: opt_u64(goal, "time_used_seconds")?.unwrap_or_default(),
-    }))
+    let goal = Obj::of(goal, "goal")?;
+    decode_obj! { goal => SessionGoal {
+        objective: req_str, status: req_str, token_budget: opt_u64,
+        tokens_used: u64, time_used_seconds: u64,
+    }}
+    .map(Some)
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The first page of side chats the server lets this viewer discover for the parent.
-    /// # Errors
-    /// Returns session read errors or a malformed list.
     pub async fn list_side_chats(&self, parent_id: &str) -> Result<Vec<String>, SessionError> {
         let epoch = lock(&self.state).epoch;
         let path = session_path(parent_id, "/side_chats")?;
@@ -258,19 +250,14 @@ impl<T: HttpTransport> ClientCore<T> {
             Err(SessionError::HttpStatus { status: 404 }) => return Ok(Vec::new()),
             result => result?,
         };
-        let malformed = || SessionError::MalformedResponse {
-            detail: format!("{path}: expected a list of side chat ids"),
-        };
+        let bad = || malformed_detail(format!("{path}: expected a list of side chat ids"));
         let rows = value
             .get("data")
             .and_then(Value::as_array)
-            .ok_or_else(malformed)?;
+            .ok_or_else(bad)?;
         let mut children = Vec::new();
         for row in rows.iter().take(20) {
-            let id = row
-                .get("id")
-                .and_then(Value::as_str)
-                .ok_or_else(malformed)?;
+            let id = row.get("id").and_then(Value::as_str).ok_or_else(bad)?;
             validate_identifier(id)?;
             if id != parent_id && !children.iter().any(|existing| existing == id) {
                 children.push(id.to_owned());
@@ -288,8 +275,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Sends a new side chat's first message, `text`, the way the harness of `source_id` takes it ([`side_chat_start`]): by forking on the server and sending to the fork, or by asking the session's own agent to fork.
-    /// # Errors
-    /// As [`Self::create_side_chat`].
     pub async fn start_side_chat(
         &self,
         source_id: &str,
@@ -316,8 +301,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Creates a side chat of `source_id` on the server, on `config`'s model and effort, and sends `text` as its first message (web `createSideChat`).
-    /// # Errors
-    /// [`SessionError::EmptyMessage`] and [`SessionError::InvalidIdentifier`] before any request; the read and write errors; [`SessionError::ExecutionUnavailable`] when the session's runner is gone and cannot be relaunched; [`SessionError::DeliveryUncertain`] when the fork may exist or the binding's acknowledgement is unreadable.
     pub async fn create_side_chat(
         &self,
         source_id: &str,
@@ -373,21 +356,14 @@ impl<T: HttpTransport> ClientCore<T> {
                 reason: SIDE_CHAT_DISCONNECTED.to_owned(),
             });
         }
-        let fork = format!("/v1/sessions/{source_id}/fork");
-        let mut body = Map::new();
-        body.insert("title".to_owned(), json!(SIDE_CHAT_TITLE));
-        body.insert("side_chat".to_owned(), json!(true));
-        put_opt(
-            &mut body,
-            "model_override",
-            config.model_override.clone().map(Value::String),
+        let body = json_map!(
+            "title" => SIDE_CHAT_TITLE, "side_chat" => true;
+            "model_override" => config.model_override.as_ref(),
+            "reasoning_effort" => config.reasoning_effort.as_ref(),
         );
-        put_opt(
-            &mut body,
-            "reasoning_effort",
-            config.reasoning_effort.clone().map(Value::String),
-        );
-        let acknowledgement = self.write_json("POST", &fork, &Value::Object(body)).await?;
+        let acknowledgement = self
+            .write_json("POST", &format!("/v1/sessions/{source_id}/fork"), &body)
+            .await?;
         let receipt = self.accept_fork(acknowledgement)?;
         lock(&self.state)
             .side_chats
@@ -405,8 +381,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Turns Codex plan mode on or off for `session_id`.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request; the write errors; [`SessionError::DeliveryUncertain`] for an unreadable acknowledgement.
     pub async fn set_plan_mode(&self, session_id: &str, on: bool) -> Result<bool, SessionError> {
         dispatched!(self, {
             let path = session_path(session_id, "")?;
@@ -426,8 +400,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The session's goal, or `None` when it has none.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request; the read errors; [`SessionError::MalformedResponse`].
     pub async fn session_goal(
         &self,
         session_id: &str,
@@ -436,8 +408,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Reads goal availability without waking the session.
-    /// # Errors
-    /// Returns the read error or an unavailable result when the harness cannot confirm its state.
     pub async fn refresh_session_goal(
         &self,
         session_id: &str,
@@ -476,8 +446,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Sets the session's goal: `objective`, the token cap (`None` clears it) and, when given, whether it runs (`Some(true)`) or waits paused.
-    /// # Errors
-    /// [`SessionError::EmptyMessage`] for a blank objective; [`SessionError::InvalidIdentifier`]; the write errors; [`SessionError::DeliveryUncertain`] for an unreadable acknowledgement.
     pub async fn set_session_goal(
         &self,
         session_id: &str,
@@ -489,29 +457,15 @@ impl<T: HttpTransport> ClientCore<T> {
         if objective.is_empty() {
             return Err(SessionError::EmptyMessage);
         }
-        let mut body = Map::new();
-        body.insert("objective".into(), Value::String(objective.to_owned()));
-        body.insert(
-            "token_budget".into(),
-            token_budget.map_or(Value::Null, Value::from),
+        let body = json_map!(
+            "objective" => objective, "token_budget" => token_budget;
+            "status" => active.map(status_word),
         );
-        put_opt(
-            &mut body,
-            "status",
-            active.map(|a| Value::String(status_word(a).into())),
-        );
-        self.write_goal(
-            "PUT",
-            &goal_path(session_id),
-            session_id,
-            &Value::Object(body),
-        )
-        .await
+        self.write_goal("PUT", &goal_path(session_id), session_id, &body)
+            .await
     }
 
     /// Pauses (`false`) or resumes (`true`) the session's goal.
-    /// # Errors
-    /// As [`Self::set_session_goal`], without the objective check.
     pub async fn set_session_goal_active(
         &self,
         session_id: &str,
@@ -528,8 +482,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Clears the session's goal.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`]; the write errors; [`SessionError::DeliveryUncertain`] for an unreadable acknowledgement.
     pub async fn clear_session_goal(&self, session_id: &str) -> Result<bool, SessionError> {
         validate_identifier(session_id)?;
         let path = goal_path(session_id);
@@ -553,8 +505,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Tells `session_id`'s terminal that its `/btw` answer was closed here, so the terminal's own overlay closes too (`external_btw_dismiss`).
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request; the write errors.
     pub async fn dismiss_quick_answer(&self, session_id: &str) -> Result<(), SessionError> {
         let body = json!({ "type": "external_btw_dismiss", "data": {} });
         self.write_empty("POST", &session_path(session_id, "/events")?, Some(&body))

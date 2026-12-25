@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use super::AttachmentError;
-use crate::macros::pub_structs;
+use crate::macros::{pub_structs, table};
 
 const MIB: usize = 1024 * 1024;
 
@@ -31,10 +31,7 @@ pub const DEFAULT_FILESYSTEM_EXTENSIONS: &[&str] = &[
 ];
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct FilesystemAttachments => "Which uploads the server delivers to the agent as files (`/v1/info.filesystem_attachments`)." {
-        pub extensions: Vec<String> => "Lowercase extensions with their dot, such as `.zip`, always delivered as files.",
-        pub all_types: bool => "Every other file that cannot be inlined is delivered as a file too.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct FilesystemAttachments { pub extensions: Vec<String>, pub all_types: bool }
 }
 
 impl Default for FilesystemAttachments {
@@ -101,120 +98,35 @@ pub const MAX_FILENAME_BYTES: usize = 255;
 pub const READ_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Extensions accepted as `text/plain` when the declared media type says nothing more specific.
-pub const TEXT_EXTENSIONS: &[&str] = &[
-    "txt",
-    "log",
-    "md",
-    "markdown",
-    "csv",
-    "json",
-    "jsonl",
-    "ndjson",
-    "yaml",
-    "yml",
-    "toml",
-    "ini",
-    "cfg",
-    "env",
-    "lock",
-    "proto",
-    "graphql",
-    "gql",
-    "html",
-    "htm",
-    "xml",
-    "css",
-    "js",
-    "jsx",
-    "mjs",
-    "cjs",
-    "ts",
-    "tsx",
-    "py",
-    "rb",
-    "go",
-    "rs",
-    "java",
-    "kt",
-    "scala",
-    "swift",
-    "c",
-    "h",
-    "cc",
-    "cpp",
-    "hpp",
-    "cs",
-    "php",
-    "pl",
-    "r",
-    "jl",
-    "lua",
-    "ex",
-    "exs",
-    "erl",
-    "hs",
-    "clj",
-    "dart",
-    "vue",
-    "svelte",
-    "sh",
-    "bash",
-    "zsh",
-    "fish",
-    "sql",
-    "tf",
-    "hcl",
-    "gradle",
-    "dockerfile",
-    "ipynb",
-];
+pub const TEXT_EXTENSIONS: &[&str] = &table! {
+    "txt", "log", "md", "markdown", "csv", "json", "jsonl", "ndjson", "yaml", "yml", "toml",
+    "ini", "cfg", "env", "lock", "proto", "graphql", "gql", "html", "htm", "xml", "css", "js",
+    "jsx", "mjs", "cjs", "ts", "tsx", "py", "rb", "go", "rs", "java", "kt", "scala", "swift",
+    "c", "h", "cc", "cpp", "hpp", "cs", "php", "pl", "r", "jl", "lua", "ex", "exs", "erl", "hs",
+    "clj", "dart", "vue", "svelte", "sh", "bash", "zsh", "fish", "sql", "tf", "hcl", "gradle",
+    "dockerfile", "ipynb"
+};
 
-const IMAGE_EXTENSIONS: &[(&str, &str)] = &[
-    ("png", "image/png"),
-    ("jpg", "image/jpeg"),
-    ("jpeg", "image/jpeg"),
-    ("gif", "image/gif"),
-    ("webp", "image/webp"),
-    ("heic", "image/heic"),
-    ("heif", "image/heif"),
-    ("tif", "image/tiff"),
-    ("tiff", "image/tiff"),
-    ("bmp", "image/bmp"),
-    ("avif", "image/avif"),
-    ("svg", "image/svg+xml"),
-];
+const IMAGE_EXTENSIONS: &[(&str, &str)] = &table! {
+    ("png", "image/png"), ("jpg", "image/jpeg"), ("jpeg", "image/jpeg"), ("gif", "image/gif"),
+    ("webp", "image/webp"), ("heic", "image/heic"), ("heif", "image/heif"), ("tif", "image/tiff"),
+    ("tiff", "image/tiff"), ("bmp", "image/bmp"), ("avif", "image/avif"), ("svg", "image/svg+xml")
+};
 
-const TEXT_APPLICATION_TYPES: &[&str] = &[
-    "application/json",
-    "application/javascript",
-    "application/jsonl",
-    "application/x-ndjson",
-    "application/x-ipynb+json",
-];
+const TEXT_APPLICATION_TYPES: &[&str] = &table! {
+    "application/json", "application/javascript", "application/jsonl",
+    "application/x-ndjson", "application/x-ipynb+json"
+};
 
-const FORMAT_RANGES: &[(char, char)] = &[
-    ('\u{00AD}', '\u{00AD}'),
-    ('\u{0600}', '\u{0605}'),
-    ('\u{061C}', '\u{061C}'),
-    ('\u{06DD}', '\u{06DD}'),
-    ('\u{070F}', '\u{070F}'),
-    ('\u{0890}', '\u{0891}'),
-    ('\u{08E2}', '\u{08E2}'),
-    ('\u{180E}', '\u{180E}'),
-    ('\u{200B}', '\u{200F}'),
-    ('\u{202A}', '\u{202E}'),
-    ('\u{2060}', '\u{2064}'),
-    ('\u{2066}', '\u{206F}'),
-    ('\u{FEFF}', '\u{FEFF}'),
-    ('\u{FFF9}', '\u{FFFB}'),
-    ('\u{110BD}', '\u{110BD}'),
-    ('\u{110CD}', '\u{110CD}'),
-    ('\u{13430}', '\u{1343F}'),
-    ('\u{1BCA0}', '\u{1BCA3}'),
-    ('\u{1D173}', '\u{1D17A}'),
-    ('\u{E0001}', '\u{E0001}'),
-    ('\u{E0020}', '\u{E007F}'),
-];
+const FORMAT_RANGES: &[(char, char)] = &table! {
+    ('\u{00AD}', '\u{00AD}'), ('\u{0600}', '\u{0605}'), ('\u{061C}', '\u{061C}'),
+    ('\u{06DD}', '\u{06DD}'), ('\u{070F}', '\u{070F}'), ('\u{0890}', '\u{0891}'),
+    ('\u{08E2}', '\u{08E2}'), ('\u{180E}', '\u{180E}'), ('\u{200B}', '\u{200F}'),
+    ('\u{202A}', '\u{202E}'), ('\u{2060}', '\u{2064}'), ('\u{2066}', '\u{206F}'),
+    ('\u{FEFF}', '\u{FEFF}'), ('\u{FFF9}', '\u{FFFB}'), ('\u{110BD}', '\u{110BD}'),
+    ('\u{110CD}', '\u{110CD}'), ('\u{13430}', '\u{1343F}'), ('\u{1BCA0}', '\u{1BCA3}'),
+    ('\u{1D173}', '\u{1D17A}'), ('\u{E0001}', '\u{E0001}'), ('\u{E0020}', '\u{E007F}')
+};
 
 fn is_control_or_format(character: char) -> bool {
     character.is_control()
@@ -332,12 +244,9 @@ pub fn byte_limit(media_type: &str) -> usize {
     }
 }
 
-/// A validated file ready to upload.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UploadFile {
-    filename: String,
-    media_type: String,
-    data: Vec<u8>,
+pub_structs! {
+    /// A validated file ready to upload.
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct UploadFile { filename: String, media_type: String, data: Vec<u8> }
 }
 
 impl UploadFile {
@@ -404,17 +313,8 @@ impl UploadFile {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct FileProbe => "What the host learned from `stat`-ing a file before reading it." {
-        pub is_regular_file: bool => "The path is a regular file.",
-        pub is_symlink: bool => "The path is a symbolic link.",
-        pub size: Option<u64> => "Reported size, if the file provider knows one. It may be stale, so reads are bounded too.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct UploadFileReader => "Reads a local file into an [`UploadFile`] without buffering more than its cap plus one byte." {
-        filename: String,
-        media_type: String,
-        limit: usize,
-        data: Vec<u8>,
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct FileProbe { pub is_regular_file: bool, pub is_symlink: bool, pub size: Option<u64> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct UploadFileReader { filename: String, media_type: String, limit: usize, data: Vec<u8> }
 }
 
 impl UploadFileReader {
@@ -484,17 +384,21 @@ pub fn is_identifier(value: &str) -> bool {
 mod tests {
     use super::*;
     use crate::attachments::tests::fixture_json;
+    use crate::testing::{asserts, chk, eqs, for_cases};
     use serde_json::json;
 
     #[test]
     fn fixture_caps_and_filename_validation() {
         use AttachmentError as E;
-        let f = "AttachmentDraft--SupportedTypesExactCapsAndFilenameValidation.json";
-        let fix = fixture_json(f);
+        let fix =
+            fixture_json("AttachmentDraft--SupportedTypesExactCapsAndFilenameValidation.json");
         let u = |v: &Value| usize::try_from(v.as_u64().unwrap()).unwrap() * MIB;
         for c in fix["supportedTypes"].as_array().unwrap() {
-            let (name, mime) = (c["filename"].as_str().unwrap(), c["mediaType"].as_str());
-            let lim = u(&c["limitMiB"]);
+            let (name, mime, lim) = (
+                c["filename"].as_str().unwrap(),
+                c["mediaType"].as_str(),
+                u(&c["limitMiB"]),
+            );
             assert!(UploadFile::new(name, mime, vec![1; lim]).is_ok());
             assert_eq!(
                 UploadFile::new(name, mime, vec![1; lim + 1]),
@@ -504,20 +408,19 @@ mod tests {
         let fs = u(&fix["filesystemLimitMiB"]);
         for name in fix["filesystemNames"].as_array().unwrap() {
             let n = name.as_str().unwrap();
-            let ok = UploadFile::new(n, Some("text/plain"), vec![1; fs]).unwrap();
-            assert_eq!(ok.media_type(), FILESYSTEM_MEDIA_TYPE);
-            assert_eq!(
-                UploadFile::new(n, None, vec![1; fs + 1]),
-                Err(E::TooLarge { limit: fs })
-            );
+            eqs! {
+                UploadFile::new(n, Some("text/plain"), vec![1; fs]).unwrap().media_type() => FILESYSTEM_MEDIA_TYPE;
+                UploadFile::new(n, None, vec![1; fs + 1]) => Err(E::TooLarge { limit: fs });
+            }
         }
         for name in fix["unsupportedNames"].as_array().unwrap() {
-            let res = UploadFile::new(name.as_str().unwrap(), None, Vec::new());
-            assert!(matches!(res, Err(E::UnsupportedType { .. })));
+            chk! { UploadFile::new(name.as_str().unwrap(), None, Vec::new()) => Err(E::UnsupportedType { .. }); }
         }
         for name in fix["invalidNames"].as_array().unwrap() {
-            let res = UploadFile::new(name.as_str().unwrap(), None, Vec::new());
-            assert_eq!(res, Err(E::InvalidFilename));
+            assert_eq!(
+                UploadFile::new(name.as_str().unwrap(), None, Vec::new()),
+                Err(E::InvalidFilename)
+            );
         }
     }
 
@@ -527,63 +430,44 @@ mod tests {
         let info =
             crate::client::test_support::fixture_json("sessions/ComposerParity--v1-info-main.json");
         let pol = FilesystemAttachments::from_info(&info["response"]);
-        assert_eq!(pol.extensions, [".gz", ".har", ".zip"]);
         let under = |n, m, p: &FilesystemAttachments| resolve_media_type_under(n, m, p);
-        assert_eq!(
-            under("trace.HAR", None, &pol).as_deref(),
-            Ok(FILESYSTEM_MEDIA_TYPE)
-        );
-        assert!(under("report.docx", Some("text/plain"), &pol).is_err());
         let all = FilesystemAttachments {
             all_types: true,
-            ..pol
+            ..pol.clone()
         };
-        assert_eq!(
-            under("m.MOV", Some("text/plain"), &all).as_deref(),
-            Ok(FILESYSTEM_MEDIA_TYPE)
+        let empty = FilesystemAttachments::from_info(
+            &json!({"filesystem_attachments": {"extensions": [], "all_types": false}}),
         );
-        let null = json!({"filesystem_attachments": null});
-        assert_eq!(
-            FilesystemAttachments::from_info(&null),
-            FilesystemAttachments::default()
-        );
-        let empty = json!({"filesystem_attachments": {"extensions": [], "all_types": false}});
-        assert!(under("a.zip", None, &FilesystemAttachments::from_info(&empty)).is_err());
-        for (n, m, e) in [
-            ("a.ts", Some("video/mp2t"), "text/plain"),
-            ("Dockerfile", None, "text/plain"),
-            ("p.PNG", None, "image/png"),
-            ("paper", Some("application/pdf"), "application/pdf"),
-        ] {
-            assert_eq!(resolve_media_type(n, m).as_deref(), Ok(e));
-        }
         let long = format!("{}.txt", "a".repeat(MAX_FILENAME_BYTES - 3));
-        for bad in ["a\u{202E}gnp.txt", "a\u{200B}.txt", "..", &long] {
-            assert_eq!(resolve_media_type(bad, None), Err(E::InvalidFilename));
-        }
-        assert!(
-            is_identifier("file_123-abc") && !is_identifier("../file") && !is_identifier("fïle")
-        );
-        let probe = |reg, link, size| FileProbe {
-            is_regular_file: reg,
-            is_symlink: link,
+        let probe = |is_regular_file, is_symlink, size| FileProbe {
+            is_regular_file,
+            is_symlink,
             size,
         };
         let begin = |n, p| UploadFileReader::begin(n, None, p);
         let mut r = begin("notes.txt", probe(true, false, Some(8))).unwrap();
         r.push(b"contents").unwrap();
-        assert_eq!(r.finish().unwrap().data(), b"contents");
-        for p in [probe(true, true, Some(8)), probe(false, false, None)] {
-            assert_eq!(begin("x.txt", p), Err(E::NotRegularFile));
-        }
         let lim = MAX_TEXT_BYTES;
-        let over = probe(true, false, Some(u64::try_from(lim + 1).unwrap()));
-        assert_eq!(begin("n.txt", over), Err(E::TooLarge { limit: lim }));
         let mut s = begin("n.txt", probe(true, false, None)).unwrap();
-        assert_eq!(s.next_read_len(), READ_CHUNK_BYTES);
-        let full = vec![0; lim];
-        s.push(&full).unwrap();
-        assert_eq!(s.next_read_len(), 1);
-        assert_eq!(s.push(&[0]), Err(E::TooLarge { limit: lim }));
+        eqs! {
+            pol.extensions => [".gz", ".har", ".zip"];
+            under("trace.HAR", None, &pol).as_deref() => Ok(FILESYSTEM_MEDIA_TYPE);
+            under("m.MOV", Some("text/plain"), &all).as_deref() => Ok(FILESYSTEM_MEDIA_TYPE);
+            FilesystemAttachments::from_info(&json!({"filesystem_attachments": null})) => FilesystemAttachments::default();
+            r.finish().unwrap().data() => b"contents";
+            begin("x.txt", probe(true, true, Some(8))) => Err(E::NotRegularFile);
+            begin("x.txt", probe(false, false, None)) => Err(E::NotRegularFile);
+            begin("n.txt", probe(true, false, Some(u64::try_from(lim + 1).unwrap()))) => Err(E::TooLarge { limit: lim });
+            s.next_read_len() => READ_CHUNK_BYTES;
+        }
+        asserts! { under("report.docx", Some("text/plain"), &pol).is_err(); under("a.zip", None, &empty).is_err(); is_identifier("file_123-abc"); !is_identifier("../file"); !is_identifier("fïle"); }
+        for_cases! { (n, m, e) in { ("a.ts", Some("video/mp2t"), "text/plain"); ("Dockerfile", None, "text/plain"); ("p.PNG", None, "image/png"); ("paper", Some("application/pdf"), "application/pdf"); } {
+            assert_eq!(resolve_media_type(n, m).as_deref(), Ok(e));
+        }}
+        for bad in ["a\u{202E}gnp.txt", "a\u{200B}.txt", "..", &long] {
+            assert_eq!(resolve_media_type(bad, None), Err(E::InvalidFilename));
+        }
+        s.push(&vec![0; lim]).unwrap();
+        eqs! { s.next_read_len() => 1; s.push(&[0]) => Err(E::TooLarge { limit: lim }); }
     }
 }

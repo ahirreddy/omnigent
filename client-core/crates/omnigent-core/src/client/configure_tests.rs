@@ -1,18 +1,12 @@
 //! Session configuration REST tests, ported from `NativeLab`'s `SessionConfigurationTests`.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::sessions::SessionSummary;
 use super::sessions::test_support::{summary_of, wire};
-use super::test_support::{
-    RouteTransport, connected, envelopes, fixture_lines, json_str, lines_after_connect, live,
-    merge, run, still_pending,
-};
-use super::{ClientCore, SessionError as E};
+use super::test_support::prelude::*;
 use crate::config::session::{ConfigurationEdit, ConfigurationError as CE, SessionConfiguration};
 use crate::reconcile::ConversationSync;
-use crate::testing::{asserts, chk, eqs};
+use SessionError as E;
 use omnigent_protocol::{FromWire, ServerStreamEvent};
-use serde_json::{Value, json};
 use std::pin::pin;
 type Core = ClientCore<RouteTransport>;
 const CONFIG: &str = "sessions/SessionConfiguration--";

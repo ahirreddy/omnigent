@@ -1,6 +1,6 @@
 use futures::future::join_all;
 
-use super::requests::{malformed, validate_identifier};
+use super::requests::{malformed, session_path};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 use crate::session_journal::{JournalEntry, JournalPage, current_plan, merge_journal_entries};
@@ -10,8 +10,6 @@ const CATCH_UP_MAX_PAGES: usize = 5;
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The session's journal as the Tasks tab reads it, in position order.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request; the read errors (`404` on servers without journals); [`SessionError::MalformedResponse`].
     pub async fn session_journal(
         &self,
         session_id: &str,
@@ -38,8 +36,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The entries after `after_id`, oldest first; `None` when more than a few pages were missed, so the caller reads the journal again.
-    /// # Errors
-    /// As [`ClientCore::session_journal`].
     pub async fn session_journal_since(
         &self,
         session_id: &str,
@@ -74,8 +70,7 @@ impl<T: HttpTransport> ClientCore<T> {
         session_id: &str,
         query: &[(&str, String)],
     ) -> Result<JournalPage, SessionError> {
-        validate_identifier(session_id)?;
-        let path = format!("/v1/sessions/{session_id}/journal");
+        let path = session_path(session_id, "/journal")?;
         JournalPage::from_value(&self.get_json(&path, query).await?).map_err(malformed(&path))
     }
 

@@ -9,11 +9,9 @@ import OmnigentPlatform
   import UIKit
   private typealias OptionButton = UIButton
 #endif
-
 struct DecisionActionButton: NativeControlConfiguration {
-  enum Size {
-    case small, regular, large
-  }
+  typealias Coordinator = Void
+  enum Size { case small, regular, large }
   let title: String
   let enabled: Bool
   let shortcut: Bool
@@ -23,7 +21,6 @@ struct DecisionActionButton: NativeControlConfiguration {
   var borderless = false
   var hint: String?
   let action: @MainActor () -> Void
-  typealias Coordinator = Void
   func makeControl(context: Context) -> Control { Control(frame: .zero) }
   func refresh(_ button: Control, context: Context) {
     configure(button, environment: context.environment)
@@ -38,13 +35,16 @@ final class DecisionSummaryButton: InteractiveRowButton {
   private var hoverColor: NativeColor = .clear
   private var (selectionColor, currentID): (NativeColor?, String?) = (nil, nil)
   private var hasCode = false
+  private static let sideInset: CGFloat = platformValue(mac: Theme.Spacing.extraSmall, ios: 0)
   override init(frame: CGRect) {
     super.init(frame: frame)
     for child: NativeView in [glyph, headline, detail] {
       child.configureAccessibility(isElement: false)
       addSubview(child)
     }
-    configurePlatformSummary()
+    #if os(iOS)
+      (isPointerInteractionEnabled, glyph.contentMode) = (true, .center)
+    #endif
   }
   func show(
     _ row: DecisionSummaryRow, summary: DecisionSummary, codeFont: MessageCodeFont? = nil,
@@ -201,8 +201,8 @@ struct DecisionApprovalSummaryRow: NativeControlConfiguration {
   let row: DecisionSummaryRow
   let summary: DecisionSummary
   let codeFont: MessageCodeFont
-  typealias Coordinator = Void
   typealias Control = DecisionApprovalSummaryView
+  typealias Coordinator = Void
   func makeControl(context: Context) -> Control { Control(frame: .zero) }
   func refresh(_ view: Control, context: Context) {
     view.show(self, environment: context.environment)
@@ -252,8 +252,8 @@ struct DecisionChoiceSummaryRow: NativeControlConfiguration {
   let row: DecisionSummaryRow
   let summary: DecisionSummary
   let options: [String]
-  typealias Coordinator = Void
   typealias Control = DecisionChoiceSummaryView
+  typealias Coordinator = Void
   func makeControl(context: Context) -> Control { Control(frame: .zero) }
   func refresh(_ view: Control, context: Context) {
     view.show(self, environment: context.environment)
@@ -282,8 +282,8 @@ final class DecisionChoiceSummaryView: DecisionSummaryPairView<DecisionOptionsVi
 struct DecisionRequestList: NativeControlConfiguration {
   let rows: [DecisionSummaryRow]
   var sheet = false
-  typealias Coordinator = Void
   typealias Control = DecisionRequestListView
+  typealias Coordinator = Void
   func makeControl(context: Context) -> Control { Control(sheet: sheet) }
   func refresh(_ view: Control, context: Context) {
     view.apply(rows, environment: context.environment)
@@ -316,13 +316,11 @@ final class DecisionRequestListView: NativeLayoutView {
   let list: NativeListView<Int, String>
   fileprivate let sheet: Bool
   private var rowsByID: [String: DecisionSummaryRow] = [:]
-  private var snapshots: [String: RowSnapshot] = [:]
-  private var order: [String] = []
+  private var (snapshots, order): ([String: RowSnapshot], [String]) = ([:], [])
   private var styleKey: StyleKey?
   private var (environment, codeFont) = (NativeViewContext(), MessageCodeFont())
   private let measuring = DecisionRequestRowView()
-  private var heights: [String: CGFloat] = [:]
-  private var measuredWidth: CGFloat?
+  private var (heights, measuredWidth): ([String: CGFloat], CGFloat?) = ([:], nil)
   init(sheet: Bool) {
     self.sheet = sheet
     let estimated: CGFloat = sheet ? 56 : 44
@@ -338,7 +336,11 @@ final class DecisionRequestListView: NativeLayoutView {
     if !sheet {
       list.contentInsets = ContentInsets(horizontal: 0, vertical: Theme.Spacing.extraSmall)
       list.maximumHeight = 156
-      configureInlineListPlatform()
+      #if os(iOS)
+        (list.tableView.contentInsetAdjustmentBehavior, list.tableView.alwaysBounceVertical) = (
+          .never, false
+        )
+      #endif
     }
     list.onActivate = { [weak self] id, _ in
       if self?.environment.isEnabled == true { self?.rowsByID[id]?.open() }
@@ -351,8 +353,6 @@ final class DecisionRequestListView: NativeLayoutView {
     }
     addSubview(list)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   func apply(_ next: [DecisionSummaryRow], environment: NativeViewContext) {
     (self.environment, codeFont) = (environment, MessageCodeFont())
     let actions = environment.conversationActions
@@ -366,7 +366,13 @@ final class DecisionRequestListView: NativeLayoutView {
     let restyle = nextStyle != styleKey
     if restyle { heights.removeAll(keepingCapacity: true) }
     styleKey = nextStyle
-    applyListAppearance(environment)
+    #if os(iOS)
+      let attribute: UISemanticContentAttribute =
+        environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
+      (semanticContentAttribute, list.tableView.semanticContentAttribute) = (attribute, attribute)
+      list.tableView.backgroundColor =
+        sheet && !environment.transcriptAppearance.isCLI ? .systemGroupedBackground : .clear
+    #endif
     list.isEnabled = environment.isEnabled
     let ids = next.map(\.card.id)
     var changed = Set<String>()
@@ -442,7 +448,9 @@ private final class DecisionRequestRowView: NativeLayoutView {
     environment: NativeViewContext
   ) {
     (self.sheet, openAction, rtl) = (sheet, row.open, environment.layoutDirection == .rightToLeft)
-    applyRowSurface(sheet: sheet)
+    #if os(iOS)
+      backgroundColor = sheet ? .secondarySystemGroupedBackground : .clear
+    #endif
     let (prefix, summary) = (environment.decisionIDPrefix, DecisionSummary(row.card))
     lead.show(row, summary: summary, codeFont: codeFont, environment: environment, sheet: sheet)
     disclosure.isHidden = !sheet
@@ -484,12 +492,13 @@ private final class DecisionRequestRowView: NativeLayoutView {
     if sheet {
       configureAccessibility(
         id: "\(prefix)decision-select-\(row.card.id)",
-        label: [summary.plain, summary.secondary ?? row.context].compactMap(\.self)
-          .joined(separator: ", "),
-        help: String(localized: "Shows the full request"), role: .button, isElement: true)
+        label: [summary.plain, summary.secondary ?? row.context].compactMap(\.self).joined(
+          separator: ", "), help: String(localized: "Shows the full request"), role: .button,
+        isElement: true)
     } else {
       configureAccessibility(
-        id: "\(prefix)decision-row-\(row.card.id)", role: .group, isElement: Self.rowGroupIsElement)
+        id: "\(prefix)decision-row-\(row.card.id)", role: .group,
+        isElement: platformValue(mac: true, ios: false))
     }
     requestLayout()
   }
@@ -503,8 +512,7 @@ private final class DecisionRequestRowView: NativeLayoutView {
     let side = sheet ? Theme.Spacing.medium : Theme.Spacing.extraSmall
     let vertical = sheet ? Theme.Spacing.medium : Theme.Spacing.tiny
     let (chevron, chevronGap): (CGFloat, CGFloat) = sheet ? (16, Theme.Spacing.small) : (0, 0)
-    let available = max(0, width - side * 2 - chevron - chevronGap)
-    let statusView = activeStatus
+    let (available, statusView) = (max(0, width - side * 2 - chevron - chevronGap), activeStatus)
     let originX = rtl ? side + chevron + chevronGap : side
     let pair = ResponsiveSummaryPair(
       lead: lead, trailingWidth: statusView?.contentSizeThatFits().width ?? 0,
@@ -552,8 +560,8 @@ struct DecisionOptions: NativeControlConfiguration {
   let expanded: Bool
   let enabled: Bool
   let act: (DecisionResponse) -> Void
-  typealias Coordinator = Void
   typealias Control = DecisionOptionsView
+  typealias Coordinator = Void
   func makeControl(context: Context) -> Control { Control(frame: .zero) }
   func refresh(_ view: Control, context: Context) {
     view.update(self, environment: context.environment)
@@ -563,10 +571,13 @@ struct DecisionOptions: NativeControlConfiguration {
   }
 }
 final class DecisionOptionsView: NativeLayoutView {
+  private static let extraButtonWidth: CGFloat = platformValue(mac: 24, ios: 0)
+  private static func minimumButtonHeight(cancels: Bool, expanded: Bool) -> CGFloat {
+    platformValue(mac: cancels ? 20 : (expanded ? 32 : 24), ios: 44)
+  }
   private var (buttons, answers): ([OptionButton], [String]) = ([], [])
   private var prefix = ""
-  private var cancelID: String?
-  private var titles: [String] = []
+  private var (cancelID, titles): (String?, [String]) = (nil, [])
   fileprivate var (expanded, rightToLeft) = (false, false)
   fileprivate var font = PlatformFont.systemFont(ofSize: 13)
   private var act: ((DecisionResponse) -> Void)?
@@ -768,8 +779,9 @@ struct DecisionSummaryRow {
       (isBordered, bezelStyle, focusRingType) = (false, .regularSquare, .exterior)
       (target, action) = (self, #selector(press))
     }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    @available(*, unavailable) required init?(coder: NSCoder) {
+      fatalError("init(coder:) is not supported")
+    }
     func identify(_ identifier: String?, title nextTitle: String) {
       guard accessibilityIdentifier() != identifier || title != nextTitle else { return }
       cancelPress()
@@ -826,25 +838,9 @@ struct DecisionSummaryRow {
         height: max(size == .large ? 32 : 24, measured.height + 6))
     }
   }
-  extension DecisionSummaryButton {
-    fileprivate static let sideInset = Theme.Spacing.extraSmall
-    fileprivate func configurePlatformSummary() {}
-  }
-  extension DecisionRequestListView {
-    fileprivate func configureInlineListPlatform() {}
-    fileprivate func applyListAppearance(_ environment: NativeViewContext) {}
-  }
-  extension DecisionRequestRowView {
-    fileprivate static let rowGroupIsElement = true
-    fileprivate func applyRowSurface(sheet: Bool) {}
-  }
   extension DecisionOptionsView {
-    fileprivate static let extraButtonWidth: CGFloat = 24
     fileprivate static func optionFont(expanded: Bool, environment: NativeViewContext) -> NativeFont
     { .systemFont(ofSize: NSFont.systemFontSize(for: expanded ? .large : .regular)) }
-    fileprivate static func minimumButtonHeight(cancels: Bool, expanded: Bool) -> CGFloat {
-      cancels ? 20 : (expanded ? 32 : 24)
-    }
     fileprivate func makeOptionButton() -> OptionButton {
       let button = MacDecisionButton(frame: .zero)
       button.onPress = { [weak self] in self?.choose($0) }
@@ -887,8 +883,7 @@ struct DecisionSummaryRow {
       isPointerInteractionEnabled = true
       addTarget(self, action: #selector(press), for: .primaryActionTriggered)
     }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
     @objc private func press() { if isEnabled { onPress?() } }
   }
   extension DecisionActionButton {
@@ -911,36 +906,9 @@ struct DecisionSummaryRow {
         width: ceil(measured.width), height: max(Theme.Control.target, ceil(measured.height)))
     }
   }
-  extension DecisionSummaryButton {
-    fileprivate static let sideInset: CGFloat = 0
-    fileprivate func configurePlatformSummary() {
-      (isPointerInteractionEnabled, glyph.contentMode) = (true, .center)
-    }
-  }
-  extension DecisionRequestListView {
-    fileprivate func configureInlineListPlatform() {
-      list.tableView.contentInsetAdjustmentBehavior = .never
-      list.tableView.alwaysBounceVertical = false
-    }
-    fileprivate func applyListAppearance(_ environment: NativeViewContext) {
-      let attribute: UISemanticContentAttribute =
-        environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
-      (semanticContentAttribute, list.tableView.semanticContentAttribute) = (attribute, attribute)
-      list.tableView.backgroundColor =
-        sheet && !environment.transcriptAppearance.isCLI ? .systemGroupedBackground : .clear
-    }
-  }
-  extension DecisionRequestRowView {
-    fileprivate static let rowGroupIsElement = false
-    fileprivate func applyRowSurface(sheet: Bool) {
-      backgroundColor = sheet ? .secondarySystemGroupedBackground : .clear
-    }
-  }
   extension DecisionOptionsView {
-    fileprivate static let extraButtonWidth: CGFloat = 0
     fileprivate static func optionFont(expanded: Bool, environment: NativeViewContext) -> NativeFont
     { environment.font(expanded ? .body : .subheadline) }
-    fileprivate static func minimumButtonHeight(cancels: Bool, expanded: Bool) -> CGFloat { 44 }
     fileprivate func makeOptionButton() -> OptionButton {
       let button = UIButton(configuration: .gray())
       button.addTarget(self, action: #selector(choose(_:)), for: .primaryActionTriggered)
@@ -971,8 +939,8 @@ struct DecisionSummaryRow {
       guard showsActions, summary.answersInline, case .choice(_, let options) = card.kind,
         phase == .pending || isFailed
       else { return nil }
-      return DecisionChoiceSummaryRow(row: self, summary: summary, options: options)
-        .makeView(in: values)
+      return DecisionChoiceSummaryRow(row: self, summary: summary, options: options).makeView(
+        in: values)
     }
   }
 #endif

@@ -15,16 +15,20 @@ public import OmnigentCoreFFI
   /// The session header, once known.
   public private(set) var header: SessionHeader? {
     didSet {
-      let settings = header?.settings
+      let (settings, prior) = (header?.settings, oldValue?.settings)
       composer.mcp.updateSession(.init(settings))
       if settings.map(composer.acceptsTerminalSettings) != false {
         tools.scopeGoal(to: .init(harness: settings?.harness, wrapper: settings?.wrapper))
         tools.observeGoal(header?.goalObservation)
       }
-      relayTerminalReports(after: oldValue)
-      if settings?.hostOnline == true, oldValue?.settings?.hostOnline != true {
-        composer.hostCameOnline()
+      if settings?.baseModel != prior?.baseModel
+        || settings?.reportedReasoningEffort != prior?.reportedReasoningEffort
+        || settings?.agentId != prior?.agentId || settings?.harness != prior?.harness
+        || settings?.wrapper != prior?.wrapper
+      {
+        composer.adoptTerminalReports(settings)
       }
+      if settings?.hostOnline == true, prior?.hostOnline != true { composer.hostCameOnline() }
       if runnerUnavailable != nil, settings?.runnerOnline == true || header?.status == .running {
         runnerUnavailable = nil
       }
@@ -76,7 +80,7 @@ public import OmnigentCoreFFI
   let listStatus: ListStatusExpectation
   @ObservationIgnored private var sendingListStatus: [String: ListStatusExpectation.Pending] = [:]
   @ObservationIgnored let rowChangeReaders = NSHashTable<ConversationRowChanges>.weakObjects()
-  @ObservationIgnored private var rowWatches = RowWatches()
+  @ObservationIgnored private var rowWatches: [String: RowWatch] = [:]
   init(
     sessionID: String, core: ClientCore, pendingComposer: ComposerStore? = nil,
     listStatus: ListStatusExpectation = ListStatusExpectation()
@@ -101,7 +105,10 @@ public import OmnigentCoreFFI
   /// Observes the row `rowID` on its own, for a view that shows only that row (see ``RowWatch``).
   public func watchRow(_ rowID: String) -> RowWatch {
     // `_rows` is the untracked storage: a body calling this must not depend on every row.
-    rowWatches.watch(rowID) { _rows }
+    if let watch = rowWatches[rowID] { return watch }
+    let watch = RowWatch(rowID: rowID, row: _rows.first { $0.id == rowID })
+    rowWatches[rowID] = watch
+    return watch
   }
   /// What the transcript shows: ``rows``, then the messages still waiting for their echo.
   public var displayRows: [Row] {
@@ -168,7 +175,7 @@ public import OmnigentCoreFFI
     decisions.replace(cards)
     retireEchoedMessages()
     publishRowChanges(.reset)
-    rowWatches.refreshAll(from: rows)
+    for watch in rowWatches.values { watch.refresh(from: rows) }
     timeTurn(observed: false)
     digestRows()
   }
@@ -191,7 +198,16 @@ public import OmnigentCoreFFI
     self.revision = revision
     retireEchoedMessages()
     if !change.rows.isEmpty { publishRowChanges(.patch(change.rows)) }
-    rowWatches.refresh(touchedBy: change.rows, in: rows)
+    if !rowWatches.isEmpty {
+      var touched = Set<String>()
+      for operation in change.rows {
+        switch operation {
+        case .insert(_, let row), .update(_, let row): touched.insert(row.id)
+        case .remove(let id): touched.insert(id)
+        }
+      }
+      for id in touched { rowWatches[id]?.refresh(from: rows) }
+    }
     timeTurn(observed: true)
     if refreshDigest || pendingGeneration != pendingMessages.generation { digestRows() }
   }
@@ -207,13 +223,14 @@ public import OmnigentCoreFFI
   }
   private func timeTurn(observed: Bool) {
     var timer = turnTimer
-    timer.update(isRunning: isRunning, observed: observed, responseIDs: latestTurnResponseIDs())
+    timer.update(
+      isRunning: isRunning, observed: observed,
+      responseIDs: {
+        let start = rows.lastIndex { $0.role == .user }.map { $0 + 1 } ?? rows.startIndex
+        var seen = Set<String>()
+        return rows[start...].compactMap(\.responseId).filter { seen.insert($0).inserted }
+      }())
     setIfChanged(on: self, \.turnTimer, to: timer)
-  }
-  private func latestTurnResponseIDs() -> [String] {
-    let start = rows.lastIndex { $0.role == .user }.map { $0 + 1 } ?? rows.startIndex
-    var seen = Set<String>()
-    return rows[start...].compactMap(\.responseId).filter { seen.insert($0).inserted }
   }
   func linkChanged(_ state: LinkState) {
     setIfChanged(on: self, \.link, to: state)
@@ -309,16 +326,6 @@ public import OmnigentCoreFFI
     sendingListStatus.removeValue(forKey: rowID)?.withdraw()
     pendingMessages.withdraw(rowID)
     digestRows()
-  }
-  private func relayTerminalReports(after previous: SessionHeader?) {
-    let (settings, prior) = (header?.settings, previous?.settings)
-    guard
-      settings?.baseModel != prior?.baseModel
-        || settings?.reportedReasoningEffort != prior?.reportedReasoningEffort
-        || settings?.agentId != prior?.agentId || settings?.harness != prior?.harness
-        || settings?.wrapper != prior?.wrapper
-    else { return }
-    composer.adoptTerminalReports(settings)
   }
   private func relayReportedMode() {
     let settings = header?.settings
@@ -477,27 +484,6 @@ public struct TranscriptDigest: Equatable, Sendable {
   init(rowID: String, row: Row?) { (self.rowID, self.row) = (rowID, row) }
   func refresh(from rows: [Row]) {
     setIfChanged(on: self, \.row, to: rows.first { $0.id == rowID })
-  }
-}
-struct RowWatches {
-  private var watches: [String: RowWatch] = [:]
-  mutating func watch(_ rowID: String, rows: () -> [Row]) -> RowWatch {
-    if let watch = watches[rowID] { return watch }
-    let watch = RowWatch(rowID: rowID, row: rows().first { $0.id == rowID })
-    watches[rowID] = watch
-    return watch
-  }
-  func refreshAll(from rows: [Row]) { for watch in watches.values { watch.refresh(from: rows) } }
-  func refresh(touchedBy ops: [RowOp], in rows: [Row]) {
-    guard !watches.isEmpty else { return }
-    var touched = Set<String>()
-    for operation in ops {
-      switch operation {
-      case .insert(_, let row), .update(_, let row): touched.insert(row.id)
-      case .remove(let id): touched.insert(id)
-      }
-    }
-    for id in touched { watches[id]?.refresh(from: rows) }
   }
 }
 /// Why a row operation did not fit the rows it was applied to.

@@ -15,13 +15,8 @@ use crate::sse::{SseEvent, SseLimits, SseParser};
 pub const HEARTBEAT_EVENT_TYPES: [&str; 2] = ["session.heartbeat", "response.heartbeat"];
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct StreamConfig => "Tunables for [`SessionStream`]." {
-        pub retry: RetryConfig => "Reconnect policy.",
-        pub stall_timeout_ms: u64 => "Silence, in ms, after which the stream is declared stalled.",
-        pub limits: SseLimits => "SSE line and event caps.",
-        pub max_refused_retries: u32 => "Consecutive refusals of the request itself (a 4xx waiting cannot change, such as 400) retried before the stream fails.",
-        pub stale_after_ms: u64 => "Silence, in ms, after which [`StreamInput::Resume`] replaces a live stream: it may have died while the device slept.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct StreamConfig { pub retry: RetryConfig, pub stall_timeout_ms: u64, pub limits: SseLimits, pub max_refused_retries: u32, pub stale_after_ms: u64 }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct StreamEvent { pub event_type: String, pub data: Map<String, Value> }
 }
 
 impl Default for StreamConfig {
@@ -40,13 +35,6 @@ impl Default for StreamConfig {
 #[must_use]
 pub const fn is_refusal(status: u16) -> bool {
     matches!(status, 400..=499) && !matches!(status, 401 | 403 | 404 | 408 | 425 | 429)
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct StreamEvent => "One decoded stream event." {
-        pub event_type: String => "The event type, for example `response.output_text.delta`.",
-        pub data: Map<String, Value> => "The full payload, including `type`.",
-    }
 }
 
 impl StreamEvent {
@@ -90,50 +78,30 @@ impl StreamEvent {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum StreamInput => "Inputs to [`SessionStream::handle`]." {
-        Start => "Start (or restart after `Stopped`, `Closed` or `Failed`) with a fresh backoff ramp.",
-        Resume => "The app is back (foreground, wake, network restored): what ended starts as with [`Self::Start`], a pending reconnect is made now, and a live stream silent for [`StreamConfig::stale_after_ms`] is replaced.",
-        Stop => "Stop and cancel everything.",
-        OpenFailed { attempt: AttemptId => "The attempt it was opening.", error: TransportError => "The host's error." } => "[`super::EventStreamTransport::open`] resolved `Err`.",
-        Response { attempt: AttemptId => "The attempt the sink belongs to.", head: StreamResponseHead => "Status and headers." } => "[`super::ByteSink::response`].",
-        Chunk { attempt: AttemptId => "The attempt the sink belongs to.", bytes: Vec<u8> => "Body bytes." } => "[`super::ByteSink::chunk`].",
-        Finished { attempt: AttemptId => "The attempt the sink belongs to.", result: Result<(), ConnectionFailure> => "EOF or the failure." } => "[`super::ByteSink::finish`].",
-        HydrationFailed { attempt: AttemptId => "The attempt whose [`StreamOutput::Ready`] started the hydration.", failure: HydrationFailure => "What went wrong." } => "The hydration handoff for this attempt failed.",
-        TimerFired { token: TimerToken => "Its token." } => "A timer scheduled with [`StreamOutput::ScheduleTimer`] fired.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum StreamInput {
+        Start, Resume, Stop,
+        OpenFailed { attempt: AttemptId, error: TransportError },
+        Response { attempt: AttemptId, head: StreamResponseHead },
+        Chunk { attempt: AttemptId, bytes: Vec<u8> },
+        Finished { attempt: AttemptId, result: Result<(), ConnectionFailure> },
+        HydrationFailed { attempt: AttemptId, failure: HydrationFailure },
+        TimerFired { token: TimerToken },
     }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum StreamOutput => "Work for the driver, returned by [`SessionStream::handle`] in execution order." {
-        Open { attempt: AttemptId => "The new attempt." } => "Build the stream request (with fresh credentials) and open it with a sink for `attempt`.",
-        Cancel { attempt: AttemptId => "The attempt to cancel." } => "Cancel the stream opened for `attempt`.",
-        ScheduleTimer { token: TimerToken => "The token to deliver.", delay_ms: u64 => "The delay from the current `now_ms`." } => "Deliver [`StreamInput::TimerFired`] with `token` after `delay_ms`.",
-        CancelTimer { token: TimerToken => "Its token." } => "The timer `token` is no longer needed.",
-        StateChanged { state: ConnectionState => "The new state." } => "The public connection state changed.",
-        Ready { attempt: AttemptId => "The live attempt.", resumed: bool => "An earlier attempt of this machine was live, so events may have been missed and history must be reconciled (contract §5.2)." } => "The attempt is live: the server registered the subscriber.",
-        Event { attempt: AttemptId => "The attempt it arrived on.", event: StreamEvent => "The event." } => "A stream event, in arrival order.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum StreamOutput {
+        Open { attempt: AttemptId }, Cancel { attempt: AttemptId },
+        ScheduleTimer { token: TimerToken, delay_ms: u64 }, CancelTimer { token: TimerToken },
+        StateChanged { state: ConnectionState }, Ready { attempt: AttemptId, resumed: bool },
+        Event { attempt: AttemptId, event: StreamEvent },
     }
 }
 
-#[derive(Debug, Clone)]
-struct Attempt {
-    id: AttemptId,
-    parser: SseParser,
-    accepted: bool,
-    ready_at_ms: Option<u64>,
-    last_activity_ms: u64,
-    watchdog: Option<TimerToken>,
-}
-
-/// Pure state machine for one session's SSE stream.
-#[derive(Debug, Clone)]
-pub struct SessionStream<J> {
-    config: StreamConfig,
-    jitter: J,
-    ids: Ids,
-    retry: Retry,
-    state: ConnectionState,
-    attempt: Option<Attempt>,
-    reconnect_timer: Option<TimerToken>,
-    ever_ready: bool,
-    refusals: u32,
+pub_structs! {
+    #[derive(Debug, Clone)] struct Attempt { id: AttemptId, parser: SseParser, accepted: bool, ready_at_ms: Option<u64>, last_activity_ms: u64, watchdog: Option<TimerToken> }
+    /// Pure state machine for one session's SSE stream.
+    #[derive(Debug, Clone)] pub struct SessionStream<J> {
+        config: StreamConfig, jitter: J, ids: Ids, retry: Retry, state: ConnectionState,
+        attempt: Option<Attempt>, reconnect_timer: Option<TimerToken>, ever_ready: bool, refusals: u32,
+    }
 }
 
 impl<J: JitterSource> SessionStream<J> {
@@ -477,7 +445,7 @@ mod tests {
     use crate::http::HttpHeader;
     use crate::realtime::test_support::{FixedJitter, recorded_sse_stream};
     use crate::sse::SseError;
-    use crate::testing::{chk, eqs};
+    use crate::testing::{asserts, chk, eqs};
     use proptest::prelude::*;
     const HB: &[u8] = b"event: session.heartbeat\ndata: {\"type\": \"session.heartbeat\", \"server_time\": null}\n\n";
     struct H(SessionStream<FixedJitter>, u64);
@@ -646,17 +614,15 @@ mod tests {
         assert_eq!(r.run(I::Resume).len(), 0);
         r.1 += 1;
         let stale = r.run(I::Resume);
-        assert!(stale.contains(&O::Cancel { attempt: first }) && opens(&stale) == [AttemptId(2)]);
         r.respond(200, "text/event-stream");
         r.chunk(HB);
         r.1 += 1_000;
         let (tok, _) = timer(&r.finish(Err(offline())), TimerKind::Reconnect).unwrap();
         let exp = r.run(I::Resume);
-        assert!(
-            exp.contains(&O::CancelTimer { token: tok })
-                && opens(&exp) == [AttemptId(3)]
-                && r.tick(tok).is_empty()
-        );
+        asserts! {
+            stale.contains(&O::Cancel { attempt: first }) && opens(&stale) == [AttemptId(2)];
+            exp.contains(&O::CancelTimer { token: tok }) && opens(&exp) == [AttemptId(3)] && r.tick(tok).is_empty();
+        }
         r.run(I::Stop);
         eqs! {
             (opens(&eo), reconn(&eo)) => (vec![AttemptId(2)], Some(&LE::EndOfStream));
@@ -722,7 +688,6 @@ mod tests {
         let mut stp = H::new();
         let wd = timer(&stp.run(I::Start), TimerKind::Watchdog).unwrap().0;
         let stopped = stp.run(I::Stop);
-        assert!(stopped.contains(&O::CancelTimer { token: wd }) && stp.tick(wd).is_empty());
         let mut tr = H::new();
         let a = tr.live();
         let (tok, _) = timer(
@@ -735,13 +700,10 @@ mod tests {
         .unwrap();
         let mut un = H::new();
         let a2 = un.live();
-        assert!(
-            failed(&un.run(I::HydrationFailed {
-                attempt: a2,
-                failure: HydrationFailure::HttpStatus { status: 401 }
-            }))
-            .is_some_and(LE::requires_sign_in)
-        );
+        asserts! {
+            stopped.contains(&O::CancelTimer { token: wd }) && stp.tick(wd).is_empty();
+            failed(&un.run(I::HydrationFailed { attempt: a2, failure: HydrationFailure::HttpStatus { status: 401 } })).is_some_and(LE::requires_sign_in);
+        }
         eqs! { (events(&bo), state(&stopped), opens(&tr.tick(tok))) => (1, Some(&CS::Stopped), vec![AttemptId(2)]); }
         chk! {
             reconn(&ct.respond(200, "text/html")) => Some(LE::UnexpectedContentType { .. });

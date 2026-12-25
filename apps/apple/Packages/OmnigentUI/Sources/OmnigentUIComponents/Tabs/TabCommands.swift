@@ -10,7 +10,6 @@ public import OmnigentPlatform
   import CoreTransferable
   import UniformTypeIdentifiers
 #endif
-
 /// Menu bar and keyboard tab commands for the active window.
 public struct TabCommandActions {
   /// Opens a new tab.
@@ -59,7 +58,6 @@ public struct TabCommandActions {
   public var goBack: (@MainActor () -> Void)?
   /// Navigates forward in history.
   public var goForward: (@MainActor () -> Void)?
-
   /// Handles Close Tab, falling through to Close Window only when no tabs are open.
   @MainActor public func handleCloseTab() -> Bool {
     if let closeTab {
@@ -68,35 +66,28 @@ public struct TabCommandActions {
     }
     return count >= 1
   }
-
   /// Creates tab command actions.
   public init(
     newTab: @escaping @MainActor () -> Void = {}, closeTab: (@MainActor () -> Void)? = nil,
     reopenClosedTab: (@MainActor () -> Void)? = nil,
     selectTab: @escaping @MainActor (Int) -> Void = { _ in },
     selectNextTab: (@MainActor () -> Void)? = nil,
-    selectPreviousTab: (@MainActor () -> Void)? = nil,
-    togglePinned: (@MainActor () -> Void)? = nil, duplicateTab: (@MainActor () -> Void)? = nil,
+    selectPreviousTab: (@MainActor () -> Void)? = nil, togglePinned: (@MainActor () -> Void)? = nil,
+    duplicateTab: (@MainActor () -> Void)? = nil,
     moveTabToNewWindow: (@MainActor () -> Void)? = nil, showAllTabs: (@MainActor () -> Void)? = nil,
     openBrowser: (@MainActor () -> Void)? = nil, toggleTerminal: (@MainActor () -> Void)? = nil,
     count: Int = 0
   ) {
-    self.newTab = newTab
-    self.closeTab = closeTab
-    self.reopenClosedTab = reopenClosedTab
-    self.selectTab = selectTab
-    self.selectNextTab = selectNextTab
-    self.selectPreviousTab = selectPreviousTab
-    self.togglePinned = togglePinned
-    self.duplicateTab = duplicateTab
-    self.moveTabToNewWindow = moveTabToNewWindow
-    self.showAllTabs = showAllTabs
-    self.openBrowser = openBrowser
-    self.toggleTerminal = toggleTerminal
-    self.count = count
+    (self.newTab, self.closeTab, self.reopenClosedTab, self.selectTab) = (
+      newTab, closeTab, reopenClosedTab, selectTab
+    )
+    (self.selectNextTab, self.selectPreviousTab, self.togglePinned, self.duplicateTab) = (
+      selectNextTab, selectPreviousTab, togglePinned, duplicateTab
+    )
+    (self.moveTabToNewWindow, self.showAllTabs, self.openBrowser, self.toggleTerminal, self.count) =
+      (moveTabToNewWindow, showAllTabs, openBrowser, toggleTerminal, count)
   }
 }
-
 extension NativeViewContext {
   /// Tab commands for the key window.
   public var tabCommands: TabCommandActions? {
@@ -106,14 +97,12 @@ extension NativeViewContext {
   private enum TabCommandsOption: NativeContextKey {
     static let defaultValue: TabCommandActions? = nil
   }
-
   /// Page-local Back action consulted before window history.
   public var pageBack: PageBackAction? {
     get { self[PageBackOption.self] }
     set { self[PageBackOption.self] = newValue }
   }
   private enum PageBackOption: NativeContextKey { static let defaultValue: PageBackAction? = nil }
-
   /// Shared tracker for tab strip drags and workspace pane drop targets.
   public var tabDragTracker: TabDragTracker? {
     get { self[TrackerKey.self] }
@@ -121,7 +110,6 @@ extension NativeViewContext {
   }
   private enum TrackerKey: NativeContextKey { static let defaultValue: TabDragTracker? = nil }
 }
-
 /// Page-local Back navigation action.
 public struct PageBackAction {
   /// Performs Back navigation within the current page.
@@ -129,23 +117,21 @@ public struct PageBackAction {
   /// Creates a page-local Back action.
   public init(_ perform: @escaping @MainActor () -> Void) { self.perform = perform }
 }
-
 extension OmnigentCommands {
   func close(_ actions: TabCommandActions?) -> [WindowMenuCommand] {
     let close = actions?.closeTab ?? ((actions?.count ?? 0) == 0 ? closeWindow : nil)
     var items = [WindowMenuCommand("Close Tab", AppShortcuts.closeTab, close)]
-    if let closeWindow { items.append(.init("Close Window", AppShortcuts.closeWindow, closeWindow)) }
+    if let closeWindow {
+      items.append(.init("Close Window", AppShortcuts.closeWindow, closeWindow))
+    }
     return items
   }
-
   static func tabs(_ actions: TabCommandActions?) -> [WindowMenuCommand] {
     var items: [WindowMenuCommand] = [
-      .init("Reopen Closed Tab", AppShortcuts.reopenClosedTab, actions?.reopenClosedTab),
-      .divider,
+      .init("Reopen Closed Tab", AppShortcuts.reopenClosedTab, actions?.reopenClosedTab), .divider,
       .init("Show Next Tab", AppShortcuts.nextTab, actions?.selectNextTab),
       .init("Show Previous Tab", AppShortcuts.previousTab, actions?.selectPreviousTab),
-      .init("Show All Tabs", AppShortcuts.showAllTabs, actions?.showAllTabs),
-      .divider,
+      .init("Show All Tabs", AppShortcuts.showAllTabs, actions?.showAllTabs), .divider,
     ]
     for index in 0..<9 {
       let title = index == 8 ? "Select Last Tab" : "Select Tab \(index + 1)"
@@ -156,8 +142,7 @@ extension OmnigentCommands {
       items.append(.init(title, AppShortcuts.selectTab(index), select))
     }
     items += [
-      .divider,
-      .init("Show Terminal", AppShortcuts.showTerminal, actions?.toggleTerminal),
+      .divider, .init("Show Terminal", AppShortcuts.showTerminal, actions?.toggleTerminal),
       .init("New Shell", AppShortcuts.newShell, actions?.newShell),
       .init("Pin or Unpin Tab", nil, actions?.togglePinned),
       .init("Duplicate Tab", nil, actions?.duplicateTab),
@@ -171,7 +156,6 @@ extension OmnigentCommands {
     }
     return items
   }
-
   static func split(_ actions: TabCommandActions?) -> [WindowMenuCommand] {
     guard let actions, actions.supportsSplit else { return [] }
     var items: [WindowMenuCommand] = []
@@ -198,7 +182,6 @@ extension OmnigentCommands {
     ]
   }
 }
-
 /// Shared menu entry representation for tab context menus and new-tab menus.
 public enum TabMenuEntry {
   /// Leaf command item with title, optional metadata, and handler.
@@ -210,7 +193,6 @@ public enum TabMenuEntry {
     var help: String?
     var enabled = true
     let run: @MainActor () -> Void
-
     /// Creates a menu command item.
     public init(
       title: String, symbol: String? = nil, identifier: String? = nil, help: String? = nil,
@@ -222,19 +204,20 @@ public enum TabMenuEntry {
       self.run = run
     }
   }
-
   case action(Item)
   case submenu(String, [Self], symbol: String? = nil, identifier: String? = nil)
   case divider
 }
-
 extension TabContextMenu {
   func commands(copy: CopyAction) -> [TabMenuEntry] {
     var entries: [TabMenuEntry] = []
     func add(
       _ title: String, _ symbol: String? = nil, id: String? = nil, enabled: Bool = true,
       _ run: @escaping @MainActor () -> Void
-    ) { entries.append(.action(.init(title: title, symbol: symbol, identifier: id, enabled: enabled, run: run))) }
+    ) {
+      entries.append(
+        .action(.init(title: title, symbol: symbol, identifier: id, enabled: enabled, run: run)))
+    }
     add(tab.isPinned ? "Unpin Tab" : "Pin Tab", tab.isPinned ? "pin.slash" : "pin") {
       actions.setPinned(tab.id, !tab.isPinned)
     }
@@ -268,7 +251,6 @@ extension TabContextMenu {
     add("Close Tabs to the Right", enabled: canCloseToRight) { actions.closeToRight(tab.id) }
     return entries
   }
-
   private var panes: [TabMenuEntry] {
     var entries: [TabMenuEntry] = []
     if let split = actions.splitPane {
@@ -307,10 +289,8 @@ extension TabContextMenu {
     return entries
   }
 }
-
 /// Tracks a tab dragged out of the strip for pane drop previews.
-@Observable
-public final class TabDragTracker {
+@Observable public final class TabDragTracker {
   static let edgeShare = 0.3
   /// Dragged tab identifier while over the content area.
   public private(set) var draggedID: String?
@@ -321,10 +301,8 @@ public final class TabDragTracker {
   @ObservationIgnored var tileLayout: PaneLayout<String>?
   @ObservationIgnored var isSplit = false
   var dividerX: CGFloat?
-
   /// Creates a tab drag tracker.
   public init() {}
-
   var tileTarget: TabTileDrop? {
     guard let tileLayout, let location, contentFrame.contains(location),
       let drop = TabTileDrop.find(
@@ -334,7 +312,6 @@ public final class TabDragTracker {
     else { return nil }
     return drop
   }
-
   /// Target pane for releasing the dragged tab, if any.
   public var target: TabPane? {
     if let section { return section }
@@ -348,17 +325,14 @@ public final class TabDragTracker {
     if share < Self.edgeShare { return .leading }
     return share > 1 - Self.edgeShare ? .trailing : nil
   }
-
   func update(id: String, pane: TabPane?, location: CGPoint?, section: TabPane? = nil) {
     if draggedID != id { draggedID = id }
     if draggedPane != pane { draggedPane = pane }
     if self.location != location { self.location = location }
     if self.section != section { self.section = section }
   }
-
   func end() { (draggedID, draggedPane, location, section) = (nil, nil, nil, nil) }
 }
-
 nonisolated enum TabDropPayload {
   static let prefix = "omnigent-tab:"
   static func text(for id: String) -> String { prefix + id }
@@ -366,25 +340,16 @@ nonisolated enum TabDropPayload {
     text.hasPrefix(prefix) ? String(text.dropFirst(prefix.count)) : nil
   }
 }
-
 enum TabMetrics {
   static let height: CGFloat = TabPlatform.tabBarHeight
   static let stripHeight: CGFloat = TabPlatform.tabStripHeight
-  static let pinnedWidth: CGFloat = 38
-  static let minWidth: CGFloat = 140
-  static let compactMinWidth: CGFloat = 96
-  static let sectionMinWidth: CGFloat = 180
-  static let closeSize: CGFloat = 20
-  static let touchTarget: CGFloat = 44
-  static let maxWidth: CGFloat = 224
-  static let selectedWidth: CGFloat = 200
-  static let spacing: CGFloat = 2
-
+  static let (pinnedWidth, minWidth, compactMinWidth): (CGFloat, CGFloat, CGFloat) = (38, 140, 96)
+  static let (sectionMinWidth, closeSize, touchTarget): (CGFloat, CGFloat, CGFloat) = (180, 20, 44)
+  static let (maxWidth, selectedWidth, spacing): (CGFloat, CGFloat, CGFloat) = (224, 200, 2)
   static func pinnedGroupWidth(count: Int) -> CGFloat {
     CGFloat(count) * Self.pinnedWidth + CGFloat(max(0, count - 1)) * Self.spacing
   }
 }
-
 enum TabItemView {
   static func help(_ tab: TabItemState, liveStatus: String?) -> String {
     [
@@ -392,12 +357,11 @@ enum TabItemView {
       tab.statusDetail ?? liveStatus ?? tab.status.label,
     ].compactMap(\.self).joined(separator: " \u{00B7} ")
   }
-
   static func accessibilityLabel(_ tab: TabItemState) -> String {
-    [tab.paneNumber.map { "Pane \($0)" }, tab.displayTitle, tab.agentControl?.label]
-      .compactMap(\.self).joined(separator: ", ")
+    [tab.paneNumber.map { "Pane \($0)" }, tab.displayTitle, tab.agentControl?.label].compactMap(
+      \.self
+    ).joined(separator: ", ")
   }
-
   static func accessibilityValue(_ tab: TabItemState, isVisibleInOtherPane: Bool) -> String {
     [
       tab.kind.label, tab.paneNumber == nil ? tab.pane.map { "\($0.label) pane" } : nil,
@@ -406,7 +370,6 @@ enum TabItemView {
     ].compactMap(\.self).joined(separator: ", ")
   }
 }
-
 struct TabContextMenu {
   let tab: TabItemState
   let actions: TabActions
@@ -414,14 +377,12 @@ struct TabContextMenu {
   var isSplit = false
   var numberedPanes: [TabItemState] = []
 }
-
 #if os(macOS)
   struct TabHoverDetails: Equatable {
     let title: String
     let symbol: String
     let context: String
     let details: [String]
-
     init(_ tab: TabItemState, liveStatus: String?, hasSplit: Bool) {
       (title, symbol) = (tab.displayTitle, tab.kind.systemImage)
       context = [
@@ -440,17 +401,13 @@ struct TabContextMenu {
       details = lines
     }
   }
-
   enum TabHoverCard {
     final class Anchor: NSView {
       var details: TabHoverDetails?
       private var pending: Task<Void, Never>?
-      private var card: Card?
-      private var monitor: Any?
+      private var (card, monitor): (Card?, Any?) = (nil, nil)
       private var observations: [any NSObjectProtocol] = []
-
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         dismiss()
@@ -467,17 +424,14 @@ struct TabContextMenu {
           guard (try? await Task.sleep(for: .milliseconds(600))) != nil else { return }
           self?.show()
         }
-        monitor = NSEvent.addLocalMonitorForEvents(
-          matching: [
-            .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .scrollWheel,
-            .keyDown,
-          ]
-        ) { [weak self] event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [
+          .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .scrollWheel,
+          .keyDown,
+        ]) { [weak self] event in
           if let self, let owner = unsafe self.window, event.window === owner { dismiss() }
           return event
         }
       }
-
       private func show() {
         guard let owner = unsafe window?.contentView, let details, !visibleRect.isEmpty else {
           return
@@ -487,13 +441,11 @@ struct TabContextMenu {
         self.card = card
         position(card, in: owner)
       }
-
       func updateCard() {
         guard let card, let details, let owner = unsafe card.superview else { return }
         card.show(details)
         position(card, in: owner)
       }
-
       private func position(_ card: Card, in owner: NSView) {
         card.fit(in: owner.bounds.width)
         let (size, anchor, bounds) = (card.frame.size, convert(bounds, to: owner), owner.bounds)
@@ -501,11 +453,10 @@ struct TabContextMenu {
         let originY = owner.isFlipped ? anchor.maxY : anchor.minY - size.height
         let frame = CGRect(
           x: max(bounds.minX, originX),
-          y: min(max(originY, bounds.minY), bounds.maxY - size.height),
-          width: size.width, height: size.height)
+          y: min(max(originY, bounds.minY), bounds.maxY - size.height), width: size.width,
+          height: size.height)
         if card.frame != frame { card.frame = frame }
       }
-
       func dismiss() {
         for observation in observations { NotificationCenter.default.removeObserver(observation) }
         observations.removeAll()
@@ -520,14 +471,12 @@ struct TabContextMenu {
   nonisolated struct TabReorderDrag: Codable, Transferable {
     let scope: UUID
     let tab: String
-
     static var transferRepresentation: some TransferRepresentation {
       CodableRepresentation(contentType: UTType(exportedAs: "ai.omnigent.tab-overview-card"))
         .visibility(.ownProcess)
       ProxyRepresentation(exporting: { (drag: Self) in TabDropPayload.text(for: drag.tab) })
         .visibility(.ownProcess)
     }
-
     static func source(in items: [Self], scope: UUID) -> String? {
       guard items.count == 1, let item = items.first, item.scope == scope else { return nil }
       return item.tab

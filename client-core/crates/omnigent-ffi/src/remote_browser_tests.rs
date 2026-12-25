@@ -19,7 +19,7 @@ use crate::remote_browser::{
     RemoteBrowserSnapshot, RemoteEditOp, RemoteTabClosedReason, SandboxChromeTransport, StillImage,
     VideoFrame,
 };
-use crate::test_support::{FakeSocket, connected, json, offline_failure};
+use crate::test_support::{FakeSocket, asserts, call, chk, connected, eqs, json, offline_failure};
 
 fn fixture_bytes(path: &str) -> Vec<u8> {
     let full = format!(
@@ -109,12 +109,7 @@ fn sandbox_and_chrome_streams_route_controls_and_acknowledge_frames() {
     h.pump();
     sb.chrome_tab(ChromeBrowserAction::New);
     h.pump();
-    assert!(
-        lock(&transport.0.sent)
-            .iter()
-            .any(|t| t.contains("new_tab"))
-            && h.sockets.count() == opened
-    );
+    asserts! { lock(&transport.0.sent).iter().any(|t| t.contains("new_tab")); h.sockets.count() == opened; }
     sb.stop();
     h.pump();
     assert_eq!(lock(&transport.0.closes).len(), 1);
@@ -148,21 +143,6 @@ fn sandbox_and_chrome_streams_route_controls_and_acknowledge_frames() {
     sink.message(SocketMessage::Binary(bytes));
     h.pump();
     let snap = rec.last();
-    assert_eq!(
-        (
-            snap.control.unwrap().holder,
-            snap.nav.unwrap().title.as_str(),
-            snap.chrome.unwrap().selected.as_deref()
-        ),
-        (ControlHolder::This, "Test", Some("a"))
-    );
-    assert_eq!(
-        (
-            lock(&rec.notices)[0].as_str(),
-            lock(&rec.chrome)[0].jpeg.as_slice()
-        ),
-        ("Busy.", &[0xff, 0xd8, 0xff, 0xd9][..])
-    );
     drv.chrome_tab(ChromeBrowserAction::Select("b".into()));
     drv.chrome_tab(ChromeBrowserAction::Close("gone".into()));
     drv.chrome_tab(ChromeBrowserAction::New);
@@ -171,14 +151,11 @@ fn sandbox_and_chrome_streams_route_controls_and_acknowledge_frames() {
         .iter()
         .map(|t| serde_json::from_str(t).unwrap())
         .collect();
-    assert_eq!(
-        msgs,
-        [
-            jv!({"type":"frame_ack","seq":7}),
-            jv!({"type":"select_tab","id":"b"}),
-            jv!({"type":"new_tab"})
-        ]
-    );
+    eqs! {
+        (snap.control.unwrap().holder, snap.nav.unwrap().title.as_str(), snap.chrome.unwrap().selected.as_deref()) => (ControlHolder::This, "Test", Some("a"));
+        (lock(&rec.notices)[0].as_str(), lock(&rec.chrome)[0].jpeg.as_slice()) => ("Busy.", &[0xff, 0xd8, 0xff, 0xd9][..]);
+        msgs => [jv!({"type":"frame_ack","seq":7}), jv!({"type":"select_tab","id":"b"}), jv!({"type":"new_tab"})];
+    }
 }
 
 #[test]
@@ -195,11 +172,10 @@ fn remote_browser_attach_control_reconnect_rest_and_drop() {
     drv.start();
     h.pump();
     let (req, sink, sock) = h.sockets.last();
-    assert!(
-        req.url
-            .contains("/resources/browsers/btab_7f3a9c2e/attach?mode=control&v=1")
-            && req.url.contains("omnigent_slice_key=host_1")
-    );
+    asserts! {
+        req.url.contains("/resources/browsers/btab_7f3a9c2e/attach?mode=control&v=1");
+        req.url.contains("omnigent_slice_key=host_1");
+    }
     sink.opened();
     for m in [
         message("hello"),
@@ -210,13 +186,10 @@ fn remote_browser_attach_control_reconnect_rest_and_drop() {
         sink.message(m);
     }
     h.pump();
-    assert_eq!(
-        rec.last().connection,
-        RemoteBrowserConnection::Attached {
-            mode: RemoteBrowserMode::Control
-        }
-    );
-    assert_eq!((lock(&rec.video).len(), lock(&rec.stills).len()), (1, 1));
+    eqs! {
+        rec.last().connection => RemoteBrowserConnection::Attached { mode: RemoteBrowserMode::Control };
+        (lock(&rec.video).len(), lock(&rec.stills).len()) => (1, 1);
+    }
 
     drv.take_control();
     h.pump();
@@ -256,10 +229,7 @@ fn remote_browser_attach_control_reconnect_rest_and_drop() {
         failure: offline_failure(),
     });
     h.pump();
-    assert!(matches!(
-        rec.last().connection,
-        RemoteBrowserConnection::Reconnecting { .. }
-    ));
+    chk! { rec.last().connection => RemoteBrowserConnection::Reconnecting { .. }; }
     h.advance(120_000);
     assert_eq!(h.sockets.count(), before + 1);
     let (_, new_sink, new_sock) = h.sockets.last();
@@ -275,25 +245,13 @@ fn remote_browser_attach_control_reconnect_rest_and_drop() {
         reason: "tab closed".into(),
     });
     h.pump();
-    assert!(matches!(
-        rec.last().connection,
-        RemoteBrowserConnection::Closed {
-            reason: RemoteBrowserClosedReason::TabEnded {
-                reason: Some(RemoteTabClosedReason::Crashed),
-                ..
-            }
-        }
-    ));
-    assert_eq!(
-        lock(&rec.closed).as_slice(),
-        &[Some(RemoteTabClosedReason::Crashed)]
-    );
+    chk! { rec.last().connection => RemoteBrowserConnection::Closed { reason: RemoteBrowserClosedReason::TabEnded { reason: Some(RemoteTabClosedReason::Crashed), .. } }; }
     drop(drv);
     h.pump();
-    assert_eq!(
-        (lock(&new_sock.closes).len(), Arc::strong_count(&rec)),
-        (0, 1)
-    );
+    eqs! {
+        lock(&rec.closed).as_slice() => &[Some(RemoteTabClosedReason::Crashed)];
+        (lock(&new_sock.closes).len(), Arc::strong_count(&rec)) => (0, 1);
+    }
 
     h.http.route_method(
         "DELETE",
@@ -301,21 +259,11 @@ fn remote_browser_attach_control_reconnect_rest_and_drop() {
         json(404, r#"{"detail":"gone"}"#),
     );
     assert!(
-        !h.call(|c| async move {
-            c.delete_remote_browser("conv_a".into(), "btab_7f3a9c2e".into())
-                .await
-        })
-        .unwrap()
+        !call! { h, c => c.delete_remote_browser("conv_a".into(), "btab_7f3a9c2e".into()).await }
+            .unwrap()
     );
-    assert!(matches!(
-        h.call(|c| async move {
-            c.create_remote_browser("conv_a".into(), None, Some("Bad Name".into()))
-                .await
-        })
-        .unwrap_err(),
-        CoreError::RemoteBrowser {
-            kind: RemoteBrowserErrorKind::InvalidProfile,
-            ..
-        }
-    ));
+    chk! {
+        call! { h, c => c.create_remote_browser("conv_a".into(), None, Some("Bad Name".into())).await }.unwrap_err()
+            => CoreError::RemoteBrowser { kind: RemoteBrowserErrorKind::InvalidProfile, .. };
+    }
 }

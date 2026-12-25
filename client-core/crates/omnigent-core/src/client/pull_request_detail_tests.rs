@@ -1,16 +1,13 @@
 //! A pull request's live detail and the changes the panel makes to it.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
-use super::SessionError as E;
 use super::pull_request_detail::{
     CheckBucket, HOST_OFFLINE, PullRequestAvailability as Av, PullRequestCondition as C,
     PullRequestDetail, PullRequestInfo, ReviewState as RS, ReviewerKind as RK,
 };
 use super::pull_request_edits::{MergeMethod as M, ReviewerTarget};
 use super::pull_requests::PullRequestStatus;
-use super::test_support::{RouteTransport, connected, json_str, query_value, run, still_pending};
-use crate::testing::{asserts, chk, eqs, for_cases};
-use serde_json::json;
+use super::test_support::prelude::*;
+use SessionError as E;
 const INFO: &str = "/v1/sessions/conv_a/resources/github";
 const PR: &str = "https://github.com/o/r/pull/7";
 const READY: &str = r##"{"available":true,"branch":"fix","repo":{"name_with_owner":"o/r"},"selected_pr_url":"https://github.com/o/r/pull/7","provider":"github","provider_display":{"display_name":"GitHub","number_prefix":"#"},"auth":{"authenticated":true},"capabilities":{"label_editing":true,"merging":true,"comment_posting":false},"tracking_available":true,"warnings":["slow"],"discovery_warnings":["gitlab down"],"prs":[{"url":"https://github.com/o/r/pull/7","host":"github.com","repository":"o/r","number":7,"title":"Fix","relationship":"created","state":"OPEN"}],"pr":{"number":7,"title":"Fix","state":"OPEN","url":"https://github.com/o/r/pull/7","is_draft":false,"head_sha":"abc","checks":{"passing":2,"failing":0,"pending":0,"total":2,"runs":[{"name":"lint","bucket":"passing"},{"name":"x","bucket":"odd"}]},"comments":[{"author":"bob","body":"LGTM"}],"reviewers":[{"login":"core","kind":"team","state":"PENDING"},{"login":"bob","kind":"user","state":"APPROVED"}],"labels":[{"name":"bug","color":"d73a4a"}],"merge_state_status":"CLEAN","auto_merge":null}}"##;

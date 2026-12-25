@@ -17,7 +17,8 @@ use crate::engine::Msg;
 use crate::events::{ConnectionPhase, CoreEvent};
 use crate::message_cache::MessageCache;
 use crate::test_support::{
-    Harness, LOCAL_SERVER, RECORDED_SESSION as SESSION, TempFolder, go_live, resets, rows_from,
+    Harness, LOCAL_SERVER, RECORDED_SESSION as SESSION, TempFolder, asserts, call, chk, eqs,
+    go_live, resets, rows_from,
 };
 
 fn scope(user: &str) -> CacheScope {
@@ -87,10 +88,7 @@ fn offline_reconnect_sign_out_and_streamed_saves() {
             Some("msg_4"),
         ),
     );
-    assert!(matches!(
-        h.connect_to(LOCAL_SERVER).unwrap(),
-        ConnectionPhase::Connected { .. }
-    ));
+    chk! { h.connect_to(LOCAL_SERVER).unwrap() => ConnectionPhase::Connected { .. }; }
     go_live(&mut h);
     events.extend(h.events.take());
     let texts: Vec<_> = rows_from(&events, SESSION)
@@ -110,18 +108,18 @@ fn offline_reconnect_sign_out_and_streamed_saves() {
     sink.chunk(done("msg_6"));
     h.pump();
     h.core.flush_message_cache();
-    assert_eq!(saved_conversation(&folder).unwrap().newest.len(), 2);
+    let n1 = saved_conversation(&folder).unwrap().newest.len();
     h.advance(STREAM_SAVE_DELAY_MS);
     h.core.flush_message_cache();
-    assert_eq!(saved_conversation(&folder).unwrap().newest.len(), 3);
+    let n2 = saved_conversation(&folder).unwrap().newest.len();
     sink.chunk(done("msg_7"));
     h.pump();
     h.core.close_session(SESSION.into());
     h.pump();
     h.core.flush_message_cache();
-    assert_eq!(saved_conversation(&folder).unwrap().newest.len(), 4);
+    eqs! { (n1, n2, saved_conversation(&folder).unwrap().newest.len()) => (2, 3, 4); }
 
-    h.call(|c| async move { c.sign_out().await }).unwrap();
+    call! { h, c => c.sign_out().await }.unwrap();
     h.core.flush_message_cache();
     assert!(!folder.0.join(scope("local").account_dir()).exists());
 }
@@ -154,21 +152,22 @@ fn saved_list_shows_early_and_lru_eviction() {
         async move { c.connect(LOCAL_SERVER.into(), None).await }
     });
     let early = second.events.take();
-    assert!(early.contains(&shown) && resets(&early) == [["a", "f1"]]);
     drop(manifest);
     second.pump();
-    assert!(conn.borrow_mut().take().unwrap().is_ok());
     let after = second.events.take();
-    assert!(resets(&after) == [["a", "f1"]] && after.contains(&ended));
+    asserts! {
+        early.contains(&shown); resets(&early) == [["a", "f1"]];
+        conn.borrow_mut().take().unwrap().is_ok();
+        resets(&after) == [["a", "f1"]]; after.contains(&ended);
+    }
 
     let mut offline = Harness::with_cache(&folder.0);
     offline.http.offline.store(true, Ordering::SeqCst);
-    assert!(offline.connect_to(LOCAL_SERVER).is_err());
-    assert!(offline.events.take().contains(&CoreEvent::OfflineChanged {
-        server_url: Some(LOCAL_SERVER.into())
-    }));
+    asserts! {
+        offline.connect_to(LOCAL_SERVER).is_err();
+        offline.events.take().contains(&CoreEvent::OfflineChanged { server_url: Some(LOCAL_SERVER.into()) });
+    }
 
-    // Atomic write, LRU eviction after touch, and account isolation.
     let saved_conv = |id: &str, at: u64| SavedConversation {
         saved_at_ms: at,
         session: SessionSnapshot::from_json(
@@ -205,10 +204,7 @@ fn saved_list_shows_early_and_lru_eviction() {
     store.touch_conversation(&acct, "conv_a", 4_000);
     store.save_conversation(&acct, "conv_d", saved_conv("conv_d", 5_000));
     store.flush();
-    assert!(
-        store.read_conversation(&acct, "conv_a").unwrap().is_some()
-            && store.read_conversation(&acct, "conv_b").unwrap().is_none()
-    );
+    asserts! { store.read_conversation(&acct, "conv_a").unwrap().is_some(); store.read_conversation(&acct, "conv_b").unwrap().is_none(); }
     store.forget_account(&acct);
     store.flush();
     assert_eq!(store.read_conversation(&acct, "conv_a").unwrap(), None);

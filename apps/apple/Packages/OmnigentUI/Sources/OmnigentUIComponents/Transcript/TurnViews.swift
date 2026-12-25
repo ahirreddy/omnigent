@@ -57,7 +57,6 @@ struct WorkedFold {
     }
   }
 }
-
 struct WorkedFoldItems {
   let items: [TranscriptItem]
   let decorations: [String: MessageDecoration]
@@ -73,7 +72,6 @@ struct WorkedFoldItems {
     return row
   }
 }
-
 struct TranscriptItemView {
   let item: TranscriptItem
   let decorations: [String: MessageDecoration]
@@ -88,7 +86,6 @@ struct TranscriptItemView {
     }
   }
 }
-
 struct WorkingIndicator {
   static let identifier = "transcript-working"
   let isBlocked: Bool
@@ -110,7 +107,6 @@ struct WorkingIndicator {
     return row.named(Self.identifier)
   }
 }
-
 struct PlanCard {
   let section: EventSection
   static func disclosureKey(_ section: EventSection) -> String { "plan-\(section.id)" }
@@ -138,7 +134,6 @@ struct PlanCard {
     }
   }
 }
-
 struct InlineDecisions {
   let state: ConversationViewState
   let actions: ConversationActions
@@ -159,7 +154,6 @@ struct InlineDecisions {
     return stack
   }
 }
-
 extension NativeViewContext {
   private enum DraftsKey: NativeContextKey { static let defaultValue: DecisionDrafts? = nil }
   var decisionDrafts: DecisionDrafts? {
@@ -167,14 +161,12 @@ extension NativeViewContext {
     set { self[DraftsKey.self] = newValue }
   }
 }
-
 @Observable final class DecisionDrafts {
   var drafts: [String: FormDraft] = [:]
   func binding(_ id: String) -> NativeValue<FormDraft> {
     NativeValue(get: { self.drafts[id, default: FormDraft()] }, set: { self.drafts[id] = $0 })
   }
 }
-
 nonisolated enum TurnElapsed {
   static func start(in state: ConversationViewState) -> Date? {
     guard state.header.status == .running else { return nil }
@@ -193,7 +185,6 @@ nonisolated enum TurnElapsed {
     "Worked for \(TurnLayout.duration(duration))"
   }
 }
-
 final class ElapsedTimeline: NativeSlot {
   private var ticking: Task<Void, Never>?
   private let label: ContentLabel
@@ -226,7 +217,6 @@ final class ElapsedTimeline: NativeSlot {
     contentParent?.requestLayout()
   }
 }
-
 extension TypingIndicator {
   static func makeView(in context: NativeViewContext) -> NativeView {
     SizedContent(
@@ -234,7 +224,6 @@ extension TypingIndicator {
       height: size.height)
   }
 }
-
 extension LiveIndicator {
   static func makeView(in context: NativeViewContext, color: ThemeColor = .running) -> NativeView {
     SizedContent(
@@ -242,7 +231,6 @@ extension LiveIndicator {
       width: size.width, height: size.height)
   }
 }
-
 enum TurnStatusRow {
   static let glyphWidth: CGFloat = 26
   static func make(glyph: NativeView, label: NativeView) -> NativeView {
@@ -252,7 +240,6 @@ enum TurnStatusRow {
     return row
   }
 }
-
 struct StartupDeliveryLabel {
   let outcome: StartupDelivery
   let rowID: String
@@ -273,7 +260,6 @@ struct StartupDeliveryLabel {
       ).named(identifier)
   }
 }
-
 struct RespondingLabel {
   static let title: LocalizedStringResource = "Responding"
   static let preparingTitle: LocalizedStringResource = "Preparing a reply"
@@ -287,7 +273,6 @@ struct RespondingLabel {
         font: context.font(.callout), color: .secondaryText))
   }
 }
-
 struct NativePlanCard: NativeControlConfiguration {
   let section: EventSection
   let expanded: Bool
@@ -302,7 +287,6 @@ struct NativePlanCard: NativeControlConfiguration {
     -> CGSize?
   { view.size(at: proposal.width) }
 }
-
 final class NativePlanCardView: NativeLayoutView {
   private struct Style: Equatable {
     let rows: PlanChecklistStyle
@@ -347,8 +331,7 @@ final class NativePlanCardView: NativeLayoutView {
       section = next
       todos = SectionReading.todos(next)
     }
-    self.expanded = expanded
-    style = appearance
+    (self.expanded, style) = (expanded, appearance)
     setSurface(
       background: appearance.surface, border: appearance.border,
       borderWidth: appearance.borderWidth, cornerRadius: Theme.Radius.large)
@@ -371,6 +354,14 @@ final class NativePlanCardView: NativeLayoutView {
     invalidateMeasurement()
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize { size(at: limit.width) }
+  func size(at proposedWidth: CGFloat?) -> CGSize {
+    let width =
+      proposedWidth.flatMap { $0.isFinite ? max(0, $0) : nil }
+      ?? max(naturalHeaderWidth, expanded ? (scroll?.size(at: nil).width ?? 0) + 2 * horizontal : 0)
+    let inner = max(0, width - 2 * horizontal)
+    let bodyHeight = expanded ? (scroll?.size(at: inner).height ?? 0) + expandedBodyExtra : 0
+    return CGSize(width: width, height: headerHeight(at: width) + bodyHeight)
+  }
   private func updateCardAccessibilityChildren(_ list: PlanChecklistScroll?) {
     setAccessibleElements(list.map { [button, $0] } ?? [button])
   }
@@ -378,7 +369,6 @@ final class NativePlanCardView: NativeLayoutView {
     guard button.isEnabled else { return }
     choose?(!expanded)
   }
-
   #if os(macOS)
     private let button = MacPressButton(frame: .zero)
     private let title = NativeLabel(lines: 1)
@@ -406,8 +396,7 @@ final class NativePlanCardView: NativeLayoutView {
       if styleChanged {
         (title.font, title.textColor) = (rows.activeFont, rows.primary)
         symbol.show(symbol: "checklist", tintColor: rows.primary)
-        indicator.contentTintColor = rows.secondary
-        button.isEnabled = appearance.enabled
+        (indicator.contentTintColor, button.isEnabled) = (rows.secondary, appearance.enabled)
       }
       indicator.showSymbol(
         TranscriptChevron.symbol(expanded: expanded, rtl: rtl), pointSize: 9, weight: .bold)
@@ -422,18 +411,12 @@ final class NativePlanCardView: NativeLayoutView {
     private var labelHeight: CGFloat { ceil(title.intrinsicContentSize.height) }
     private var headerHeight: CGFloat { labelHeight + 2 * Theme.Spacing.extraSmall }
     private var indent: CGFloat { Theme.Spacing.large }
-    func size(at proposedWidth: CGFloat?) -> CGSize {
-      let natural =
-        horizontal * 2 + indent + Theme.Spacing.large + Theme.Spacing.extraSmall
+    private var naturalHeaderWidth: CGFloat {
+      horizontal * 2 + indent + Theme.Spacing.large + Theme.Spacing.extraSmall
         + ceil(title.intrinsicContentSize.width)
-      let width =
-        proposedWidth.flatMap { $0.isFinite ? max(0, $0) : nil }
-        ?? max(natural, expanded ? (scroll?.size(at: nil).width ?? 0) + 2 * horizontal : 0)
-      let inner = max(0, width - 2 * horizontal)
-      return CGSize(
-        width: width,
-        height: 2 * vertical + headerHeight + (expanded ? scroll?.size(at: inner).height ?? 0 : 0))
     }
+    private var expandedBodyExtra: CGFloat { 0 }
+    private func headerHeight(at _: CGFloat) -> CGFloat { 2 * vertical + headerHeight }
     override func arrange(in rect: CGRect) {
       let remaining = max(0, rect.width - 2 * horizontal)
       func rowFrame(_ offset: CGFloat, _ width: CGFloat) -> CGRect {
@@ -459,8 +442,7 @@ final class NativePlanCardView: NativeLayoutView {
     private func setupHeader() {
       configureAccessibility(id: "plan-card")
       configureSemanticGroup()
-      shouldGroupAccessibilityChildren = true
-      button.isPointerInteractionEnabled = true
+      (shouldGroupAccessibilityChildren, button.isPointerInteractionEnabled) = (true, true)
       button.contentHorizontalAlignment = .leading
       button.identify("plan-card-toggle")
       button.setPrimaryAction(target: self, action: #selector(toggle))
@@ -495,22 +477,14 @@ final class NativePlanCardView: NativeLayoutView {
     }
     private func resetScrollOffset() { scroll?.contentOffset = .zero }
     private var indicatorSize: CGFloat { ceil(style?.rows.activeFont.pointSize ?? 0) }
+    private var naturalHeaderWidth: CGFloat { ceil(button.intrinsicContentSize.width) }
+    private var expandedBodyExtra: CGFloat { vertical }
     private func headerHeight(at width: CGFloat) -> CGFloat {
       if let measuredHeader, measuredHeader.width == width { return measuredHeader.height }
       let size = button.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
       let height = max(Theme.Control.target, ceil(size.height))
       measuredHeader = (width, height)
       return height
-    }
-    func size(at proposedWidth: CGFloat?) -> CGSize {
-      let width =
-        proposedWidth.flatMap { $0.isFinite ? max(0, $0) : nil }
-        ?? max(
-          ceil(button.intrinsicContentSize.width),
-          expanded ? (scroll?.size(at: nil).width ?? 0) + 2 * horizontal : 0)
-      let inner = max(0, width - 2 * horizontal)
-      let steps = expanded ? (scroll?.size(at: inner).height ?? 0) + vertical : 0
-      return CGSize(width: width, height: headerHeight(at: width) + steps)
     }
     override func arrange(in rect: CGRect) {
       let height = headerHeight(at: rect.width)
@@ -525,7 +499,6 @@ final class NativePlanCardView: NativeLayoutView {
     }
   #endif
 }
-
 extension NativeViewContext {
   private enum MessageActionsRevealedOption: NativeContextKey { static let defaultValue = true }
   var messageActionsRevealed: Bool {
@@ -533,7 +506,6 @@ extension NativeViewContext {
     set { self[MessageActionsRevealedOption.self] = newValue }
   }
 }
-
 struct MessageActionItem: Identifiable {
   enum Kind: String { case copy, edit, fork, link, reply, askSideChat }
   let kind: Kind
@@ -608,7 +580,6 @@ struct MessageActionItem: Identifiable {
     row.role == .assistant && !row.isStreaming && !row.isEphemeral && row.responseId != nil
   }
 }
-
 struct MessageActionRow {
   static func awaitingCaption(state: PromptRunState, locale: Locale, reason: String?) -> String {
     let base = state.title(locale: locale)
@@ -621,11 +592,14 @@ struct MessageActionRow {
     let tint = state.color.resolve(in: context)
     let medium = NativeFont.systemFont(ofSize: font.pointSize, weight: .medium)
     let result = NSMutableAttributedString()
-    if let image = NativeImage.symbol(state.symbol, pointSize: font.pointSize * 0.9, weight: .medium, tint: tint) {
+    if let image = NativeImage.symbol(
+      state.symbol, pointSize: font.pointSize * 0.9, weight: .medium, tint: tint)
+    {
       let attachment = NSTextAttachment()
       attachment.image = image
       let offset = (medium.capHeight - image.size.height) / 2
-      attachment.bounds = CGRect(x: 0, y: offset, width: image.size.width, height: image.size.height)
+      attachment.bounds = CGRect(
+        x: 0, y: offset, width: image.size.width, height: image.size.height)
       result.append(NSAttributedString(attachment: attachment))
       result.append(NSAttributedString(string: " ", attributes: [.font: medium]))
     }
@@ -676,7 +650,6 @@ struct MessageActionRow {
     return status
   }
 }
-
 final class MessageActionsHost: ContentMenuHost {
   init(
     row: Row, pinned: Bool, showsOnTouch: Bool, in context: NativeViewContext,
@@ -737,7 +710,6 @@ final class MessageActionsHost: ContentMenuHost {
     }
   #endif
 }
-
 struct MessageContextMenu {
   let row: Row
   let actions: ConversationActions
@@ -766,7 +738,6 @@ struct MessageContextMenu {
     return result
   }
 }
-
 #if os(macOS)
   final class MessageActionVisibility {
     weak var controls: NativeView?
@@ -779,7 +750,6 @@ struct MessageContextMenu {
       controls?.setAccessibilityElement(shown)
     }
   }
-
   extension NativeViewContext {
     private enum VisibilityKey: NativeContextKey {
       static let defaultValue: MessageActionVisibility? = nil
@@ -789,7 +759,6 @@ struct MessageContextMenu {
       set { self[VisibilityKey.self] = newValue }
     }
   }
-
   extension MessageActionRow {
     fileprivate static func configurePendingButton(_ button: ContentAction) {
       TranscriptAwaitingPrompt.configure(button)
@@ -819,7 +788,6 @@ struct MessageContextMenu {
       return area
     }
   }
-
   extension MessageContextMenu {
     fileprivate func leadingEntries(in context: NativeViewContext) -> [TabMenuEntry] { [] }
   }
@@ -848,7 +816,6 @@ struct MessageContextMenu {
       return area
     }
   }
-
   extension MessageContextMenu {
     fileprivate func leadingEntries(in context: NativeViewContext) -> [TabMenuEntry] {
       var result: [TabMenuEntry] = []

@@ -132,28 +132,26 @@ pub(crate) async fn resolve(
         .filter(|r| r.url == url && now.saturating_sub(r.read_at_ms) < RECENT_READ_MS)
         .map(|r| r.discovery);
     let read_info = async |req| transport.send(req).await.map(|r| (r, clock.monotonic_ms()));
-    let early = (known.is_none() && !server_url::is_databricks_workspace(&url))
+    let is_db = server_url::is_databricks_workspace(&url);
+    let early = (known.is_none() && !is_db)
         .then(|| ServerEndpoint::new(url.as_str()).ok())
         .flatten();
-    let (url, discovery, info_read) = match (known, early) {
-        (Some(d), _) => (url, d, None),
+    let (discovery, info_read) = match (known, early) {
+        (Some(d), _) => (d, None),
         (None, Some(ep)) => {
             let req = mode::info_request(&ep)?;
-            let ((url, d), info) =
+            let ((_, d), info) =
                 futures::future::try_join(discover(transport, raw, policy), async {
                     Ok(read_info(req).await)
                 })
                 .await?;
             let same = d.base_url == ep.base_url();
-            (url, d, same.then_some(info))
+            (d, same.then_some(info))
         }
-        (None, None) => {
-            let (url, d) = discover(transport, raw, policy).await?;
-            (url, d, None)
-        }
+        (None, None) => (discover(transport, raw, policy).await?.1, None),
     };
     let endpoint = ServerEndpoint::new(&discovery.base_url)?;
-    if server_url::is_databricks_workspace(&url) {
+    if is_db {
         let mut ws = Url::parse(endpoint.origin()).map_err(invalid_url)?;
         if let Some(org) = endpoint.databricks_org_id() {
             ws.set_query(Some(&format!("o={org}")));
@@ -211,23 +209,18 @@ pub(crate) fn sign_in_methods(resolved: &Resolved, config: &HostConfig) -> Vec<S
         AuthenticationMode::Accounts => vec![SignInMethod::Password],
         AuthenticationMode::Oidc => {
             let mut methods = Vec::new();
-            match &config.oidc_redirect {
-                OidcRedirect::PrivateScheme { redirect_uri }
-                    if resolved
-                        .manifest_auth
-                        .as_ref()
-                        .is_some_and(|a| a.accepts_native_redirect(redirect_uri)) =>
+            match (&config.oidc_redirect, &resolved.manifest_auth) {
+                (OidcRedirect::PrivateScheme { redirect_uri }, Some(a))
+                    if a.accepts_native_redirect(redirect_uri) =>
                 {
                     methods.push(SignInMethod::Browser {
                         redirect_uri: redirect_uri.clone(),
                     });
                 }
-                OidcRedirect::Loopback { path } if resolved.manifest_auth.is_some() => {
+                (OidcRedirect::Loopback { path }, Some(_)) => {
                     methods.push(SignInMethod::LoopbackBrowser { path: path.clone() });
                 }
-                OidcRedirect::PrivateScheme { .. }
-                | OidcRedirect::Loopback { .. }
-                | OidcRedirect::None => {}
+                _ => {}
             }
             methods.push(SignInMethod::BrowserTicket);
             methods

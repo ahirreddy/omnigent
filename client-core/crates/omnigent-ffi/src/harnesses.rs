@@ -108,94 +108,82 @@ entry_pairs! {
     (gateway_entries, gateway_map): bool => GatewayInferenceEntry { harness, enabled };
 }
 
-bidi_struct_from!(accounts_core::HarnessAccount, HarnessAccount {
-    same: [kind, email, org, plan, providers, expired],
-    pre_b(a): { identity: a.identity() },
-});
-bidi_struct_from!(accounts_core::HostSnapshot, HarnessHostSnapshot {
-    to_b(s): {
-        harnesses: s.harnesses.map(availability_entries),
-        accounts: s.accounts.map(account_entries),
-        gateway_inference: s.gateway_inference.map(gateway_entries),
-    },
-    to_a(s): {
-        harnesses: s.harnesses.map(availability_map),
-        accounts: s.accounts.map(account_map),
-        gateway_inference: s.gateway_inference.map(gateway_map),
-    },
-});
-bidi_struct_from!(setup::HarnessSetupCatalog, HarnessSetupCatalog {
-    same: [harnesses],
-    vec_into: [hosts],
-    to_b(c): {
-        harness_install: c.features.harness_install,
-        installable_harnesses: c.features.installable_harnesses,
-    },
-    to_a(c): {
-        features: setup::SetupFeatures {
-            harness_install: c.harness_install,
-            installable_harnesses: c.installable_harnesses,
+bidi_struct_from! {
+    accounts_core::HarnessAccount, HarnessAccount {
+        same: [kind, email, org, plan, providers, expired],
+        pre_b(a): { identity: a.identity() },
+    };
+    accounts_core::HostSnapshot, HarnessHostSnapshot {
+        to_b(s): {
+            harnesses: s.harnesses.map(availability_entries),
+            accounts: s.accounts.map(account_entries),
+            gateway_inference: s.gateway_inference.map(gateway_entries),
         },
-    },
-});
-bidi_struct_from!(setup::SetupHost, SetupHost {
-    same: [host_id, name, status, sandbox_provider, login_supported, accounts_supported],
-    to_b(h): {
-        harnesses: h.harnesses.map(availability_entries),
-        accounts: h.accounts.map(account_entries),
-        gateway_inference: h.gateway_inference.map(gateway_entries),
-    },
-    to_a(h): {
-        harnesses: h.harnesses.map(availability_map),
-        accounts: h.accounts.map(account_map),
-        gateway_inference: h.gateway_inference.map(gateway_map),
-    },
-});
-bidi_struct_from!(McpRow, InventoryMcpServer {
-    same: [id, title, detail, is_off, name, plugin, source_id],
-    to_b(r): {
-        switch_harness: r.switch.as_ref().map(|s| s.harness.clone()),
-        switch_locked: r.switch.as_ref().is_some_and(|s| s.locked),
-    },
-    to_a(s): {
-        switch: s.switch_harness.map(|harness| McpSwitch {
-            harness, enabled: !s.is_off, locked: s.switch_locked,
-        }),
-    },
-});
-struct_from!(accounts_core::HarnessStartup => HarnessStartup {
-    same: [command, found, source, args, arg_count, inherits_environment, unset, host_outdated],
-    set(s): {
-        environment: s.environment.map(|vars| {
-            vars.into_iter().map(|(name, value)| HarnessStartupVariable { name, value }).collect()
-        }),
-    },
-});
-struct_from!(accounts_core::InstallOutcome => HarnessInstallOutcome {
-    same: [version], into: [snapshot],
-});
-struct_from!(accounts_core::LoginStatus => HarnessLoginStatus {
-    same: [state, error], into: [snapshot],
-});
-struct_from!(PluginRow => InventoryPlugin {
-    same: [id, name, detail, description, skills, skills_notice, mcp_notice],
-    vec_into: [mcp_servers],
-});
-enum_from!(accounts_core::StartupRead => HarnessStartupRead {
-    unit: [NotReported, HostOutdated],
-    S::Loaded(startup) => Self::Loaded { startup: startup.into() },
-});
-enum_from!(mcp::McpToolsRead => McpToolsRead {
-    unit: [RouteMissing, HostOutdated, Busy],
-    S::Probed(f) => Self::Probed { tools: f.tools, connection: f.connection, truncated: f.truncated },
-});
-struct_from!(inv_core::HostInventory => HarnessInventoryRecord {
-    set(r): {
-        mcp_servers: map_vec(r.inventory.mcp_servers), skills: r.inventory.skills,
-        plugins: map_vec(r.inventory.plugins), mcp_read: r.mcp_servers,
-        skills_read: r.skills, plugins_read: r.plugins,
-    },
-});
+        to_a(s): {
+            harnesses: s.harnesses.map(availability_map),
+            accounts: s.accounts.map(account_map),
+            gateway_inference: s.gateway_inference.map(gateway_map),
+        },
+    };
+    setup::HarnessSetupCatalog, HarnessSetupCatalog {
+        same: [harnesses], vec_into: [hosts],
+        to_b(c): { harness_install: c.features.harness_install, installable_harnesses: c.features.installable_harnesses },
+        to_a(c): { features: setup::SetupFeatures { harness_install: c.harness_install, installable_harnesses: c.installable_harnesses } },
+    };
+    setup::SetupHost, SetupHost {
+        same: [host_id, name, status, sandbox_provider, login_supported, accounts_supported],
+        to_b(h): {
+            harnesses: h.harnesses.map(availability_entries),
+            accounts: h.accounts.map(account_entries),
+            gateway_inference: h.gateway_inference.map(gateway_entries),
+        },
+        to_a(h): {
+            harnesses: h.harnesses.map(availability_map),
+            accounts: h.accounts.map(account_map),
+            gateway_inference: h.gateway_inference.map(gateway_map),
+        },
+    };
+    McpRow, InventoryMcpServer {
+        same: [id, title, detail, is_off, name, plugin, source_id],
+        to_b(r): {
+            switch_harness: r.switch.as_ref().map(|s| s.harness.clone()),
+            switch_locked: r.switch.as_ref().is_some_and(|s| s.locked),
+        },
+        to_a(s): {
+            switch: s.switch_harness.map(|harness| McpSwitch { harness, enabled: !s.is_off, locked: s.switch_locked }),
+        },
+    };
+}
+
+struct_from! {
+    accounts_core::HarnessStartup => HarnessStartup {
+        same: [command, found, source, args, arg_count, inherits_environment, unset, host_outdated],
+        set(s): {
+            environment: s.environment.map(|vars| vars.into_iter().map(|(name, value)| HarnessStartupVariable { name, value }).collect()),
+        },
+    };
+    accounts_core::InstallOutcome => HarnessInstallOutcome { same: [version], into: [snapshot] };
+    accounts_core::LoginStatus => HarnessLoginStatus { same: [state, error], into: [snapshot] };
+    PluginRow => InventoryPlugin { same: [id, name, detail, description, skills, skills_notice, mcp_notice], vec_into: [mcp_servers] };
+    inv_core::HostInventory => HarnessInventoryRecord {
+        set(r): {
+            mcp_servers: map_vec(r.inventory.mcp_servers), skills: r.inventory.skills,
+            plugins: map_vec(r.inventory.plugins), mcp_read: r.mcp_servers,
+            skills_read: r.skills, plugins_read: r.plugins,
+        },
+    };
+}
+
+enum_from! {
+    accounts_core::StartupRead => HarnessStartupRead {
+        unit: [NotReported, HostOutdated],
+        S::Loaded(startup) => Self::Loaded { startup: startup.into() },
+    };
+    mcp::McpToolsRead => McpToolsRead {
+        unit: [RouteMissing, HostOutdated, Busy],
+        S::Probed(f) => Self::Probed { tools: f.tools, connection: f.connection, truncated: f.truncated },
+    };
+}
 
 fn configured_login(catalog: &HarnessSetupCatalog, harness: &str) -> Option<String> {
     catalog
@@ -234,8 +222,7 @@ export_fns! {
     fn harness_snapshot_is_ready(snapshot: HarnessHostSnapshot, harness: String) -> bool
         => accounts_core::HostSnapshot::from(snapshot).is_ready(&harness);
     fn harness_setup_catalog_applying_snapshot(catalog: HarnessSetupCatalog, host_id: String, snapshot: HarnessHostSnapshot) -> HarnessSetupCatalog => {
-        let mut catalog = catalog;
-        let snapshot = accounts_core::HostSnapshot::from(snapshot);
+        let (mut catalog, snapshot) = (catalog, accounts_core::HostSnapshot::from(snapshot));
         if let Some(host) = catalog.hosts.iter_mut().find(|h| h.host_id == host_id) {
             let mut updated = setup::SetupHost::from(host.clone());
             snapshot.apply(&mut updated);

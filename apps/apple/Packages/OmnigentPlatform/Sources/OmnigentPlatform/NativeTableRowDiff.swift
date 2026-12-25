@@ -1,11 +1,9 @@
 public import Foundation
-
 #if os(macOS)
   public import AppKit
 #else
   public import UIKit
 #endif
-
 /// Minimal row removals and insertions between two ordered row snapshots.
 public nonisolated struct NativeTableRowDiff: Equatable, Sendable {
   /// Row offsets in the old snapshot that were removed.
@@ -17,16 +15,12 @@ public nonisolated struct NativeTableRowDiff: Equatable, Sendable {
   /// Computes a minimal diff between `old` and `new`.
   public init<ID: Hashable>(from old: [ID], to new: [ID]) {
     let shared = min(old.count, new.count)
-    var first = 0
+    var (first, suffix) = (0, 0)
     while first < shared, old[first] == new[first] { first += 1 }
-    var suffix = 0
-    while suffix < shared - first, old[old.count - suffix - 1] == new[new.count - suffix - 1] {
-      suffix += 1
-    }
+    while suffix < shared - first, old[old.count - suffix - 1] == new[new.count - suffix - 1] { suffix += 1 }
     let (oldEnd, newEnd) = (old.count - suffix, new.count - suffix)
     if oldEnd == first || newEnd == first {
-      removed = IndexSet(integersIn: first..<oldEnd)
-      inserted = IndexSet(integersIn: first..<newEnd)
+      (removed, inserted) = (IndexSet(integersIn: first..<oldEnd), IndexSet(integersIn: first..<newEnd))
       return
     }
     let (oldMiddle, newMiddle) = (old[first..<oldEnd], new[first..<newEnd])
@@ -61,12 +55,8 @@ public nonisolated struct NativeTableRowDiff: Equatable, Sendable {
     from old: ArraySlice<ID>, to new: ArraySlice<ID>
   ) -> (removed: IndexSet, inserted: IndexSet)? {
     var oldOffsets: [ID: Int] = [:]
-    for index in old.indices {
-      guard oldOffsets.updateValue(index, forKey: old[index]) == nil else { return nil }
-    }
-    var seen = Set<ID>()
-    var matches: [Match] = []
-    var tails: [Int] = []
+    for index in old.indices where oldOffsets.updateValue(index, forKey: old[index]) != nil { return nil }
+    var (seen, matches, tails) = (Set<ID>(), [Match](), [Int]())
     for index in new.indices {
       guard seen.insert(new[index]).inserted else { return nil }
       guard let original = oldOffsets[new[index]] else { continue }
@@ -76,13 +66,10 @@ public nonisolated struct NativeTableRowDiff: Equatable, Sendable {
         if matches[tails[middle]].old < original { lower = middle + 1 } else { upper = middle }
       }
       let match = matches.count
-      let previous = lower == 0 ? nil : tails[lower - 1]
-      matches.append(Match(old: original, new: index, previous: previous))
+      matches.append(Match(old: original, new: index, previous: lower == 0 ? nil : tails[lower - 1]))
       if lower == tails.count { tails.append(match) } else { tails[lower] = match }
     }
-    var removed = IndexSet(integersIn: old.indices)
-    var inserted = IndexSet(integersIn: new.indices)
-    var retained = tails.last
+    var (removed, inserted, retained) = (IndexSet(integersIn: old.indices), IndexSet(integersIn: new.indices), tails.last)
     while let index = retained {
       removed.remove(matches[index].old)
       inserted.remove(matches[index].new)
@@ -107,8 +94,7 @@ public nonisolated struct NativeTableRowDiff: Equatable, Sendable {
     /// Applies deletions and insertions without animation inside a single batch update.
     @MainActor public func apply(to table: UITableView, section: Int = 0) {
       guard !isEmpty else { return }
-      let deletes = removed.map { IndexPath(row: $0, section: section) }
-      let inserts = inserted.map { IndexPath(row: $0, section: section) }
+      let (deletes, inserts) = (removed.map { IndexPath(row: $0, section: section) }, inserted.map { IndexPath(row: $0, section: section) })
       UIView.performWithoutAnimation {
         table.performBatchUpdates {
           if !deletes.isEmpty { table.deleteRows(at: deletes, with: .none) }

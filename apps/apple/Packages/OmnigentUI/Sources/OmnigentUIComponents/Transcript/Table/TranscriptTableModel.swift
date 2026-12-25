@@ -19,18 +19,15 @@ nonisolated struct TranscriptPrewarmWindow {
     }
   }
 }
-
 nonisolated enum TranscriptTableContent: Hashable, Sendable {
   case header(TranscriptTableHeader)
   case segment(SegmentEntry)
   case block(CLIBlockEntry)
   case footer(TranscriptTableFooter)
 }
-
 nonisolated enum TranscriptTableRowKind: String, Hashable, Sendable, CaseIterable {
   case header, footer, userMessage, answer, tools, activity, worked, cliFooter
 }
-
 nonisolated struct TranscriptTableRow: Hashable, Sendable, Identifiable {
   static let headerID = "transcript-table-header"
   static let footerID = "transcript-table-footer"
@@ -81,7 +78,6 @@ nonisolated struct TranscriptTableRow: Hashable, Sendable, Identifiable {
     }
   }
 }
-
 extension TranscriptTableRow {
   static func header(
     for state: ConversationViewState, isCLI: Bool, isEmpty: Bool, _ offersOlder: Bool
@@ -113,12 +109,10 @@ extension TranscriptTableRow {
         isBlocked: !state.blockingDecisions.isEmpty, startedAt: TurnElapsed.start(in: state))
     }
     let failures = TranscriptFailures(state)
-    footer.turnFailure = failures.turnFailure
-    footer.sessionError = failures.sessionError
+    (footer.turnFailure, footer.sessionError) = (failures.turnFailure, failures.sessionError)
     return footer
   }
 }
-
 nonisolated struct TranscriptRowHeights: Sendable {
   struct Measured: Equatable, Sendable {
     var version: Int
@@ -154,7 +148,6 @@ nonisolated struct TranscriptRowHeights: Sendable {
   mutating func markStale(_ ids: Set<String>) { for id in ids { measured[id]?.version = -1 } }
   mutating func remove(_ id: String) { measured[id] = nil }
 }
-
 nonisolated enum TranscriptRowEstimate: Sendable {
   case fixed(CGFloat)
   case message(lengths: [Int], padding: CGFloat)
@@ -224,7 +217,6 @@ nonisolated enum TranscriptRowEstimate: Sendable {
     }
   }
 }
-
 nonisolated struct TranscriptTableModel: Sendable {
   private(set) var rows = TranscriptTableRows()
   private(set) var rowIndex = TranscriptRowIndex()
@@ -293,8 +285,7 @@ nonisolated struct TranscriptTableModel: Sendable {
     let height: CGFloat
     let estimate: TranscriptRowEstimate?
     if let measured = heights.measurement(of: id) {
-      height = measured.height
-      estimate = nil
+      (height, estimate) = (measured.height, nil)
     } else if let given = provided[id], given.version == version, given.width == width {
       return given.height
     } else {
@@ -321,7 +312,6 @@ nonisolated struct TranscriptTableModel: Sendable {
     return abs(given.height - height) >= 0.5
   }
 }
-
 nonisolated final class TranscriptTableHistory: Sendable {
   final class Identity: Sendable {}
   struct Retained: Sendable {
@@ -351,7 +341,6 @@ nonisolated final class TranscriptTableHistory: Sendable {
   let retained: Retained?
   init(_ rows: Rows, retained: Retained? = nil) { (self.rows, self.retained) = (rows, retained) }
 }
-
 nonisolated struct TranscriptTableRows: RandomAccessCollection, Sendable {
   var header: TranscriptTableRow?
   var history: TranscriptTableHistory?
@@ -375,7 +364,6 @@ nonisolated struct TranscriptTableRows: RandomAccessCollection, Sendable {
     return tail[offset - (history?.rows.count ?? 0)]
   }
 }
-
 extension TranscriptTableModel {
   func directMessageID(_ messageID: String, in displayed: TranscriptTableRows) -> String? {
     guard let position = index(of: messageID), displayed.indices.contains(position) else {
@@ -391,7 +379,6 @@ extension TranscriptTableModel {
     return TurnRailModel.responsePreview(in: segments)
   }
 }
-
 nonisolated struct TranscriptTableChange: Equatable, Sendable {
   var removed: Range<Int>
   var inserted: Range<Int>
@@ -434,7 +421,6 @@ nonisolated struct TranscriptTableChange: Equatable, Sendable {
       changed: changed)
   }
 }
-
 struct TranscriptTableInputs {
   let state: ConversationViewState
   let liveRows: LiveTranscriptRows?
@@ -460,7 +446,6 @@ struct TranscriptTableInputs {
     }
   }
 }
-
 @MainActor final class TranscriptTableUpdates: TranscriptRowsSubscriber {
   let controller: TranscriptListController
   private var content: TranscriptTableInputs?
@@ -476,10 +461,8 @@ struct TranscriptTableInputs {
   func update(_ content: TranscriptTableInputs, environment: NativeViewContext) {
     if self.content?.pacer !== content.pacer { detach() }
     let previous = self.content?.state
-    self.content = content
-    self.environment = environment
-    content.pacer.nativeList = self
-    awaitsRows = true
+    (self.content, self.environment) = (content, environment)
+    (content.pacer.nativeList, awaitsRows) = (self, true)
     guard !environment.isTabContentHidden else { return }
     if let previous, previous.header.id == content.state.header.id,
       content.state.historyReads > previous.historyReads, let reader = content.liveRows
@@ -539,7 +522,6 @@ struct TranscriptTableInputs {
     }
   }
 }
-
 nonisolated struct TranscriptTableHeader: Hashable, Sendable {
   enum History: Hashable, Sendable {
     case none
@@ -566,7 +548,6 @@ nonisolated struct TranscriptTableHeader: Hashable, Sendable {
   var plan: EventSection?
   var empty: ConversationViewState?
 }
-
 nonisolated struct TranscriptTableFooter: Hashable, Sendable {
   struct Working: Hashable, Sendable {
     var isBlocked: Bool
@@ -588,7 +569,6 @@ nonisolated struct TranscriptTableFooter: Hashable, Sendable {
     !hasOtherContent && (working == nil || (!isCLI && working?.isBlocked == false))
   }
 }
-
 nonisolated struct TranscriptRowIndex: Sendable {
   private(set) var ids: [String] = []
   private var places: [String: Int] = [:]
@@ -616,13 +596,11 @@ nonisolated struct TranscriptRowIndex: Sendable {
     }
   }
 }
-
 nonisolated struct TranscriptToolGroup {
   let entries: [ToolEntry]
   let showsRunTiming: Bool
   var timing: ToolGroupTiming? { showsRunTiming ? ToolGroupTiming(entries) : nil }
 }
-
 extension TranscriptTableRow {
   nonisolated static func toolGroup(in items: [TranscriptItem]) -> Self? {
     guard items.count == 1, let item = items.first else { return nil }
@@ -640,7 +618,6 @@ extension TranscriptTableRow {
     }
   }
 }
-
 @MainActor final class TranscriptScrollFeed {
   var offsetChanged: (CGFloat) -> Void = { _ in }
   var scrollPhaseChanged: (Bool) -> Void = { _ in }

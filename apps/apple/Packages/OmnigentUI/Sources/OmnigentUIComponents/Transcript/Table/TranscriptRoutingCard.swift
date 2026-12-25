@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import Observation
 import OmnigentCoreFFI
 import OmnigentPlatform
 
@@ -13,10 +12,8 @@ import OmnigentPlatform
 #else
   import UIKit
   typealias RoutingParagraph = UITextView
-  typealias TranscriptCollectionNoticeView = TranscriptSystemNoticeCell
   private typealias SideQuestionOpenButton = TouchPrimaryActionButton
 #endif
-
 final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard, TranscriptFlashRow
 {
   let style: TranscriptNativeTextStyle
@@ -38,7 +35,6 @@ final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard
     let output: String?
     let judging: Bool
   }
-
   init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures, grouped: Bool = false)
   {
     (self.style, self.disclosures, self.grouped) = (style, disclosures, grouped)
@@ -134,7 +130,6 @@ final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard
     notifyRowSizeChanged()
   }
 }
-
 final class TranscriptRoutingFace: TranscriptFlippedView {
   private let heading = NativeLabel("", lines: 0)
   private let icon = NativeIcon(symbol: "brain", tintColor: .secondaryLabel)
@@ -244,7 +239,6 @@ final class TranscriptRoutingFace: TranscriptFlippedView {
     return bottom + Theme.Spacing.small
   }
 }
-
 enum RoutingText {
   static func label() -> NativeLabel { NativeLabel("", lines: 1) }
   static func set(_ label: NativeLabel, _ text: NSAttributedString, spoken: String? = nil) {
@@ -264,7 +258,6 @@ enum RoutingText {
     (style.environment.values ?? NativeViewContext()).font(.callout)
   }
 }
-
 final class TranscriptRoutingTask: TranscriptFlippedView {
   private let title = RoutingText.label()
   private let agent = RoutingText.label()
@@ -325,7 +318,6 @@ final class TranscriptRoutingTask: TranscriptFlippedView {
     return rationale.frame.maxY
   }
 }
-
 final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlashRow {
   let style: TranscriptNativeTextStyle
   private let isExpandedState: (String) -> Bool
@@ -467,7 +459,6 @@ final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlas
     toggle.frame = frame(0, total)
   }
 }
-
 extension TranscriptTableRow {
   var sideQuestion: Row? {
     guard case .segment(let entry) = content, case .item(.activity(let row)) = entry.segment,
@@ -476,7 +467,6 @@ extension TranscriptTableRow {
     return row
   }
 }
-
 private struct SideQuestionRichAnswer: TranscriptTablePieceContent {
   let source: String
   let width: CGFloat
@@ -485,7 +475,6 @@ private struct SideQuestionRichAnswer: TranscriptTablePieceContent {
     MarkdownView(source).reusing(previous, in: values() ?? NativeViewContext())
   }
 }
-
 final class TranscriptSideQuestionCard: TranscriptFlippedView {
   fileprivate let style: TranscriptNativeTextStyle
   private let stripe = NativeView(frame: .zero)
@@ -502,15 +491,13 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
   fileprivate let rich = TranscriptHostedContent()
   fileprivate var richSource: String?
   fileprivate var richWidth: CGFloat = 0
+  private let hostObserver = TranscriptObservation()
   #if os(macOS)
     fileprivate var answer: MacSentMessageBody?
-    fileprivate var observing = false
   #else
     fileprivate let environment: TranscriptCollectionRowEnvironment
     fileprivate let prose: TranscriptSecondaryProse
-    fileprivate var watch: Task<Void, Never>?
   #endif
-
   init(style: TranscriptNativeTextStyle) {
     self.style = style
     #if os(iOS)
@@ -585,7 +572,23 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
     }
     values.conversationActions.openSideChat?(row)
   }
-  override func attachmentChanged() { handleAttachmentChanged() }
+  override func attachmentChanged() {
+    updateAttachmentEnvironment()
+    observeHost()
+  }
+  private func observeHost() {
+    guard !hostObserver.isActive, isAttachedToWindow else { return }
+    let hidden = hostObserver.track {
+      style.environment.values?.conversationActions.openSideChat == nil
+    } onChange: { [weak self] in
+      self?.observeHost()
+    }
+    if let row, hidden != openTab.isHidden {
+      let previous = height
+      show(row, width: cardWidth)
+      if height != previous { changed?() }
+    }
+  }
   fileprivate func showRichAnswer(
     _ source: String, width: CGFloat, values: @escaping @MainActor () -> NativeViewContext?
   ) {
@@ -633,7 +636,6 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
     stripe.frame = CGRect(x: rtl ? max(0, cardWidth - line) : 0, y: 0, width: line, height: height)
   }
 }
-
 #if os(macOS)
   extension RoutingText {
     static func paragraph() -> RoutingParagraph {
@@ -650,7 +652,6 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       return ceil(view.cell?.cellSize(forBounds: bounds).height ?? view.intrinsicContentSize.height)
     }
   }
-
   extension TranscriptSystemNoticeCell {
     convenience init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds) {
       self.init(
@@ -697,7 +698,6 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
         .fill()
     }
   }
-
   extension TranscriptSideQuestionCard: MacActivityDisclosure {
     fileprivate static func makeOpenTabButton() -> MacPressButton {
       let button = MacPressButton(frame: .zero)
@@ -714,25 +714,7 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       question.textField.abortEditing()
       openTab.cancelPress()
     }
-    fileprivate func handleAttachmentChanged() { observeHost() }
-    private func observeHost() {
-      guard !observing, isAttachedToWindow else { return }
-      observing = true
-      let hidden = withObservationTracking {
-        style.environment.values?.conversationActions.openSideChat == nil
-      } onChange: { [weak self] in
-        Task { @MainActor in
-          guard let self else { return }
-          self.observing = false
-          self.observeHost()
-        }
-      }
-      if let row, hidden != openTab.isHidden {
-        let previous = height
-        show(row, width: cardWidth)
-        if height != previous { changed?() }
-      }
-    }
+    fileprivate func updateAttachmentEnvironment() {}
     fileprivate func updateAnswer(_ source: String?) {
       guard let source else {
         clearAnswer()
@@ -788,7 +770,6 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       ceil(view.sizeThatFits(CGSize(width: max(1, width), height: .greatestFiniteMagnitude)).height)
     }
   }
-
   extension TranscriptSystemNoticeCell {
     convenience init(style: TranscriptCollectionTextStyle, disclosures: TranscriptDisclosures) {
       self.init(
@@ -834,7 +815,6 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
     }
     fileprivate func removeDetail() { detachView(&detail) }
   }
-
   extension TranscriptSideQuestionCard {
     fileprivate static func makeOpenTabButton() -> TouchPrimaryActionButton {
       let button = TouchPrimaryActionButton(type: .system)
@@ -848,22 +828,7 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       openTab.cancelTracking(with: nil)
       question.textView.selectedRange = NSRange(location: 0, length: 0)
     }
-    fileprivate func handleAttachmentChanged() {
-      environment.setMounted(isAttachedToWindow)
-      watch?.cancel()
-      watch = nil
-      guard isAttachedToWindow else { return }
-      let source = style.environment
-      watch = Task { [weak self] in
-        for await canOpen in Observations({ source.values?.conversationActions.openSideChat != nil }
-        ) {
-          guard !Task.isCancelled, let self, let row else { return }
-          guard openTab.isHidden == canOpen, let values = source.unobservedValues else { continue }
-          configureAppearance(row, values: values, canOpen: canOpen)
-          resized()
-        }
-      }
-    }
+    fileprivate func updateAttachmentEnvironment() { environment.setMounted(isAttachedToWindow) }
     fileprivate func updateAnswer(_ source: String?) { if source == nil { clearAnswer() } }
     fileprivate func placeAnswer(at origin: CGPoint, width: CGFloat) -> CGFloat? {
       guard let source = row?.activity?.detail("answer") else {
@@ -883,7 +848,6 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       closeRichAnswer()
     }
   }
-
   final class TranscriptCollectionSideQuestion: TranscriptNativeCellView, TranscriptFlashRow {
     let style: TranscriptCollectionTextStyle
     private let card: TranscriptSideQuestionCard

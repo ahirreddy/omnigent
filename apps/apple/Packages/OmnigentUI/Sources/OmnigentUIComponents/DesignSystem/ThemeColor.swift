@@ -8,7 +8,6 @@ import Synchronization
 #else
   public import UIKit
 #endif
-
 /// Theme color resolved at render time from the active theme and color scheme.
 nonisolated public struct ThemeColor: Hashable, Sendable {
   enum Role: Hashable, Sendable {
@@ -348,10 +347,7 @@ nonisolated extension NativeColor {
         red: value.redComponent, green: value.greenComponent, blue: value.blueComponent,
         opacity: value.alphaComponent)
     #else
-      var red: CGFloat = 0
-      var green: CGFloat = 0
-      var blue: CGFloat = 0
-      var alpha: CGFloat = 0
+      var (red, green, blue, alpha): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
       guard unsafe getRed(&red, green: &green, blue: &blue, alpha: &alpha) else {
         return Components(red: 0, green: 0, blue: 0, opacity: cgColor.alpha)
       }
@@ -393,8 +389,7 @@ nonisolated public struct CustomTheme: Codable, Hashable, Sendable {
   }
   /// Generates an ``OmnigentTheme`` (`id == "custom"`) from these settings.
   public func theme() -> OmnigentTheme {
-    let base = OmnigentTheme.named(basePalette)
-    let contrast = max(0, min(100, contrast)) / 100
+    let (base, contrast) = (OmnigentTheme.named(basePalette), max(0, min(100, contrast)) / 100)
     let lightBackground = RGB.mix(RGB(hex: tint), RGB(hex: "#fffdff"), 0.79 - contrast * 0.15)
     let darkBackground = RGB(hex: darkTint)
     let lightCard = RGB.mix(lightBackground, RGB(hex: "#ffffff"), 0.72 + contrast * 0.16)
@@ -455,8 +450,7 @@ nonisolated public enum TerminalThemePreference: String, Hashable, Sendable, Cas
   }
 }
 /// Device-local appearance preferences stored in `UserDefaults` under web-compatible keys.
-@Observable
-public final class ThemePreferences {
+@Observable public final class ThemePreferences {
   /// Mode preference key (`web-theme`).
   public static let modeKey = "web-theme"
   /// Palette ID key (`omnigent:ui-theme-palette`, JSON string; removed for `omni`).
@@ -569,8 +563,8 @@ public final class ThemePreferences {
       defaults.removeObject(forKey: Self.paletteKey)
       return
     }
-    let escaped = paletteID.replacingOccurrences(of: "\\", with: "\\\\")
-      .replacingOccurrences(of: "\"", with: "\\\"")
+    let escaped = paletteID.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(
+      of: "\"", with: "\\\"")
     defaults.set("\"\(escaped)\"", forKey: Self.paletteKey)
   }
   private func writeCustom() {
@@ -600,8 +594,7 @@ public struct ThemeSettingsView: SettingsContent {
   }
   /// Builds the appearance and theme settings column.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let column = SettingsColumn(in: context)
-    let settings = NativeValue.constant(preferences)
+    let (column, settings) = (SettingsColumn(in: context), NativeValue.constant(preferences))
     let mode = column.choice(
       "Mode", detail: "Follow your system, or force light or dark.",
       identifier: "settings.appearance", selection: settings.mode, segmented: true,
@@ -726,8 +719,7 @@ final class ThemeColorControlsView: NativeSlot {
     fileprivate let palettePicker = UIButton(configuration: .plain())
     fileprivate let (accentWell, tintWell) = (UIColorWell(), UIColorWell())
     fileprivate let contrastSlider = UISlider()
-    fileprivate var displayedPalette: String?
-    fileprivate var menuThemes: [OmnigentTheme] = []
+    fileprivate var (displayedPalette, menuThemes): (String?, [OmnigentTheme]) = (nil, [])
   #endif
   init(_ theme: ThemeSettingsView, in context: NativeViewContext) {
     (self.theme, self.context) = (theme, context)
@@ -804,8 +796,8 @@ final class ThemeColorControlsView: NativeSlot {
       SettingsSwitchRow(
         title: "Translucent sidebars",
         detail: "Lets the canvas show through the conversation and workspace rails.",
-        identifier: "settings.translucent-sidebar",
-        isOn: theme.customBinding(\.translucentSidebar)), in: context)
+        identifier: "settings.translucent-sidebar", isOn: theme.customBinding(\.translucentSidebar)),
+      in: context)
     invalidateMeasurement()
   }
 }
@@ -898,8 +890,8 @@ enum ThemeSwatch {
     ) {
       self.onSelect = onSelect
       guard
-        self.choices != choices || self.selection != selection
-          || scheme != environment.colorScheme || rtl != environment.isRightToLeft
+        self.choices != choices || self.selection != selection || scheme != environment.colorScheme
+          || rtl != environment.isRightToLeft
       else { return }
       (self.choices, self.selection, scheme, rtl, needsMenu) = (
         choices, selection, environment.colorScheme, environment.isRightToLeft, true

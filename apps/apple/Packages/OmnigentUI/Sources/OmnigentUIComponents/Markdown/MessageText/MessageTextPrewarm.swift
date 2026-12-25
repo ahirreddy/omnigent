@@ -9,19 +9,18 @@ import Synchronization
 
 nonisolated extension MessageTextTypesetMath {
   func cachedInlineMath(for spans: [String], bodySize: CGFloat) -> [String: RenderedRichBlock] {
-    Dictionary(uniqueKeysWithValues: spans.compactMap { tex in
-      image(for: RichBlockRequest(kind: .math(display: false, size: bodySize), source: tex))
-        .map { (tex, $0) }
-    })
+    Dictionary(
+      uniqueKeysWithValues: spans.compactMap { tex in
+        image(for: RichBlockRequest(kind: .math(display: false, size: bodySize), source: tex))
+          .map { (tex, $0) }
+      })
   }
 }
-
 nonisolated private struct MessageTextPrewarmStore: Sendable {
   let documents: MessageTextDocuments
   let rasters: MessageTextRasters
   let sizes: MessageTextSizes
   static let defaultWorkers = min(3, max(1, ProcessInfo.processInfo.activeProcessorCount / 3))
-
   func rasterizeIfNeeded(
     _ document: MessageTextDocument, width: CGFloat, scale: CGFloat, style: MessageTextRasterStyle
   ) {
@@ -31,7 +30,6 @@ nonisolated private struct MessageTextPrewarmStore: Sendable {
     rasters.store(raster, for: key)
     sizes.store(raster.size, document: document.serial, width: width)
   }
-
   func prepareDocument(
     text: String, piece: MessageTextPiece, blocks: [MarkdownBlock], palette: MessageTextPalette,
     draws: Bool, separatesTable: Bool = false, postBuild: (MessageTextDocument) -> Void = { _ in }
@@ -51,7 +49,6 @@ nonisolated private struct MessageTextPrewarmStore: Sendable {
     }
   }
 }
-
 nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
   private struct State {
     var context: Context?
@@ -66,7 +63,6 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
     var workers = 0
     var offeredWorkers = 0
     var generation = 0
-
     mutating func request(_ text: String, at position: Double, limit: Int) {
       if running.contains(text) {
         requestedWhileRunning[text] = position
@@ -78,12 +74,10 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
       }
     }
   }
-
   private let limit: Int
   private let workerLimit: Int
   private let state = Mutex(State())
   private let prepare: @Sendable (String, _ wanted: Bool, Context) -> Void
-
   init(
     limit: Int, workers: Int = 1,
     prepare: @escaping @Sendable (String, _ wanted: Bool, Context) -> Void
@@ -91,7 +85,6 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
     (self.limit, workerLimit) = (limit, max(1, workers))
     self.prepare = prepare
   }
-
   var context: Context? { state.withLock { $0.context } }
   var pendingTexts: [String] {
     state.withLock { state in
@@ -101,7 +94,6 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
       }.map(\.text) + state.pending
     }
   }
-
   func setContext(_ context: Context, isSame: (Context) -> Bool) {
     run(
       state.withLock { state in
@@ -111,7 +103,6 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
         return claimWorkers(&state)
       })
   }
-
   func offer(_ text: String) {
     run(
       state.withLock { state in
@@ -123,7 +114,6 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
         return claimWorkers(&state)
       })
   }
-
   func prioritize(_ texts: [String], at positions: [Double], recheck: Bool = false) {
     guard !texts.isEmpty else { return }
     run(
@@ -134,21 +124,13 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
         return state.context == nil ? 0 : claimWorkers(&state)
       })
   }
-
-  func prioritize(_ texts: [String]) {
-    let base = state.withLock { $0.focus }
-    prioritize(texts, at: texts.indices.map { base + Double($0) })
-  }
-
   func focus(at position: Double, direction: Int) {
     state.withLock { ($0.focus, $0.direction) = (position, direction) }
   }
-
   private static func distance(_ position: Double, _ focus: Double, _ direction: Int) -> Double {
     let offset = (position - focus) * Double(direction == 0 ? 1 : direction)
     return direction == 0 ? abs(offset) : (offset >= 0 ? offset : -offset * 3)
   }
-
   private func claimWorkers(_ state: inout State) -> Int {
     let offered = !state.pending.isEmpty && state.offeredWorkers == 0 ? 1 : 0
     let start = min(workerLimit - state.workers, state.wanted.count + offered)
@@ -156,9 +138,7 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
     state.workers += start
     return start
   }
-
   private func run(_ workers: Int) { for _ in 0..<workers { runNext() } }
-
   private func runNext() {
     guard let work = next() else { return }
     Task.detached(priority: work.wanted ? .userInitiated : .utility) { [self] in
@@ -167,7 +147,6 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
       runNext()
     }
   }
-
   private func next() -> (text: String, wanted: Bool, context: Context, generation: Int)? {
     state.withLock { state in
       guard let context = state.context else {
@@ -175,10 +154,11 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
         return nil
       }
       if !state.wanted.isEmpty {
-        let best = state.wanted.indices.min {
-          Self.distance(state.wanted[$0].position, state.focus, state.direction)
-            < Self.distance(state.wanted[$1].position, state.focus, state.direction)
-        } ?? 0
+        let best =
+          state.wanted.indices.min {
+            Self.distance(state.wanted[$0].position, state.focus, state.direction)
+              < Self.distance(state.wanted[$1].position, state.focus, state.direction)
+          } ?? 0
         let text = state.wanted.remove(at: best).text
         state.running.insert(text)
         return (text, true, context, state.generation)
@@ -194,62 +174,57 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
       return nil
     }
   }
-
   private func finish(_ text: String, wanted: Bool, generation: Int) {
     state.withLock { state in
       state.running.remove(text)
       if !wanted { state.offeredWorkers -= 1 }
       if let position = state.requestedWhileRunning.removeValue(forKey: text),
         !wanted || generation != state.generation
-      { state.request(text, at: position, limit: limit) }
+      {
+        state.request(text, at: position, limit: limit)
+      }
       guard generation == state.generation else { return }
       if state.done.count >= limit * 4 { state.done = [:] }
       state.done[text] = wanted || state.done[text] == true
     }
   }
 }
-
 #if os(macOS)
   nonisolated final class MessageTextPreparedLayout: @unchecked Sendable {
     let storage: NSTextContentStorage
     let manager: NSTextLayoutManager
     let container: NSTextContainer
     let width: CGFloat
-    static let unlimitedHeight = MessageTextKit2.unlimitedHeight
-
     init(text: NSAttributedString, width: CGFloat) {
       let stack = MessageTextKit2.makeStack(text: text, width: width)
-      (storage, manager, container, self.width) = (stack.storage, stack.manager, stack.container, width)
+      (storage, manager, container, self.width) = (
+        stack.storage, stack.manager, stack.container, width
+      )
       manager.ensureLayout(for: manager.documentRange)
     }
   }
-
   nonisolated final class MessageTextPrewarm: Sendable {
     static let shared = MessageTextPrewarm(limit: 256, documents: .shared)
     static let prompts = MessageTextPrewarm(limit: 64, documents: .shared, workers: 1)
-    static let isEnabled = enabled(in: .standard)
-    static func enabled(in defaults: UserDefaults) -> Bool {
+    static let isEnabled: Bool = {
       let key = "omnigent:message-text-prewarm"
-      return defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
-    }
-
+      return UserDefaults.standard.object(forKey: key) == nil
+        || UserDefaults.standard.bool(forKey: key)
+    }()
     struct Context: Sendable {
       var palette: MessageTextPalette
       var width: CGFloat
       var scale: CGFloat = 0
       var raster: MessageTextRasterStyle?
     }
-
     static let workers: Int = {
       let asked = UserDefaults.standard.integer(forKey: "omnigent:message-text-prewarm-workers")
       return asked > 0 ? asked : MessageTextPrewarmStore.defaultWorkers
     }()
-
     private let store: MessageTextPrewarmStore
     private let queue: MessageTextPrewarmQueue<Context>
     private let drawing = DispatchQueue(label: "omnigent.message-text.raster", qos: .utility)
     private let drawingKeys = Mutex<Set<MessageTextRasterKey>>([])
-
     init(
       limit: Int, documents: MessageTextDocuments? = nil, rasters: MessageTextRasters = .shared,
       sizes: MessageTextSizes = .shared, workers: Int = MessageTextPrewarm.workers
@@ -280,7 +255,6 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
         }
       }
     }
-
     func note(
       palette: MessageTextPalette, width: CGFloat, scale: CGFloat = 0,
       raster: MessageTextRasterStyle? = nil
@@ -290,12 +264,10 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
           && (raster == nil || ($0.raster != nil && $0.scale == scale))
       }
     }
-
     func offer(_ text: String) { queue.offer(text) }
     func prioritize(_ texts: [String], at positions: [Double]) {
       queue.prioritize(texts, at: positions, recheck: true)
     }
-    func prioritize(_ texts: [String]) { queue.prioritize(texts) }
     func focus(at position: Double, direction: Int) {
       queue.focus(at: position, direction: direction)
     }
@@ -305,7 +277,6 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
     func takeDocument(for key: MessageTextDocumentKey) -> MessageTextDocument? {
       store.documents.cached(key)
     }
-
     func draw(
       _ document: MessageTextDocument, width: CGFloat, scale: CGFloat,
       style: MessageTextRasterStyle, ifNeeded: (@Sendable () -> Bool)? = nil
@@ -326,7 +297,6 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
     static let answers = MessageTextRunPrewarm(limit: 256, workers: workers)
     static let prompts = MessageTextRunPrewarm(limit: 64, workers: 1)
     static let workers = MessageTextPrewarmStore.defaultWorkers
-
     struct Context: Sendable {
       var palette: MessageTextPalette
       var width: CGFloat
@@ -335,9 +305,7 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
       var wrapsCode = true
       var separatesWideTables = false
     }
-
     private let queue: MessageTextPrewarmQueue<Context>
-
     init(
       limit: Int, workers: Int, documents: MessageTextDocuments = .shared,
       rasters: MessageTextRasters = .shared, sizes: MessageTextSizes = .shared
@@ -349,7 +317,9 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
         guard split.cited.isEmpty else { return }
         if context.separatesWideTables, let minimum = split.inlineTable?.width,
           minimum > context.width + 0.5, let narrow = split.separatingTable(ramp: ramp)
-        { split = narrow }
+        {
+          split = narrow
+        }
         for piece in split.separatesTable ? Array(split.pieces.reversed()) : split.pieces {
           guard case .text(let blocks) = piece.content else { continue }
           if split.separatesTable, piece.id != 0,
@@ -357,12 +327,15 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
               && blocks.allSatisfy {
                 MessageTextSplit.drawsAsText($0, ramp: ramp, separatesControls: true)
               })
-          { continue }
+          {
+            continue
+          }
           let document = store.prepareDocument(
             text: text, piece: piece, blocks: blocks, palette: context.palette, draws: draws,
             separatesTable: split.separatesTable)
-          if draws && !document.run.needsHorizontalScroll(
-            width: context.width, wrapsCode: context.wrapsCode)
+          if draws
+            && !document.run.needsHorizontalScroll(
+              width: context.width, wrapsCode: context.wrapsCode)
           {
             store.rasterizeIfNeeded(
               document, width: context.width, scale: context.scale, style: context.raster)
@@ -374,7 +347,6 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
         }
       }
     }
-
     func note(_ context: Context) {
       queue.setContext(context) {
         $0.width == context.width && $0.scale == context.scale
@@ -382,7 +354,6 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
           && $0.separatesWideTables == context.separatesWideTables
       }
     }
-
     func offer(_ text: String) { queue.offer(text) }
     func prioritize(_ texts: [String], at positions: [Double]) {
       queue.prioritize(texts, at: positions, recheck: true)
@@ -391,9 +362,7 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
       queue.focus(at: position, direction: direction)
     }
     var context: Context? { queue.context }
-    var pendingTexts: [String] { queue.pendingTexts }
   }
-
   nonisolated extension MessageTextSize {
     static func measure(_ run: MessageTextRun, width: CGFloat) -> Self {
       let stack = MessageTextKit2.makeStack(text: run.text(for: width), width: width)
@@ -402,11 +371,9 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
       }
     }
   }
-
   nonisolated final class MessageTextRunRedraws: Sendable {
     static let shared = MessageTextRunRedraws(workers: MessageTextRunPrewarm.workers)
     typealias Landed = @MainActor @Sendable (MessageTextRaster) -> Void
-
     private struct Request: Sendable {
       var document: MessageTextDocument
       var style: MessageTextRasterStyle
@@ -419,17 +386,14 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
       var focus: Double = 0
       var workers = 0
     }
-
     private let workerLimit: Int
     private let store: MessageTextPrewarmStore
     private let state = Mutex(State())
-
     init(workers: Int, rasters: MessageTextRasters = .shared, sizes: MessageTextSizes = .shared) {
       (workerLimit, store) = (
         max(0, workers), MessageTextPrewarmStore(documents: .shared, rasters: rasters, sizes: sizes)
       )
     }
-
     func draw(
       _ document: MessageTextDocument, as key: MessageTextRasterKey,
       style: MessageTextRasterStyle, at position: Double, landed: @escaping Landed
@@ -456,16 +420,7 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
       }
       if starts { startWorker() }
     }
-
     func focus(at position: Double) { state.withLock { $0.focus = position } }
-    var waitingKeys: [MessageTextRasterKey] {
-      state.withLock { state in
-        state.waiting.sorted {
-          abs($0.value.position - state.focus) < abs($1.value.position - state.focus)
-        }.map(\.key)
-      }
-    }
-
     private func startWorker() {
       Task.detached(priority: .userInitiated) { [self] in
         while let (key, request) = next() {
@@ -482,7 +437,6 @@ nonisolated final class MessageTextPrewarmQueue<Context: Sendable>: Sendable {
         }
       }
     }
-
     private func next() -> (MessageTextRasterKey, Request)? {
       state.withLock { state in
         guard

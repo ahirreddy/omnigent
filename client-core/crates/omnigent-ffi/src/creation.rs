@@ -125,21 +125,23 @@ impl SandboxTarget {
     }
 }
 
-bidi_struct_from!(core::CreationHost, CreationHost {
-    same: [host_id, name, status, sandbox_provider],
-    pre_b(h): { is_available: h.is_available() },
-    to_b(h): { configured_harnesses: h.configured_harnesses.map(harness_statuses) },
-    to_a(h): { configured_harnesses: h.configured_harnesses.map(harness_map) },
-});
-bidi_struct_from!(core::CreationAgent, CreationAgent {
-    same: [id, name, harness, description, builtin, mine, changed_at],
-    pre_b(a): {
-        harness_id: a.harness_id(), harness_label: a.harness_label(),
-        supports_creation: a.supports_creation(), supports_model_preview: a.supports_model_preview(),
-        picker_section: a.picker_section(), is_primary_harness: a.is_primary_harness(),
-        picker_rank: u32_of(a.picker_rank()),
-    },
-});
+bidi_struct_from! {
+    core::CreationHost, CreationHost {
+        same: [host_id, name, status, sandbox_provider],
+        pre_b(h): { is_available: h.is_available() },
+        to_b(h): { configured_harnesses: h.configured_harnesses.map(harness_statuses) },
+        to_a(h): { configured_harnesses: h.configured_harnesses.map(harness_map) },
+    };
+    core::CreationAgent, CreationAgent {
+        same: [id, name, harness, description, builtin, mine, changed_at],
+        pre_b(a): {
+            harness_id: a.harness_id(), harness_label: a.harness_label(),
+            supports_creation: a.supports_creation(), supports_model_preview: a.supports_model_preview(),
+            picker_section: a.picker_section(), is_primary_harness: a.is_primary_harness(),
+            picker_rank: u32_of(a.picker_rank()),
+        },
+    };
+}
 
 macro_rules! cap_fields {
     ($src:ident => $($dst:ident)::+ { vars: [$($v:ident),* $(,)?], $($extra:tt)* }) => {
@@ -151,13 +153,10 @@ macro_rules! cap_fields {
                 github_connection, fork_workspaces, agent_detail, smart_routing,
                 sibling_sessions, mcp_registry, default_agent_name, restrict_to_agent_names,
             ],
-            vars: [$($v),*],
-            set: { $($extra)* },
+            vars: [$($v),*], set: { $($extra)* },
         })
     };
-    ($src:ident => $($dst:ident)::+ { $($extra:tt)* }) => {
-        cap_fields!($src => $($dst)::+ { vars: [], $($extra)* })
-    };
+    ($src:ident => $($dst:ident)::+ { $($extra:tt)* }) => { cap_fields!($src => $($dst)::+ { vars: [], $($extra)* }) };
 }
 
 impl From<core::CreationCatalog> for CreationCatalog {
@@ -177,59 +176,57 @@ impl From<core::CreationCatalog> for CreationCatalog {
 
 impl From<CreationCatalog> for core::CreationCatalog {
     fn from(c: CreationCatalog) -> Self {
-        let capabilities = cap_fields!(c => core::CreationCapabilities {
-            sandbox_moves: core::SandboxMoves {
-                enabled: c.move_to_managed_sandbox,
-                providers: c.session_move_providers,
-            },
-            sibling_destinations: c.sibling_session_destinations.unwrap_or_default(),
-            automation_notice: c.automation_sandbox_notice,
-        });
         Self {
             hosts: map_vec(c.hosts),
             agents: map_vec(c.agents),
-            capabilities,
+            capabilities: cap_fields!(c => core::CreationCapabilities {
+                sandbox_moves: core::SandboxMoves {
+                    enabled: c.move_to_managed_sandbox,
+                    providers: c.session_move_providers,
+                },
+                sibling_destinations: c.sibling_session_destinations.unwrap_or_default(),
+                automation_notice: c.automation_sandbox_notice,
+            }),
         }
     }
 }
 
-struct_from!(core::CreationReceipt => CreationReceipt { same: [session_id], opt_into: [summary] });
-struct_from!(core_create::CreatedSession => CreatedSession { into: [receipt, first_message] });
-struct_from!(sandbox_core::SandboxModelPreview => SandboxModelPreview {
-    same: [configured, status, error], vec_into: [models],
-});
-struct_from!(fork_core::ForkedSession => ForkedSession { into: [receipt, launch] });
-struct_from!(fork_core::ForkPlan => ForkPlan {
-    same: [
-        agent_id, directory, host_id, start_unavailable_reason, hosts, offers_sandbox,
-        is_coding, source_sandbox_provider,
-    ],
-    vec_into: [agents],
-});
-struct_from!(fork_core::ForkModelCatalog => ForkModelCatalog {
-    same: [selected_model, selected_effort, default_efforts, notice, blocked_reason],
-    vec_into: [models],
-});
-struct_from!(omnigent_core::events::MessageSent => MessageSent {
-    same: [draft],
-    set(s): { queued: s.submission.queued, item_id: s.submission.item_id, pending_id: s.submission.pending_id },
-});
-enum_from!(core_create::FirstMessage => FirstMessage {
-    S::Sent(sent) => Self::Sent { sent: sent.into() },
-    S::Failed(error) => Self::Failed { error: error.into() },
-});
-enum_from!(fork_core::RunnerLaunch => RunnerLaunch {
-    unit: [NotRequested],
-    S::Launched { runner_id } => Self::Launched { runner_id },
-    S::Failed(error) => Self::Failed { error: error.into() },
-});
-struct_from!(sandbox_core::ForkSandboxDefaults => ForkSandboxDefaults {
-    same: [profile, branch_check_error],
-    set(d): {
-        repos: d.repos.repos,
-        notes: d.repos.notes.into_iter().map(|(url, note)| SandboxRepoNote { url, note }).collect(),
-    },
-});
+struct_from! {
+    core::CreationReceipt => CreationReceipt { same: [session_id], opt_into: [summary] };
+    core_create::CreatedSession => CreatedSession { into: [receipt, first_message] };
+    sandbox_core::SandboxModelPreview => SandboxModelPreview { same: [configured, status, error], vec_into: [models] };
+    fork_core::ForkedSession => ForkedSession { into: [receipt, launch] };
+    fork_core::ForkPlan => ForkPlan {
+        same: [agent_id, directory, host_id, start_unavailable_reason, hosts, offers_sandbox, is_coding, source_sandbox_provider],
+        vec_into: [agents],
+    };
+    fork_core::ForkModelCatalog => ForkModelCatalog {
+        same: [selected_model, selected_effort, default_efforts, notice, blocked_reason], vec_into: [models],
+    };
+    omnigent_core::events::MessageSent => MessageSent {
+        same: [draft],
+        set(s): { queued: s.submission.queued, item_id: s.submission.item_id, pending_id: s.submission.pending_id },
+    };
+    sandbox_core::ForkSandboxDefaults => ForkSandboxDefaults {
+        same: [profile, branch_check_error],
+        set(d): {
+            repos: d.repos.repos,
+            notes: d.repos.notes.into_iter().map(|(url, note)| SandboxRepoNote { url, note }).collect(),
+        },
+    };
+}
+
+enum_from! {
+    core_create::FirstMessage => FirstMessage {
+        S::Sent(sent) => Self::Sent { sent: sent.into() },
+        S::Failed(error) => Self::Failed { error: error.into() },
+    };
+    fork_core::RunnerLaunch => RunnerLaunch {
+        unit: [NotRequested],
+        S::Launched { runner_id } => Self::Launched { runner_id },
+        S::Failed(error) => Self::Failed { error: error.into() },
+    };
+}
 
 impl From<ForkRequest> for fork_core::ForkRequest {
     fn from(r: ForkRequest) -> Self {

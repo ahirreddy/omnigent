@@ -19,8 +19,9 @@ use crate::events::{
 use crate::host::{ConnectionFailure, SocketEnd, SocketMessage};
 use crate::sessions::SessionListChange;
 use crate::test_support::{
-    HEARTBEAT, Harness, LOCAL_SERVER, RECORDED_SESSION as SESSION, Recorder, TempFolder, connected,
-    event_stream_head, fixture, json, offline_failure, phases, rows_from,
+    HEARTBEAT, Harness, LOCAL_SERVER, RECORDED_SESSION as SESSION, Recorder, TempFolder, asserts,
+    call, chk, connected, eqs, event_stream_head, events_of, fixture, has_event, json,
+    offline_failure, phases, rows_from,
 };
 use crate::transcript::RowRole;
 
@@ -62,10 +63,7 @@ fn items_page(frames: &[Value]) -> String {
 #[test]
 fn connect_stream_turn_stall_reconnect_and_unauthorized() {
     let mut h = connected();
-    assert!(matches!(
-        phases(&h.events.all()).last(),
-        Some(ConnectionPhase::Connected { server }) if server.user_id == "local"
-    ));
+    chk! { phases(&h.events.all()).last() => Some(ConnectionPhase::Connected { server }) if server.user_id == "local"; }
 
     h.route_recorded_session(SESSION, EMPTY_ITEMS);
     h.core.open_session(SESSION.into());
@@ -104,20 +102,11 @@ fn connect_stream_turn_stall_reconnect_and_unauthorized() {
             }
         })
         .unwrap();
-    assert!(matches!(
-        all[..hydrated]
-            .iter()
-            .rev()
-            .find(|e| !matches!(e, CoreEvent::DecisionsChanged { .. })),
-        Some(CoreEvent::TranscriptChanged { .. })
-    ));
     let rows = rows_from(&all, SESSION);
     let visible: Vec<_> = rows.iter().filter(|r| !r.is_activity_only).collect();
-    assert_eq!(
-        (visible.len(), visible[0].role, visible[3].text.as_str()),
-        (4, RowRole::User, "The command printed fixture-hello.")
-    );
-    assert!(!all.iter().any(|e| matches!(e, CoreEvent::Error { .. })));
+    chk! { all[..hydrated].iter().rev().find(|e| !matches!(e, CoreEvent::DecisionsChanged { .. })) => Some(CoreEvent::TranscriptChanged { .. }); }
+    eqs! { (visible.len(), visible[0].role, visible[3].text.as_str()) => (4, RowRole::User, "The command printed fixture-hello."); }
+    assert!(!has_event! { all, CoreEvent::Error { .. } });
 
     h.advance(45_000);
     assert_eq!(handle.cancels.load(Ordering::SeqCst), 1);
@@ -127,15 +116,9 @@ fn connect_stream_turn_stall_reconnect_and_unauthorized() {
     sink2.response(401, Vec::new());
     sink2.finish(None);
     h.pump();
-    assert!(h.events.all().iter().any(|e| matches!(
-        e,
-        CoreEvent::ConnectionChanged {
-            phase: ConnectionPhase::SignInRequired {
-                reason: Some(_),
-                ..
-            }
-        }
-    )));
+    assert!(
+        has_event! { h.events.all(), CoreEvent::ConnectionChanged { phase: ConnectionPhase::SignInRequired { reason: Some(_), .. } } }
+    );
 }
 
 #[test]
@@ -145,13 +128,7 @@ fn updates_socket_elicitation_badge_and_foreground() {
     sink.opened();
     h.advance(WATCH_COALESCE_MS);
     let watch: Value = serde_json::from_str(lock(&socket.sent).last().unwrap()).unwrap();
-    assert_eq!(
-        (
-            watch["type"].as_str(),
-            watch["session_ids"].as_array().unwrap().len()
-        ),
-        (Some("watch"), 3)
-    );
+    eqs! { (watch["type"].as_str(), watch["session_ids"].as_array().unwrap().len()) => (Some("watch"), 3); }
 
     h.events.take();
     sink.message(SocketMessage::Text(
@@ -159,13 +136,10 @@ fn updates_socket_elicitation_badge_and_foreground() {
     ));
     h.pump();
     let ev = h.events.take();
-    assert!(
-        ev.contains(&CoreEvent::UnknownUpdate {
-            frame_type: "mystery".into()
-        }) && ev.contains(&CoreEvent::UpdatesLinkChanged {
-            state: LinkState::Live
-        })
-    );
+    asserts! {
+        ev.contains(&CoreEvent::UnknownUpdate { frame_type: "mystery".into() });
+        ev.contains(&CoreEvent::UpdatesLinkChanged { state: LinkState::Live });
+    }
 
     h.core.set_notifications_allowed(true);
     h.pump();
@@ -181,15 +155,13 @@ fn updates_socket_elicitation_badge_and_foreground() {
     ));
     h.pump();
     let ev = h.events.take();
-    assert!(ev.iter().any(|e| matches!(e, CoreEvent::Notification { notification } if notification.kind == NotificationKind::Approval)));
-    assert!(ev.iter().any(|e| matches!(e, CoreEvent::BadgeChanged { session_ids } if session_ids == &["asking".to_owned()])));
     h.core.set_view(Some("asking".into()), true);
     h.pump();
-    assert!(
-        h.events.take().iter().any(
-            |e| matches!(e, CoreEvent::BadgeChanged { session_ids } if session_ids.is_empty())
-        )
-    );
+    asserts! {
+        has_event! { ev, CoreEvent::Notification { notification } if notification.kind == NotificationKind::Approval };
+        has_event! { ev, CoreEvent::BadgeChanged { session_ids } if session_ids == &["asking".to_owned()] };
+        has_event! { h.events.take(), CoreEvent::BadgeChanged { session_ids } if session_ids.is_empty() };
+    }
 
     h.route_recorded_session(SESSION, EMPTY_ITEMS);
     h.open_live(SESSION);
@@ -202,10 +174,7 @@ fn updates_socket_elicitation_badge_and_foreground() {
     let (sockets, streams) = (h.sockets.count(), h.streams.count());
     h.core.foreground();
     h.pump();
-    assert_eq!(
-        (h.sockets.count(), h.streams.count()),
-        (sockets + 1, streams + 1)
-    );
+    eqs! { (h.sockets.count(), h.streams.count()) => (sockets + 1, streams + 1); }
 }
 
 #[test]
@@ -255,28 +224,15 @@ fn older_history_side_effects_and_demo() {
     }
     h.pump();
     let ev = h.events.take();
-    assert!(ev.iter().any(|e| matches!(e, CoreEvent::ChangedFiles { update: ChangedFilesUpdate::Loaded(f), .. } if f[0].path == "src/a.rs")));
-    assert!(ev.iter().any(|e| matches!(e, CoreEvent::SessionJournalAppended { entry: Some(entry), .. } if entry.id == "p1")));
-    assert_eq!(
-        ev.iter()
-            .filter(|e| matches!(e, CoreEvent::BrowserActionRequested { .. }))
-            .count(),
-        1
-    );
+    asserts! {
+        has_event! { ev, CoreEvent::ChangedFiles { update: ChangedFilesUpdate::Loaded(f), .. } if f[0].path == "src/a.rs" };
+        has_event! { ev, CoreEvent::SessionJournalAppended { entry: Some(entry), .. } if entry.id == "p1" };
+    }
+    eqs! { ev.iter().filter(|e| matches!(e, CoreEvent::BrowserActionRequested { .. })).count() => 1; }
 
     let mut demo = Harness::demo();
     demo.connect_to("").unwrap();
-    let first_id = demo
-        .events
-        .all()
-        .into_iter()
-        .find_map(|e| match e {
-            CoreEvent::SessionListChanged {
-                change: SessionListChange::Reset { sessions },
-            } => Some(sessions[0].id.clone()),
-            _ => None,
-        })
-        .unwrap();
+    let first_id = events_of! { demo.events.all(), CoreEvent::SessionListChanged { change: SessionListChange::Reset { sessions } } => sessions[0].id.clone() }.remove(0);
     demo.core.open_session(first_id.clone());
     demo.pump();
     assert_ne!(rows_from(&demo.events.all(), &first_id).len(), 0);
@@ -325,40 +281,16 @@ fn late_callbacks_reentrant_listener_shutdown_and_read_driver() {
         .store(h.core.subscribe(listener.clone()), Ordering::SeqCst);
     h.core.refresh_sessions();
     h.pump();
-    assert_eq!(
-        (
-            listener.seen.load(Ordering::SeqCst),
-            phases(&h.events.all()).pop()
-        ),
-        (1, Some(ConnectionPhase::Disconnected))
-    );
+    eqs! { (listener.seen.load(Ordering::SeqCst), phases(&h.events.all()).pop()) => (1, Some(ConnectionPhase::Disconnected)); }
 
     let mut h2 = live_session();
     let (_, handle, _) = h2.streams.last();
     let (_, _, socket) = h2.sockets.last();
     h2.core.shutdown();
     h2.pump();
-    assert_eq!(
-        (
-            handle.cancels.load(Ordering::SeqCst),
-            lock(&socket.closes).len()
-        ),
-        (1, 1)
-    );
-    assert!(
-        h2.call(|c| async move { c.mark_session_seen(SESSION.into()).await })
-            .is_err()
-    );
+    eqs! { (handle.cancels.load(Ordering::SeqCst), lock(&socket.closes).len()) => (1, 1); }
+    assert!(call! { h2, c => c.mark_session_seen(SESSION.into()).await }.is_err());
 
-    let unread = |events: &[CoreEvent]| -> Vec<Vec<String>> {
-        events
-            .iter()
-            .filter_map(|e| match e {
-                CoreEvent::UnreadChanged { session_ids } => Some(session_ids.clone()),
-                _ => None,
-            })
-            .collect()
-    };
     let folder = TempFolder::new("read-driver-device-marks");
     let launch = || {
         let mut h = Harness::with_cache(&folder.0);
@@ -367,8 +299,7 @@ fn late_callbacks_reentrant_listener_shutdown_and_read_driver() {
             "/v1/sessions",
             r#"{"object":"list","data":[{"id":"conv_a","status":"idle","title":"A","created_at":1,"updated_at":100,"permission_level":4}],"has_more":false}"#,
         );
-        h.call(|c| async move { c.connect(LOCAL_SERVER.into(), Some("local".into())).await })
-            .unwrap();
+        call! { h, c => c.connect(LOCAL_SERVER.into(), Some("local".into())).await }.unwrap();
         h
     };
     let mut first = launch();
@@ -377,20 +308,14 @@ fn late_callbacks_reentrant_listener_shutdown_and_read_driver() {
         "/v1/sessions/conv_a/read-state",
         json(500, r#"{"detail":"boom"}"#),
     );
-    first
-        .call(|c| async move { c.set_session_unread("conv_a".into(), true).await })
-        .unwrap();
+    call! { first, c => c.set_session_unread("conv_a".into(), true).await }.unwrap();
     first.core.set_view(Some("conv_a".into()), true);
     first.pump();
-    assert!(first.events.take().iter().any(|e| matches!(
-        e,
-        CoreEvent::Error {
-            scope: ErrorScope::Session { .. },
-            ..
-        }
-    )));
+    assert!(
+        has_event! { first.events.take(), CoreEvent::Error { scope: ErrorScope::Session { .. }, .. } }
+    );
     first.core.flush_message_cache();
     drop(first);
     let second = launch();
-    assert_eq!(unread(&second.events.take()), [["conv_a"]]);
+    eqs! { events_of! { second.events.take(), CoreEvent::UnreadChanged { session_ids } => session_ids.clone() } => [["conv_a"]]; }
 }

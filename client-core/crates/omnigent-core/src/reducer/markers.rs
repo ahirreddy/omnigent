@@ -5,6 +5,7 @@ use serde_json::{Map, Value};
 
 use super::presentation::{TITLE_CHARS, bounded};
 use super::state::{ActivityKind, DetailSection};
+use crate::macros::{pub_structs, str_table};
 use crate::session_journal::tasks::{journal_marker_id, todo_marker_id};
 
 pub(super) const JOURNAL_RESOURCE: &str = "journal";
@@ -12,18 +13,11 @@ pub(super) const JOURNAL_RESOURCE: &str = "journal";
 const NAMES_IN_A_LINE: usize = 3;
 pub(super) const MARKER_DETAIL: &str = "marker";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Marker {
-    pub(super) kind: ActivityKind,
-    /// How it leads ("Started", "Completed", ...), or a plan line's whole text.
-    pub(super) title: String,
-    /// The sub-agent's title or the task's name; empty for a plan line.
-    pub(super) summary: String,
-    /// `delegated` or `returned` for a sub-agent; the task's status, or `plan`.
-    pub(super) status: String,
-    pub(super) details: Vec<DetailSection>,
-    /// The line as one string, for copying and reading aloud.
-    pub(super) text: String,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub(super) struct Marker {
+        pub(super) kind: ActivityKind, pub(super) title: String, pub(super) summary: String,
+        pub(super) status: String, pub(super) details: Vec<DetailSection>, pub(super) text: String,
+    }
 }
 
 pub(super) fn marker(resource: &ResourceEventData) -> Option<Marker> {
@@ -32,8 +26,14 @@ pub(super) fn marker(resource: &ResourceEventData) -> Option<Marker> {
         .or_else(|| plan_marker(resource))
 }
 
-fn detail(id: &str, title: &str, text: &str, is_code: bool) -> Option<DetailSection> {
-    (!text.is_empty()).then(|| DetailSection::new(id, title, bounded(text, TITLE_CHARS), is_code))
+fn details(items: &[(&str, &str, &str, bool)]) -> Vec<DetailSection> {
+    items
+        .iter()
+        .filter(|(_, _, text, _)| !text.is_empty())
+        .map(|(id, title, text, is_code)| {
+            DetailSection::new(id, title, bounded(text, TITLE_CHARS), *is_code)
+        })
+        .collect()
 }
 
 fn string<'a>(fields: Option<&'a Map<String, Value>>, key: &str) -> Option<&'a str> {
@@ -41,17 +41,13 @@ fn string<'a>(fields: Option<&'a Map<String, Value>>, key: &str) -> Option<&'a s
 }
 
 fn subagent_marker(resource: &ResourceEventData) -> Option<Marker> {
-    let phase = match resource.event_type.as_str() {
-        "session.subagent.delegated" => "delegated",
-        "session.subagent.returned" => "returned",
-        _ => return None,
-    };
+    let phase = str_table!(resource.event_type.as_str(); "session.subagent.delegated" => "delegated", "session.subagent.returned" => "returned",)?;
     if resource.resource_type != "session" || resource.resource_id.is_empty() {
         return None;
     }
     let fields = resource.resource.as_ref();
     let title = string(fields, "title")
-        .filter(|title| !title.trim().is_empty())
+        .filter(|t| !t.trim().is_empty())
         .unwrap_or("Sub-agent");
     let status = string(fields, "status");
     let label = match (phase, status) {
@@ -65,24 +61,11 @@ fn subagent_marker(resource: &ResourceEventData) -> Option<Marker> {
         title: label.to_owned(),
         summary: title.to_owned(),
         status: phase.to_owned(),
-        details: [
-            detail("session", "Session", &resource.resource_id, true),
-            detail("status", "Status", status.unwrap_or_default(), false),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
+        details: details(&[
+            ("session", "Session", &resource.resource_id, true),
+            ("status", "Status", status.unwrap_or_default(), false),
+        ]),
         text: format!("{label} {title}"),
-    })
-}
-
-fn task_label(status: &str) -> Option<&'static str> {
-    Some(match status {
-        "started" => "Started",
-        "done" => "Completed",
-        "failed" => "Failed",
-        "needs_input" => "Waiting for you on",
-        _ => return None,
     })
 }
 
@@ -95,15 +78,13 @@ fn task_marker(resource: &ResourceEventData) -> Option<Marker> {
     }
     let fields = resource.resource.as_ref();
     let status = string(fields, "status")?;
-    let label = task_label(status)?;
+    let label = str_table!(status; "started" => "Started", "done" => "Completed", "failed" => "Failed", "needs_input" => "Waiting for you on",)?;
     let name = string(fields, "name")
-        .filter(|name| !name.is_empty())
+        .filter(|n| !n.is_empty())
         .unwrap_or(&resource.resource_id);
-    let native = fields.and_then(|fields| fields.get("native")) == Some(&Value::Bool(true));
-    // The id the Tasks tab links back to (`taskMarkerId`): the journal entry, or for the agent's
-    // own list, which has none, the task and its status.
+    let native = fields.and_then(|f| f.get("native")) == Some(&Value::Bool(true));
     let marker_id = string(fields, "entry_id")
-        .filter(|entry| !entry.is_empty())
+        .filter(|e| !e.is_empty())
         .map_or_else(
             || todo_marker_id(&resource.resource_id, status),
             journal_marker_id,
@@ -113,15 +94,15 @@ fn task_marker(resource: &ResourceEventData) -> Option<Marker> {
         title: label.to_owned(),
         summary: name.to_owned(),
         status: status.to_owned(),
-        details: [
-            detail("task", "Task", &resource.resource_id, true),
-            detail(
+        details: details(&[
+            ("task", "Task", &resource.resource_id, true),
+            (
                 "text",
                 "Note",
                 string(fields, "text").unwrap_or_default(),
                 false,
             ),
-            detail(
+            (
                 "list",
                 "List",
                 if native {
@@ -131,11 +112,8 @@ fn task_marker(resource: &ResourceEventData) -> Option<Marker> {
                 },
                 false,
             ),
-            detail(MARKER_DETAIL, "Marker", &marker_id, true),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
+            (MARKER_DETAIL, "Marker", &marker_id, true),
+        ]),
         text: format!("{label} {name}"),
     })
 }
@@ -204,13 +182,10 @@ fn plan_marker(resource: &ResourceEventData) -> Option<Marker> {
         title: text.clone(),
         summary: String::new(),
         status: "plan".to_owned(),
-        details: [
-            detail("entry", "Plan entry", entry, true),
-            detail(MARKER_DETAIL, "Marker", &journal_marker_id(entry), true),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
+        details: details(&[
+            ("entry", "Plan entry", entry, true),
+            (MARKER_DETAIL, "Marker", &journal_marker_id(entry), true),
+        ]),
         text,
     })
 }

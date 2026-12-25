@@ -18,23 +18,24 @@ pub const DEFAULT_PROFILE: &str = "default";
 pub const MAX_PROFILE_LEN: usize = 32;
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum RemoteBrowserError => "Why a remote browser REST call failed." {
-        #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String => "The rejected value." } => "A session or tab id that cannot be a path segment. Nothing was sent.",
-        #[error("invalid browser profile name {name:?}")] InvalidProfile { name: String => "The rejected name." } => "A profile name outside `[a-z0-9][a-z0-9_-]{0,31}`. Nothing was sent.",
-        #[error("invalid URL {url:?}: use http, https or about:")] InvalidUrl { url: String => "The rejected URL." } => "A URL that is not http(s) or `about:`. Nothing was sent.",
-        #[error("invalid browser request: {detail}")] InvalidRequest { detail: String => "What was wrong." } => "Request parameters that cannot be sent.",
-        #[error("Connect to the server before using remote browsers.")] NotConnected => "The client is not connected to a server; nothing was sent.",
-        #[error("not signed in: {reason}")] Unauthorized { reason: String => "The server's explanation." } => "HTTP 401: sign in again.",
-        #[error("not allowed: {reason}")] Forbidden { reason: String => "The server's explanation." } => "HTTP 403: the caller lacks read (list) or edit (create, delete) access.",
-        #[error("not found: {reason}")] NotFound { reason: String => "The server's explanation." } => "HTTP 404: the session does not exist (or its runner is not yet bound).",
-        #[error("the remote browser is unavailable: {reason}")] BrowserUnavailable { reason: String => "The server's explanation." } => "HTTP 503 with `browser_unavailable`: the machine has no browser host, or it cannot start.",
-        #[error("the session's runner is unavailable (HTTP {status}): {reason}")] RunnerUnavailable { status: u16 => "The status.", reason: String => "The server's explanation.", } => "HTTP 409, 502 or 503: the session's runner is not reachable right now.",
-        #[error("{message}")] Rejected { status: u16 => "The status.", message: String => "The server's explanation.", } => "Another 4xx, for example 400 for a profile or URL the server refuses.",
-        #[error("the server redirected the browser request (HTTP {status})")] Redirected { status: u16 => "The status." } => "A 3xx. Redirects are never followed.",
-        #[error("browser request failed with HTTP {status}: {reason}")] HttpStatus { status: u16 => "The status.", reason: String => "The server's explanation.", } => "Another 5xx, or an unexpected 2xx.",
-        #[error("could not reach the server: {0}")] Transport(TransportError) => "No response.",
-        #[error("browser response is malformed: {detail}")] MalformedResponse { detail: String => "What was wrong." } => "A success body that is not the documented shape.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum RemoteBrowserError {
+        #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String },
+        #[error("invalid browser profile name {name:?}")] InvalidProfile { name: String },
+        #[error("invalid URL {url:?}: use http, https or about:")] InvalidUrl { url: String },
+        #[error("invalid browser request: {detail}")] InvalidRequest { detail: String },
+        #[error("Connect to the server before using remote browsers.")] NotConnected,
+        #[error("not signed in: {reason}")] Unauthorized { reason: String },
+        #[error("not allowed: {reason}")] Forbidden { reason: String },
+        #[error("not found: {reason}")] NotFound { reason: String },
+        #[error("the remote browser is unavailable: {reason}")] BrowserUnavailable { reason: String },
+        #[error("the session's runner is unavailable (HTTP {status}): {reason}")] RunnerUnavailable { status: u16, reason: String },
+        #[error("{message}")] Rejected { status: u16, message: String },
+        #[error("the server redirected the browser request (HTTP {status})")] Redirected { status: u16 },
+        #[error("browser request failed with HTTP {status}: {reason}")] HttpStatus { status: u16, reason: String },
+        #[error("could not reach the server: {0}")] Transport(TransportError),
+        #[error("browser response is malformed: {detail}")] MalformedResponse { detail: String },
     }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum DeleteOutcome { Deleted, AlreadyGone }
 }
 
 impl RemoteBrowserError {
@@ -46,37 +47,14 @@ impl RemoteBrowserError {
 }
 
 pub_structs! {
-    #[allow(clippy::struct_excessive_bools, reason = "independent facts of the wire resource, mirrored one to one as an FFI record")] #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserTab"))] pub struct BrowserTab => "One remote browser tab, from the resource list." {
-        pub id: String => "Tab id.",
-        pub session_id: Option<String> => "Owning session, when the payload names one.",
-        pub name: String => "Display name (usually the title).",
-        pub url: String => "URL.",
-        pub title: String => "Title.",
-        pub loading: bool => "Loading.",
-        pub owner: Owner => "Owner.",
-        pub needs_attention: bool => "A handoff waits for the user.",
-        pub profile: String => "Profile.",
-        pub created_by: CreatedBy => "Creator.",
-        pub can_go_back: bool => "History back possible.",
-        pub can_go_forward: bool => "History forward possible.",
-        pub thumbnail_url: Option<String> => "A thumbnail to show before attaching.",
+    #[allow(clippy::struct_excessive_bools, reason = "independent facts of the wire resource, mirrored one to one as an FFI record")] #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserTab"))] pub struct BrowserTab {
+        pub id: String, pub session_id: Option<String>, pub name: String, pub url: String, pub title: String, pub loading: bool,
+        pub owner: Owner, pub needs_attention: bool, pub profile: String, pub created_by: CreatedBy, pub can_go_back: bool,
+        pub can_go_forward: bool, pub thumbnail_url: Option<String>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserProfile"))] pub struct BrowserProfile => "One browser profile on the session's machine." {
-        pub name: String => "Name.",
-        pub running: Option<bool> => "Whether its host runs; `None` when unknown.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct BrowserPage => "A page of the tab list." {
-        pub tabs: Vec<BrowserTab> => "The tabs.",
-        pub has_more: bool => "More pages follow.",
-        pub last_id: Option<String> => "The cursor for the next page.",
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum DeleteOutcome => "What a delete achieved." {
-        Deleted => "The tab was closed.",
-        AlreadyGone => "It was already gone (404).",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserProfile"))] pub struct BrowserProfile { pub name: String, pub running: Option<bool> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct BrowserPage { pub tabs: Vec<BrowserTab>, pub has_more: bool, pub last_id: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct BrowserEndpoint { pub server_url: Url, pub session_id: String }
 }
 
 /// Whether `name` is a valid profile name.
@@ -95,13 +73,6 @@ pub fn is_profile_name(name: &str) -> bool {
 fn is_browsable_url(url: &str) -> bool {
     url.len() <= super::input::MAX_URL_LEN
         && Url::parse(url).is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https" | "about"))
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct BrowserEndpoint => "The server and session browser requests go to." {
-        pub server_url: Url => "Server base URL including any mount path, `http` or `https`.",
-        pub session_id: String => "The session.",
-    }
 }
 
 fn identifier(value: &str) -> Result<(), RemoteBrowserError> {
@@ -225,6 +196,15 @@ impl BrowserEndpoint {
         json_request("GET", self.url(&["browser_profiles"]), None)
     }
 
+    fn ws_get(url: Url) -> HttpRequest {
+        HttpRequest {
+            method: "GET".to_owned(),
+            url: url.into(),
+            headers: Vec::new(),
+            body: None,
+        }
+    }
+
     /// The session's Chrome stream.
     /// # Errors
     /// [`RemoteBrowserError::InvalidIdentifier`] for a malformed slice key.
@@ -240,12 +220,7 @@ impl BrowserEndpoint {
             identifier(key)?;
             url.query_pairs_mut().append_pair("omnigent_slice_key", key);
         }
-        Ok(HttpRequest {
-            method: "GET".to_owned(),
-            url: url.into(),
-            headers: Vec::new(),
-            body: None,
-        })
+        Ok(Self::ws_get(url))
     }
 
     /// The attach upgrade: `ws(s)://…/resources/browsers/{tab_id}/attach?mode=…&v=1`.
@@ -274,12 +249,7 @@ impl BrowserEndpoint {
                 pairs.append_pair("omnigent_slice_key", key);
             }
         }
-        Ok(HttpRequest {
-            method: "GET".to_owned(),
-            url: url.into(),
-            headers: Vec::new(),
-            body: None,
-        })
+        Ok(Self::ws_get(url))
     }
 
     /// The Mac app's agent browser tunnel upgrade: `ws(s)://…/resources/browser-devtools/attach?ticket=…`.
@@ -289,12 +259,7 @@ impl BrowserEndpoint {
         identifier(ticket)?;
         let mut url = websocket_url(self.url(&["browser-devtools", "attach"]))?;
         url.query_pairs_mut().append_pair("ticket", ticket);
-        Ok(HttpRequest {
-            method: "GET".to_owned(),
-            url: url.into(),
-            headers: Vec::new(),
-            body: None,
-        })
+        Ok(Self::ws_get(url))
     }
 }
 
@@ -516,6 +481,7 @@ pub fn profiles_response(
 mod tests {
     use super::*;
     use crate::remote_browser::test_support::fixture_json;
+    use crate::testing::{asserts, chk, eqs};
     fn ep() -> BrowserEndpoint {
         BrowserEndpoint::new(Url::parse("https://example.com/omni").unwrap(), "conv_a").unwrap()
     }
@@ -527,10 +493,10 @@ mod tests {
             body: body.as_bytes().to_vec(),
         })
     }
-    fn rec(name: &str) -> (Value, Result<HttpResponse, TransportError>) {
+    fn rec(name: &str) -> Result<HttpResponse, TransportError> {
         let fix = fixture_json(&format!("rest/{name}.json"));
         let st = u16::try_from(fix["status"].as_u64().unwrap()).unwrap();
-        (fix["request"].clone(), reply(st, &fix["body"].to_string()))
+        reply(st, &fix["body"].to_string())
     }
 
     #[test]
@@ -541,63 +507,28 @@ mod tests {
             mode: AttachMode::Control,
             slice_key: Some("h1".into()),
         };
-        assert!(
-            ep.attach_request("btab_7f3a9c2e", &opts)
-                .unwrap()
-                .url
-                .ends_with("omnigent_slice_key=h1")
-        );
-        assert!(
-            ep.devtools_tunnel_request("a1b2_c3")
-                .unwrap()
-                .url
-                .ends_with("ticket=a1b2_c3")
-        );
-        assert!(matches!(
-            ep.create_request(None, Some("Bad Name")),
-            Err(E::InvalidProfile { .. })
-        ));
-        assert!(matches!(
-            ep.create_request(Some("file:///etc/passwd"), None),
-            Err(E::InvalidUrl { .. })
-        ));
-        assert!(ep.list_request(0, None).is_err() && ep.delete_request("../x").is_err());
-        let page = list_response(rec("list").1).unwrap();
-        assert_eq!(
-            (
-                page.tabs.len(),
-                &page.tabs[1].owner,
-                page.tabs[0].needs_attention
-            ),
-            (2, &Owner::User, true)
-        );
-        assert_eq!(
-            create_response(rec("create").1).unwrap().created_by,
-            CreatedBy::User
-        );
-        assert!(matches!(
-            create_response(rec("create_unavailable").1),
-            Err(E::BrowserUnavailable { .. })
-        ));
-        assert_eq!(
-            delete_response("btab_7f3a9c2e", rec("delete").1),
-            Ok(DeleteOutcome::Deleted)
-        );
-        assert_eq!(
-            delete_response("btab_missing", rec("delete_missing").1),
-            Ok(DeleteOutcome::AlreadyGone)
-        );
-        assert_eq!(
-            profiles_response(reply(404, "")).unwrap()[0].name,
-            "default"
-        );
+        let page = list_response(rec("list")).unwrap();
         let list = |s: u16, b: &str| list_response(reply(s, b)).unwrap_err();
-        assert!(list(401, "").requires_sign_in());
-        assert!(matches!(list(503, "{}"), E::RunnerUnavailable { .. }));
-        assert!(matches!(
-            list(200, r#"{"data":[{"id":"t","type":"terminal"}]}"#),
-            E::MalformedResponse { .. }
-        ));
-        assert!(delete_response("btab_1", reply(200, r#"{"id":"other","deleted":true}"#)).is_err());
+        asserts! {
+            ep.attach_request("btab_7f3a9c2e", &opts).unwrap().url.ends_with("omnigent_slice_key=h1");
+            ep.devtools_tunnel_request("a1b2_c3").unwrap().url.ends_with("ticket=a1b2_c3");
+            ep.list_request(0, None).is_err(); ep.delete_request("../x").is_err();
+            list(401, "").requires_sign_in();
+            delete_response("btab_1", reply(200, r#"{"id":"other","deleted":true}"#)).is_err();
+        }
+        chk! {
+            ep.create_request(None, Some("Bad Name")) => Err(E::InvalidProfile { .. });
+            ep.create_request(Some("file:///etc/passwd"), None) => Err(E::InvalidUrl { .. });
+            create_response(rec("create_unavailable")) => Err(E::BrowserUnavailable { .. });
+            list(503, "{}") => E::RunnerUnavailable { .. };
+            list(200, r#"{"data":[{"id":"t","type":"terminal"}]}"#) => E::MalformedResponse { .. };
+        }
+        eqs! {
+            (page.tabs.len(), &page.tabs[1].owner, page.tabs[0].needs_attention) => (2, &Owner::User, true);
+            create_response(rec("create")).unwrap().created_by => CreatedBy::User;
+            delete_response("btab_7f3a9c2e", rec("delete")) => Ok(DeleteOutcome::Deleted);
+            delete_response("btab_missing", rec("delete_missing")) => Ok(DeleteOutcome::AlreadyGone);
+            profiles_response(reply(404, "")).unwrap()[0].name => "default";
+        }
     }
 }

@@ -70,7 +70,11 @@ import Security
   public var actions: AuthActions {
     AuthActions(
       connect: { [weak self] in self?.connect($0) },
-      submitCredentials: { [weak self] in self?.submit($0) },
+      submitCredentials: { [weak self] creds in
+        self?.runPasswordAuth {
+          await self?.store.signIn(username: creds.username, password: creds.password)
+        }
+      },
       startBrowserSignIn: { [weak self] in self?.startBrowserSignIn($0) },
       cancel: { [weak self] in self?.cancel() }, signOut: { [weak self] in self?.signOut() },
       retry: { [weak self] in self?.retry() },
@@ -142,17 +146,17 @@ import Security
       guard pendingConnection?.id == attempt else { return }
       resolved(phase)
       await store.eventsSentSoFarApplied()
-    } catch { if pendingConnection?.id == attempt { recordConnectError(error) } }
-  }
-  private func recordConnectError(_ error: any Error) {
-    let failure = thrownByCore(error)
-    if case .InvalidState = failure, store.phase != .disconnected { return }
-    if case .failed = store.phase { return }
-    if pairedConnect != nil, case .Transport(_, let message) = failure {
-      flowError = SignInError(category: .transport, message: message)
-      return
+    } catch {
+      guard pendingConnection?.id == attempt else { return }
+      let failure = thrownByCore(error)
+      if case .InvalidState = failure, store.phase != .disconnected { return }
+      if case .failed = store.phase { return }
+      if pairedConnect != nil, case .Transport(_, let message) = failure {
+        flowError = SignInError(category: .transport, message: message)
+        return
+      }
+      flowError = SignInError(failure)
     }
-    flowError = SignInError(failure)
   }
   private func resolved(_ phase: ConnectionPhase) {
     switch phase {
@@ -166,11 +170,6 @@ import Security
       accountForm = needsSetup ? .createAdmin : inviteLink == nil ? .signIn : .register
       if let parsed = URL(string: url) { onServerChange(parsed) }
     default: break
-    }
-  }
-  private func submit(_ credentials: AccountCredentials) {
-    runPasswordAuth {
-      await self.store.signIn(username: credentials.username, password: credentials.password)
     }
   }
   func runPasswordAuth(_ authenticate: @escaping @MainActor () async -> ConnectedServer?) {
@@ -288,19 +287,61 @@ import Security
     stopBrowserSignIn()
     (flowError, notice, method) = (nil, nil, option)
     browserTask = Task { [weak self] in
-      await self?.runBrowserSignIn(option)
+      if let self {
+        switch option {
+        case .loopbackBrowser(let path):
+          guard AppPlatform.isMac else {
+            flowError = SignInError(
+              category: .other,
+              message: "Loopback sign-in is only available on macOS (path \(path)).")
+            break
+          }
+          let listener = makeListener()
+          self.listener = listener
+          let redirect: URL
+          do throws(LoopbackRedirectError) {
+            redirect = try await listener.start(path: path)
+          } catch {
+            flowError = Self.listenerError(error)
+            break
+          }
+          if let challenge = begin(redirectURI: redirect.absoluteString) {
+            await runLoopbackBrowserSignIn(
+              authorizeURL: challenge.authorizeUrl, listener: listener,
+              cancel: { store.cancelBrowserSignIn(challenge) },
+              complete: { await complete(challenge, callbackURL: $0) })
+          }
+        case .browser(let redirectUri):
+          if let challenge = begin(redirectURI: redirectUri) {
+            await runSheetSignIn(
+              address: challenge.authorizeUrl, owner: "The server's",
+              callback: .customScheme(challenge.callbackScheme),
+              cancel: { store.cancelBrowserSignIn(challenge) },
+              complete: { await complete(challenge, callbackURL: $0) })
+          }
+        case .browserTicket:
+          let before = store.issues.count
+          await store.beginBrowserTicketSignIn()
+          if let login = store.browserLogin {
+            if await openInBrowser(login.loginUrl) {
+              method = nil
+              while store.browserLogin != nil {
+                guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { break }
+              }
+              if store.browserLogin == nil, case .connected(let server) = store.phase {
+                signedIn(server, issuesBefore: store.issues.count)
+              }
+            }
+          } else {
+            recordIssue(since: before)
+          }
+        case .password:
+          flowError = SignInError(category: .other, message: "Use the password form to sign in.")
+        case .databricksWorkspace: await databricksSignIn()
+        }
+      }
       self?.browserTask = nil
       self?.method = nil
-    }
-  }
-  private func runBrowserSignIn(_ option: SignInOption) async {
-    switch option {
-    case .loopbackBrowser(let path): await loopbackSignIn(path: path)
-    case .browser(let redirectUri): await sheetSignIn(redirectUri: redirectUri)
-    case .browserTicket: await ticketSignIn()
-    case .password:
-      flowError = SignInError(category: .other, message: "Use the password form to sign in.")
-    case .databricksWorkspace: await databricksSignIn()
     }
   }
   static func signInPage(_ address: String, of owner: String) throws(WebAuthenticationError) -> URL
@@ -322,8 +363,55 @@ import Security
     }
   }
   private func databricksSignIn() async {
-    if databricksUsesLoopback {
-      await databricksLoopbackSignIn()
+    let usesLoopback: Bool =
+      if case .signInRequired(_, _, _, let methods, _) = store.phase {
+        methods.contains {
+          if case .databricksWorkspace(_, let loopback, _, _) = $0 { loopback } else { false }
+        }
+      } else { false }
+    if usesLoopback {
+      let listener = makeListener()
+      self.listener = listener
+      let port: UInt16
+      do {
+        port = try Self.loopbackPort(of: try await listener.start(path: "/", host: "localhost"))
+      } catch {
+        listener.cancel()
+        flowError = Self.listenerError(error)
+        return
+      }
+      guard let challenge = beginDatabricks(port: port, listener: listener) else { return }
+      if databricksLoopbackPage == .systemBrowser {
+        await runLoopbackBrowserSignIn(
+          authorizeURL: challenge.authorizeUrl, listener: listener,
+          cancel: { store.cancelDatabricksSignIn(challenge) },
+          complete: { await completeDatabricks(challenge, callbackURL: $0) })
+        return
+      }
+      let page: URL
+      do { page = try Self.signInPage(challenge.authorizeUrl, of: "The workspace") } catch {
+        listener.cancel()
+        store.cancelDatabricksSignIn(challenge)
+        handleSheetError(error)
+        return
+      }
+      let outcome = await Self.firstOf(
+        listener: listener, sheet: authenticateInSheet, page: page,
+        callback: .customScheme(Self.unmatchedCallbackScheme))
+      if case .redirect(let callback) = outcome {
+        await completeDatabricks(challenge, callbackURL: callback)
+        return
+      }
+      store.cancelDatabricksSignIn(challenge)
+      switch outcome {
+      case .redirect, .listenerEnded(.cancelled): return
+      case .listenerEnded(let error): flowError = Self.listenerError(error)
+      case .sheetEnded(let error):
+        if error != .cancelled || !Task.isCancelled { handleSheetError(error) }
+      case .sheetReturned(let url):
+        flowError = SignInError(
+          category: .oidc, message: "The sign-in sheet returned an unexpected page: \(url)")
+      }
       return
     }
     let before = store.issues.count
@@ -349,39 +437,12 @@ import Security
       handleSheetError(error)
     }
   }
-  private var databricksUsesLoopback: Bool {
-    guard case .signInRequired(_, _, _, let methods, _) = store.phase else { return false }
-    return methods.contains {
-      if case .databricksWorkspace(_, let loopback, _, _) = $0 { loopback } else { false }
-    }
-  }
   func beginDatabricks(port: UInt16, listener: LoopbackRedirectListener) -> DatabricksChallenge? {
     let before = store.issues.count
     if let challenge = store.beginDatabricksSignIn(loopbackPort: port) { return challenge }
     listener.cancel()
     recordIssue(since: before)
     return nil
-  }
-  private func databricksLoopbackSignIn() async {
-    let listener = makeListener()
-    self.listener = listener
-    let port: UInt16
-    do {
-      port = try Self.loopbackPort(of: try await listener.start(path: "/", host: "localhost"))
-    } catch {
-      listener.cancel()
-      flowError = Self.listenerError(error)
-      return
-    }
-    guard let challenge = beginDatabricks(port: port, listener: listener) else { return }
-    switch databricksLoopbackPage {
-    case .systemBrowser:
-      await runLoopbackBrowserSignIn(
-        authorizeURL: challenge.authorizeUrl, listener: listener,
-        cancel: { store.cancelDatabricksSignIn(challenge) },
-        complete: { await completeDatabricks(challenge, callbackURL: $0) })
-    case .sheet: await databricksInSheet(challenge, listener: listener)
-    }
   }
   private func runLoopbackBrowserSignIn(
     authorizeURL: String, listener: LoopbackRedirectListener, cancel: @MainActor () -> Void,
@@ -395,34 +456,6 @@ import Security
     do { await complete(try await listener.waitForCallback()) } catch {
       cancel()
       if error != .cancelled { flowError = Self.listenerError(error) }
-    }
-  }
-  private func databricksInSheet(
-    _ challenge: DatabricksChallenge, listener: LoopbackRedirectListener
-  ) async {
-    let page: URL
-    do { page = try Self.signInPage(challenge.authorizeUrl, of: "The workspace") } catch {
-      listener.cancel()
-      store.cancelDatabricksSignIn(challenge)
-      handleSheetError(error)
-      return
-    }
-    let outcome = await Self.firstOf(
-      listener: listener, sheet: authenticateInSheet, page: page,
-      callback: .customScheme(Self.unmatchedCallbackScheme))
-    if case .redirect(let callback) = outcome {
-      await completeDatabricks(challenge, callbackURL: callback)
-      return
-    }
-    store.cancelDatabricksSignIn(challenge)
-    switch outcome {
-    case .redirect, .listenerEnded(.cancelled): return
-    case .listenerEnded(let error): flowError = Self.listenerError(error)
-    case .sheetEnded(let error):
-      if error != .cancelled || !Task.isCancelled { handleSheetError(error) }
-    case .sheetReturned(let url):
-      flowError = SignInError(
-        category: .oidc, message: "The sign-in sheet returned an unexpected page: \(url)")
     }
   }
   enum LoopbackSheetOutcome: Equatable {
@@ -453,49 +486,6 @@ import Security
   }
   private func completeDatabricks(_ challenge: DatabricksChallenge, callbackURL: URL) async {
     await finishSignIn { await store.completeDatabricksSignIn(challenge, callbackURL: callbackURL) }
-  }
-  private func loopbackSignIn(path: String) async {
-    guard AppPlatform.isMac else {
-      flowError = SignInError(
-        category: .other, message: "Loopback sign-in is only available on macOS (path \(path)).")
-      return
-    }
-    let listener = makeListener()
-    self.listener = listener
-    let redirect: URL
-    do { redirect = try await listener.start(path: path) } catch {
-      flowError = Self.listenerError(error)
-      return
-    }
-    guard let challenge = begin(redirectURI: redirect.absoluteString) else { return }
-    await runLoopbackBrowserSignIn(
-      authorizeURL: challenge.authorizeUrl, listener: listener,
-      cancel: { store.cancelBrowserSignIn(challenge) },
-      complete: { await complete(challenge, callbackURL: $0) })
-  }
-  private func sheetSignIn(redirectUri: String) async {
-    guard let challenge = begin(redirectURI: redirectUri) else { return }
-    await runSheetSignIn(
-      address: challenge.authorizeUrl, owner: "The server's",
-      callback: .customScheme(challenge.callbackScheme),
-      cancel: { store.cancelBrowserSignIn(challenge) },
-      complete: { await complete(challenge, callbackURL: $0) })
-  }
-  private func ticketSignIn() async {
-    let before = store.issues.count
-    await store.beginBrowserTicketSignIn()
-    guard let login = store.browserLogin else {
-      recordIssue(since: before)
-      return
-    }
-    guard await openInBrowser(login.loginUrl) else { return }
-    method = nil
-    while store.browserLogin != nil {
-      guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return }
-    }
-    if case .connected(let server) = store.phase {
-      signedIn(server, issuesBefore: store.issues.count)
-    }
   }
   private func begin(redirectURI: String) -> OidcChallenge? {
     let before = store.issues.count
@@ -677,10 +667,10 @@ extension KeychainModeSelection.Choice {
       return state
     }
     nonisolated static func install(_ install: LocalCLIInstallState) -> LocalSetupState.Install {
-      switch install {
-      case .idle: .idle
-      case .installing: .installing
-      case .failed(let reason): .failed(reason)
+      if case .failed(let reason) = install {
+        .failed(reason)
+      } else {
+        install == .installing ? .installing : .idle
       }
     }
     /// The setup screens' actions.
@@ -751,7 +741,13 @@ extension KeychainModeSelection.Choice {
         guard !hasTeamIdentifier() else { return .default }
         let (kind, folder) = ("locally signed build", "LocalCredentials")
       #endif
-      return choice(probed: probeDataProtectionKeychain(), kind: kind, folder: folder)
+      return choice(
+        probed: SecItemDelete(
+          [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "ai.omnigent.keychain-probe",
+            kSecAttrAccount as String: "probe", kSecUseDataProtectionKeychain as String: true,
+          ] as CFDictionary), kind: kind, folder: folder)
     }
     static func choice(probed status: OSStatus, kind: String, folder: String) -> Choice {
       guard status == errSecMissingEntitlement else { return .default }
@@ -779,14 +775,6 @@ extension KeychainModeSelection.Choice {
         let team = (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String
       else { return false }
       return !team.isEmpty
-    }
-    private static func probeDataProtectionKeychain() -> OSStatus {
-      SecItemDelete(
-        [
-          kSecClass as String: kSecClassGenericPassword,
-          kSecAttrService as String: "ai.omnigent.keychain-probe",
-          kSecAttrAccount as String: "probe", kSecUseDataProtectionKeychain as String: true,
-        ] as CFDictionary)
     }
   }
 #else

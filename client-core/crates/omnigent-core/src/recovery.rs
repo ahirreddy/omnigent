@@ -4,10 +4,7 @@ use crate::macros::pub_enums;
 use crate::reducer::{Activity, ActivityKind};
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum FailureRecovery => "What Retry does for a failed turn." {
-        Continue => "The runner is healthy and only the model call failed: ask it to continue.",
-        Resume => "The runner or terminal went away: relaunch it (`retry_session`).",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum FailureRecovery { Continue, Resume }
 }
 
 /// The text a continuation sends.
@@ -44,7 +41,7 @@ impl Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::reducer::DetailSection;
+    use crate::{reducer::DetailSection, testing::eqs};
 
     #[test]
     fn codes_map_to_continue_resume_or_nothing() {
@@ -60,17 +57,8 @@ mod tests {
                 is_code: true,
             }],
         };
-        assert_eq!(
-            err("rate_limit_exceeded").recovery(),
-            Some(FailureRecovery::Continue)
-        );
-        assert_eq!(
-            err("runner_process_crash").recovery(),
-            Some(FailureRecovery::Resume)
-        );
-        assert_eq!(err("budget_exhausted").recovery(), None);
         let mut tool = err("rate_limit_exceeded");
         tool.kind = ActivityKind::ToolResult;
-        assert_eq!(tool.recovery(), None);
+        eqs! { err("rate_limit_exceeded").recovery() => Some(FailureRecovery::Continue); err("runner_process_crash").recovery() => Some(FailureRecovery::Resume); err("budget_exhausted").recovery() => None; tool.recovery() => None; }
     }
 }

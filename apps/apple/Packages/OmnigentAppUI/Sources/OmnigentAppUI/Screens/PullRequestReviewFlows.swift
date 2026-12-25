@@ -16,15 +16,13 @@ struct PendingReviewMenu {
   let canEdit: Bool
   private let discarding = NativeValue.local(false)
   var busy: Bool { panel.isPullRequestBusy }
-  private var title: String {
-    if discarding.value { return "Discarding review…" }
-    if panel.hasUnconfirmedPullRequestWrite { return "Review unconfirmed" }
-    if let review = panel.pendingReview.value?.review {
-      return "Finish review · \(review.commentCount)"
-    }
-    return "Review"
-  }
   func makeView(in context: NativeViewContext) -> NativeView {
+    let title =
+      discarding.value
+      ? "Discarding review…"
+      : panel.hasUnconfirmedPullRequestWrite
+        ? "Review unconfirmed"
+        : panel.pendingReview.value?.review.map { "Finish review · \($0.commentCount)" } ?? "Review"
     let button = ContentAction(title, in: context) {}
     button.identify("pr-pending-review")
     let env = context.setting(\.presentationAnchor, button)
@@ -107,7 +105,51 @@ private final class PendingReviewSheet: NativeSlot {
         ]
       case .loaded(let page):
         if let review = page.review {
-          children += reviewContent(page, review)
+          children.append(
+            label(
+              page.complete
+                ? "\(review.commentCount) pending comments"
+                : "Showing \(review.readCount) of \(review.commentCount) pending comments"))
+          if seeded != review.id {
+            (seeded, currentDrafts) = (review.id, [])
+            rows.removeAll()
+            drafts.reset()
+            if menuModel.canEdit, panel.servesPullRequestMethod("SubmitPendingReview") {
+              summary.value = review.body
+              field.update(text: summary, in: context)
+            }
+          }
+          if currentDrafts != page.drafts {
+            currentDrafts = page.drafts
+            rows = page.drafts.keyed(by: \.id) { comment in
+              rows[comment.id].flatMap { $0.draft == comment ? $0 : nil }
+                ?? PendingDraftRow(menu: menuModel, draft: comment, review: review.id, in: context)
+            }
+            drafts.setViews(page.drafts.compactMap { rows[$0.id] })
+          }
+          if !page.drafts.isEmpty { children.append(draftList) }
+          if menuModel.canEdit, panel.servesPullRequestMethod("SubmitPendingReview") {
+            children += [picker([.comment, .approve, .requestChanges]), field]
+            if review.commitOid != page.headSha {
+              children.append(
+                contentLabel(
+                  "The pull request changed since this review started.", font: context.font(.body),
+                  color: .secondaryText))
+            }
+            children.append(
+              submitButton(
+                enabled: !menuModel.busy
+                  && panel.canSubmitReview(review, event: event.value, body: summary.value)
+              ) { [panel, event, summary] in
+                await panel.submitPendingReview(review, event: event.value, body: summary.value)
+              })
+          }
+          if menuModel.canEdit, panel.servesPullRequestMethod("DiscardPendingReview") {
+            children.append(
+              ContentAction("Discard Review…", in: context.enabled(!menuModel.busy)) {
+                [menuModel, context] in menuModel.discard(review, in: context, close: true)
+              })
+          }
         } else {
           if menuModel.canEdit && panel.servesPullRequestMethod("StartPendingReview") {
             children.append(
@@ -190,57 +232,6 @@ private final class PendingReviewSheet: NativeSlot {
       in: context)
     (decision, choices) = (control, events)
     return control
-  }
-  private func reviewContent(_ page: PendingReviewPage, _ review: PendingReviewSummary)
-    -> [NativeView]
-  {
-    var children: [NativeView] = [
-      label(
-        page.complete
-          ? "\(review.commentCount) pending comments"
-          : "Showing \(review.readCount) of \(review.commentCount) pending comments")
-    ]
-    if seeded != review.id {
-      (seeded, currentDrafts) = (review.id, [])
-      rows.removeAll()
-      drafts.reset()
-      if menuModel.canEdit, panel.servesPullRequestMethod("SubmitPendingReview") {
-        summary.value = review.body
-        field.update(text: summary, in: context)
-      }
-    }
-    if currentDrafts != page.drafts {
-      currentDrafts = page.drafts
-      rows = page.drafts.keyed(by: \.id) { comment in
-        rows[comment.id].flatMap { $0.draft == comment ? $0 : nil }
-          ?? PendingDraftRow(menu: menuModel, draft: comment, review: review.id, in: context)
-      }
-      drafts.setViews(page.drafts.compactMap { rows[$0.id] })
-    }
-    if !page.drafts.isEmpty { children.append(draftList) }
-    if menuModel.canEdit, panel.servesPullRequestMethod("SubmitPendingReview") {
-      children += [picker([.comment, .approve, .requestChanges]), field]
-      if review.commitOid != page.headSha {
-        children.append(
-          contentLabel(
-            "The pull request changed since this review started.", font: context.font(.body),
-            color: .secondaryText))
-      }
-      children.append(
-        submitButton(
-          enabled: !menuModel.busy
-            && panel.canSubmitReview(review, event: event.value, body: summary.value)
-        ) { [panel, event, summary] in
-          await panel.submitPendingReview(review, event: event.value, body: summary.value)
-        })
-    }
-    if menuModel.canEdit, panel.servesPullRequestMethod("DiscardPendingReview") {
-      children.append(
-        ContentAction("Discard Review…", in: context.enabled(!menuModel.busy)) {
-          [menuModel, context] in menuModel.discard(review, in: context, close: true)
-        })
-    }
-    return children
   }
 }
 private final class PendingDraftRow: NativeSlot {
@@ -369,9 +360,39 @@ struct PublishedCommentControl {
     if target.rights.canEdit, panel.servesPullRequestMethod("EditComment") {
       line.append(
         ContentAction("Edit", in: env) {
-          env.presentSheet(
-            "Edit comment", size: CGSize(width: 460, height: 340), showsDone: false, content: editor
-          )
+          env.presentSheet("Edit comment", size: CGSize(width: 460, height: 340), showsDone: false)
+          { sheetEnv in
+            let draft = NativeValue.local(target.body)
+            let field = PullRequestMarkdownField(
+              "Edit comment", text: draft, lines: 5...12, in: sheetEnv)
+            let controls = ObservedContent {
+              let (column, problem) = (
+                NativeStack(spacing: 12), reviewCommentProblem(body: draft.value)
+              )
+              if let issue = problem ?? panel.editError?.message {
+                column.append(
+                  contentLabel(issue, font: sheetEnv.font(.body), color: .secondaryText))
+              }
+              let canSave = !busy && problem == nil && !draft.value.trimmedText.isEmpty
+              column.append(
+                NativeStack(
+                  .horizontal, spacing: 8,
+                  views: [
+                    ContentAction("Cancel", in: sheetEnv, action: sheetEnv.dismiss),
+                    ContentAction(
+                      "Save changes", in: sheetEnv.enabled(canSave),
+                      action: asyncAction {
+                        if await panel.editPublishedComment(target, id: id, body: draft.value) {
+                          sheetEnv.dismiss()
+                        }
+                      }),
+                  ]))
+              return column
+            }
+            return NativeScrollPane(
+              content: NativeStack(
+                spacing: 12, insets: .init(horizontal: 16, vertical: 16), views: [field, controls]))
+          }
         })
     }
     if target.rights.canDelete, panel.servesPullRequestMethod("DeleteComment") {
@@ -385,34 +406,6 @@ struct PublishedCommentControl {
         })
     }
     return line
-  }
-  private func editor(in context: NativeViewContext) -> NativeView {
-    let draft = NativeValue.local(target.body)
-    let field = PullRequestMarkdownField("Edit comment", text: draft, lines: 5...12, in: context)
-    let controls = ObservedContent {
-      let (column, problem) = (NativeStack(spacing: 12), reviewCommentProblem(body: draft.value))
-      if let issue = problem ?? panel.editError?.message {
-        column.append(contentLabel(issue, font: context.font(.body), color: .secondaryText))
-      }
-      let canSave = !busy && problem == nil && !draft.value.trimmedText.isEmpty
-      column.append(
-        NativeStack(
-          .horizontal, spacing: 8,
-          views: [
-            ContentAction("Cancel", in: context, action: context.dismiss),
-            ContentAction(
-              "Save changes", in: context.enabled(canSave),
-              action: asyncAction {
-                if await panel.editPublishedComment(target, id: id, body: draft.value) {
-                  context.dismiss()
-                }
-              }),
-          ]))
-      return column
-    }
-    return NativeScrollPane(
-      content: NativeStack(
-        spacing: 12, insets: .init(horizontal: 16, vertical: 16), views: [field, controls]))
   }
 }
 extension NativeViewContext {
@@ -537,66 +530,66 @@ final class ImportReviewPresenter {
   init(connection: ConnectionStore) { self.connection = connection }
   isolated deinit { load?.cancel() }
   func update(in context: NativeViewContext) {
-    requests.bind { [connection] () -> String? in
-      guard let server = connection.connectedServer?.baseUrl,
-        connection.pages?.offered?.importReview == true,
-        ImportReviewRequests.shared.isRequested(server)
-      else { return nil }
-      return server
-    } update: { [weak self] server in
-      if let self, let server, sheet == nil { present(for: server, in: context) }
-    }
-  }
-  private func present(for server: String, in context: NativeViewContext) {
-    guard let host = connection.sessionList.thisMachineHostID(),
-      UserDefaults.standard.object(forKey: "omnigent:imports-reviewed:\(host)") == nil
-    else {
-      ImportReviewRequests.shared.done(server)
-      return
-    }
-    guard let review = connection.importReview(hostID: host) else { return }
-    store = review
-    sheet = context.presentSheet(
-      "Your setup is ready", size: CGSize(width: 520, height: 520), showsDone: false,
-      onDismiss: { [weak self, weak review] in
-        guard let self, let review, store === review else { return }
-        sheet = nil
-        stopReview()
-        UserDefaults.standard.set(
-          Date.now.ISO8601Format(), forKey: "omnigent:imports-reviewed:\(host)")
-        ImportReviewRequests.shared.done(server)
+    requests.bind(
+      { [connection] () -> String? in
+        guard let server = connection.connectedServer?.baseUrl,
+          connection.pages?.offered?.importReview == true,
+          ImportReviewRequests.shared.isRequested(server)
+        else { return nil }
+        return server
       },
-      content: { [phase] values in
-        let slot = NativeSlot(content: nil)
-        phase.bind { () -> ImportReviewPhase in
-          switch review.phase {
-          case .connecting: .connecting
-          case .checking: .checking
-          case .failed(let message): .failed(message)
-          case .loaded(let report):
-            .loaded(
-              hostName: report.hostName,
-              harnesses: report.harnesses.map {
-                ImportReviewHarnessState(
-                  id: $0.harness, label: $0.label, credential: $0.credential,
-                  mcpServers: $0.mcpServers, skills: $0.skills, plugins: $0.plugins,
-                  notices: $0.notices)
-              })
-          }
-        } update: { [weak slot] latest in
-          let seeMore: (@MainActor () -> Void)? =
-            if let open = context.openSettingsAt {
-              {
-                values.dismiss()
-                open(.server(url: server, pane: .harnesses))
-              }
-            } else { nil }
-          slot?.mount(
-            ImportReviewView(phase: latest, seeMore: seeMore, confirm: values.dismiss), in: values)
+      update: { [weak self] server in
+        guard let self, let server, sheet == nil else { return }
+        guard let host = connection.sessionList.thisMachineHostID(),
+          UserDefaults.standard.object(forKey: "omnigent:imports-reviewed:\(host)") == nil
+        else {
+          ImportReviewRequests.shared.done(server)
+          return
         }
-        return slot
+        guard let review = connection.importReview(hostID: host) else { return }
+        store = review
+        sheet = context.presentSheet(
+          "Your setup is ready", size: CGSize(width: 520, height: 520), showsDone: false,
+          onDismiss: { [weak self, weak review] in
+            guard let self, let review, store === review else { return }
+            sheet = nil
+            stopReview()
+            UserDefaults.standard.set(
+              Date.now.ISO8601Format(), forKey: "omnigent:imports-reviewed:\(host)")
+            ImportReviewRequests.shared.done(server)
+          },
+          content: { [phase] values in
+            let slot = NativeSlot(content: nil)
+            phase.bind { () -> ImportReviewPhase in
+              switch review.phase {
+              case .connecting: .connecting
+              case .checking: .checking
+              case .failed(let message): .failed(message)
+              case .loaded(let report):
+                .loaded(
+                  hostName: report.hostName,
+                  harnesses: report.harnesses.map {
+                    ImportReviewHarnessState(
+                      id: $0.harness, label: $0.label, credential: $0.credential,
+                      mcpServers: $0.mcpServers, skills: $0.skills, plugins: $0.plugins,
+                      notices: $0.notices)
+                  })
+              }
+            } update: { [weak slot] latest in
+              slot?.mount(
+                ImportReviewView(
+                  phase: latest,
+                  seeMore: context.openSettingsAt.map { open in
+                    {
+                      values.dismiss()
+                      open(.server(url: server, pane: .harnesses))
+                    }
+                  }, confirm: values.dismiss), in: values)
+            }
+            return slot
+          })
+        if sheet != nil { load = Task { await review.load() } } else { stopReview() }
       })
-    if sheet != nil { load = Task { await review.load() } } else { stopReview() }
   }
   private func stopReview() {
     phase.cancel()

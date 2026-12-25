@@ -40,12 +40,7 @@ pub fn attach_options(permission_level: Option<i64>, host_id: Option<&str>) -> A
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum HarnessTerminal => "What the session's Terminal view can show." {
-        NotTerminalFirst => "Not a terminal-first session: there is no Terminal view.",
-        StartingUp => "Terminal-first, and the runner is creating the pane.",
-        Unavailable => "Terminal-first, and the pane is not there (the runner is stopped or the pane exited).",
-        Ready { terminal: TerminalResource => "The agent terminal resource." } => "The pane to attach to.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum HarnessTerminal { NotTerminalFirst, StartingUp, Unavailable, Ready { terminal: TerminalResource } }
 }
 
 impl TerminalInventory {
@@ -80,6 +75,7 @@ impl TerminalInventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{asserts, eqs};
     use serde_json::json;
 
     #[test]
@@ -91,26 +87,22 @@ mod tests {
         };
         let mut inv = TerminalInventory::new("conv_1");
         let tf = labels(Some("terminal"));
-        assert_eq!(
-            inv.harness_terminal(&labels(None), true),
-            H::NotTerminalFirst
+        eqs! {
+            inv.harness_terminal(&labels(None), true) => H::NotTerminalFirst;
+            inv.harness_terminal(&labels(Some("chat")), true) => H::NotTerminalFirst;
+            inv.harness_terminal(&tf, true) => H::StartingUp;
+            inv.harness_terminal(&tf, false) => H::Unavailable;
+        }
+        let (shell, tui) = (
+            TerminalResource::decode(json!({"id": "terminal_zsh_u-1"})).unwrap(),
+            TerminalResource::decode(json!({"id": "terminal_codex_main"})).unwrap(),
         );
-        assert_eq!(
-            inv.harness_terminal(&labels(Some("chat")), true),
-            H::NotTerminalFirst
-        );
-        assert_eq!(inv.harness_terminal(&tf, true), H::StartingUp);
-        assert_eq!(inv.harness_terminal(&tf, false), H::Unavailable);
-        let shell = TerminalResource::decode(json!({"id": "terminal_zsh_u-1"})).unwrap();
-        let tui = TerminalResource::decode(json!({"id": "terminal_codex_main"})).unwrap();
         inv.apply_snapshot(vec![shell, tui.clone()]);
-        assert_eq!(inv.harness_terminal(&tf, false), H::Ready { terminal: tui });
-        assert!(can_type(None) && can_type(Some(4)) && !can_type(Some(3)) && !can_type(Some(1)));
-        let ro = AttachOptions {
-            read_only: true,
-            slice_key: Some("host_1".into()),
-        };
-        assert_eq!(attach_options(Some(2), Some("host_1")), ro);
-        assert_eq!(attach_options(None, Some("")), AttachOptions::default());
+        asserts! { can_type(None); can_type(Some(4)); !can_type(Some(3)); !can_type(Some(1)); }
+        eqs! {
+            inv.harness_terminal(&tf, false) => H::Ready { terminal: tui };
+            attach_options(Some(2), Some("host_1")) => AttachOptions { read_only: true, slice_key: Some("host_1".into()) };
+            attach_options(None, Some("")) => AttachOptions::default();
+        }
     }
 }

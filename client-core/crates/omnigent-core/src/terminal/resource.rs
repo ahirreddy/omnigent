@@ -3,39 +3,22 @@
 use serde_json::{Map, Value};
 
 use crate::attachments::policy::is_identifier;
-use crate::macros::pub_structs;
+use crate::macros::{pub_structs, table};
 
 /// Resource ids of the agent's own terminal (the harness pane behind Chat/Terminal), as opposed to user shells.
-pub const AGENT_TERMINAL_IDS: [&str; 13] = [
-    "terminal_tui_main",
-    "terminal_claude_main",
-    "terminal_codex_main",
-    "terminal_opencode_main",
-    "terminal_pi_main",
-    "terminal_cursor_main",
-    "terminal_kiro_main",
-    "terminal_goose_main",
-    "terminal_qwen_main",
-    "terminal_antigravity_main",
-    "terminal_kimi_main",
-    "terminal_hermes_main",
-    "terminal_devin_main",
-];
+pub const AGENT_TERMINAL_IDS: [&str; 13] = table! {
+    "terminal_tui_main", "terminal_claude_main", "terminal_codex_main", "terminal_opencode_main",
+    "terminal_pi_main", "terminal_cursor_main", "terminal_kiro_main", "terminal_goose_main",
+    "terminal_qwen_main", "terminal_antigravity_main", "terminal_kimi_main", "terminal_hermes_main",
+    "terminal_devin_main"
+};
 
 /// Prefix every server-advertised loopback attach URL must have.
 pub const DIRECT_ATTACH_PREFIX: &str = "ws://127.0.0.1:";
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalResource => "One terminal resource." {
-        pub id: String => "Opaque resource id used in every terminal route, for example `terminal_bash_s1`.",
-        pub session_id: Option<String> => "The owning session, when the payload names one.",
-        pub terminal_name: String => "The declared terminal name, for example `bash` (`metadata.terminal_name`, else the part of `name` before `:`).",
-        pub session_key: String => "The session key, for example `s1` or `main` (`metadata.session_key`, else the part of `name` after `:`).",
-        pub running: Option<bool> => "Whether the tmux session is running. `None` when the runner did not say.",
-        pub environment: Option<String> => "The environment resource the terminal runs in, if reported.",
-        pub direct_attach_url: Option<String> => "A validated loopback attach URL, owner-only and only when the runner shares this machine.",
-        pub raw: Map<String, Value> => "The object as sent.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalResource { pub id: String, pub session_id: Option<String>, pub terminal_name: String, pub session_key: String, pub running: Option<bool>, pub environment: Option<String>, pub direct_attach_url: Option<String>, pub raw: Map<String, Value> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalPage { pub terminals: Vec<TerminalResource>, pub last_id: Option<String>, pub has_more: bool }
 }
 
 impl TerminalResource {
@@ -120,14 +103,6 @@ impl TerminalResource {
     }
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalPage => "One page of `GET /v1/sessions/{id}/resources/terminals`." {
-        pub terminals: Vec<TerminalResource> => "The terminals, in the requested order.",
-        pub last_id: Option<String> => "The cursor for the next page, when there is one.",
-        pub has_more: bool => "Whether more rows follow.",
-    }
-}
-
 impl TerminalPage {
     /// Decodes a `PaginatedList` body.
     /// # Errors
@@ -170,76 +145,39 @@ impl TerminalPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{asserts, eqs, for_cases};
     use serde_json::json;
 
     #[test]
     fn decode_resources_direct_attach_and_pages() {
         let dec = TerminalResource::decode;
         let r = dec(json!({
-            "id": "terminal_bash_s1", "object": "session.resource", "type": "terminal",
-            "session_id": "conv_1", "name": "bash:s1", "environment": "default",
-            "metadata": {"terminal_name": "bash", "session_key": "s1", "running": true,
-                         "tmux_socket": "/tmp/x", "tmux_target": "t", "future": 1}
-        }))
-        .unwrap();
-        assert_eq!(r.id, "terminal_bash_s1");
-        assert_eq!(
-            (r.terminal_name.as_str(), r.session_key.as_str()),
-            ("bash", "s1")
-        );
-        assert_eq!(
-            (r.running, r.environment.as_deref()),
-            (Some(true), Some("default"))
-        );
-        assert_eq!(r.display_label(), "bash · s1");
-        assert!(!r.is_agent_terminal() && r.raw["metadata"]["future"] == 1);
+            "id": "terminal_bash_s1", "object": "session.resource", "type": "terminal", "session_id": "conv_1", "name": "bash:s1", "environment": "default",
+            "metadata": {"terminal_name": "bash", "session_key": "s1", "running": true, "tmux_socket": "/tmp/x", "tmux_target": "t", "future": 1}
+        })).unwrap();
         let ag = dec(json!({"id": "terminal_claude_main", "name": "claude:main"})).unwrap();
-        assert_eq!(
-            (ag.terminal_name.as_str(), ag.session_key.as_str()),
-            ("claude", "main")
-        );
-        assert_eq!(ag.running, None);
-        assert!(ag.is_agent_terminal());
-        assert_eq!(
-            dec(json!({"id": "terminal_x"})).unwrap().display_label(),
-            "terminal_x"
-        );
         let direct = |u: &str| {
             dec(json!({"id": "t1", "metadata": {"direct_attach_url": u}}))
                 .unwrap()
                 .direct_attach_url
         };
         let ok = "ws://127.0.0.1:5000/v1/x?token=a";
-        assert_eq!(direct(ok).as_deref(), Some(ok));
-        assert_eq!(direct("wss://evil.example/x"), None);
-        assert_eq!(direct("ws://127.0.0.1.evil.example/x"), None);
-        for bad in [
-            json!([]),
-            json!({"type": "terminal"}),
-            json!({"id": "a/b"}),
-            json!({"id": "t", "type": "environment"}),
-            json!({"id": "t", "metadata": []}),
-            json!({"id": "t", "metadata": {"running": "yes"}}),
-        ] {
-            assert!(dec(bad).is_err());
-        }
         let page_dec = TerminalPage::decode;
-        let non_obj = page_dec(json!([])).map(|p| p.has_more);
-        assert_eq!(non_obj, Err("terminal list is not a JSON object".into()));
-        assert!(
-            !page_dec(json!({"data": [], "has_more": null}))
-                .unwrap()
-                .has_more
-        );
         let p = page_dec(json!({"object": "list", "data": [{"id": "t1"}], "first_id": "t1", "last_id": "t1", "has_more": false})).unwrap();
-        assert_eq!((p.terminals.len(), p.has_more), (1, false));
-        for bad in [
-            json!({"data": [], "has_more": "yes"}),
-            json!({"data": [], "has_more": true}),
-            json!({"data": [{"id": "t", "type": "file"}]}),
-            json!({}),
-        ] {
-            assert!(page_dec(bad).is_err());
+        asserts! { !r.is_agent_terminal(); r.raw["metadata"]["future"] == 1; ag.is_agent_terminal(); !page_dec(json!({"data": [], "has_more": null})).unwrap().has_more; }
+        eqs! {
+            (r.id.as_str(), r.terminal_name.as_str(), r.session_key.as_str(), r.running, r.environment.as_deref()) => ("terminal_bash_s1", "bash", "s1", Some(true), Some("default"));
+            (r.display_label().as_str(), ag.terminal_name.as_str(), ag.session_key.as_str(), ag.running) => ("bash · s1", "claude", "main", None);
+            dec(json!({"id": "terminal_x"})).unwrap().display_label() => "terminal_x";
+            (direct(ok).as_deref(), direct("wss://evil.example/x"), direct("ws://127.0.0.1.evil.example/x")) => (Some(ok), None, None);
+            page_dec(json!([])).map(|p| p.has_more) => Err("terminal list is not a JSON object".into());
+            (p.terminals.len(), p.has_more) => (1, false);
         }
+        for_cases! { bad in { json!([]); json!({"type": "terminal"}); json!({"id": "a/b"}); json!({"id": "t", "type": "environment"}); json!({"id": "t", "metadata": []}); json!({"id": "t", "metadata": {"running": "yes"}}); } {
+            assert!(dec(bad).is_err());
+        }}
+        for_cases! { bad in { json!({"data": [], "has_more": "yes"}); json!({"data": [], "has_more": true}); json!({"data": [{"id": "t", "type": "file"}]}); json!({}); } {
+            assert!(page_dec(bad).is_err());
+        }}
     }
 }

@@ -11,13 +11,9 @@ import UniformTypeIdentifiers
   import UIKit
   enum MarkdownTableMeasurement {}
 #endif
-
-enum MarkdownTableView { static let rowPadding = MessageTextMetrics.tableRowPadding }
-
 struct MarkdownTableBlock {
   let table: MarkdownTable
   var measurement: MarkdownTableMeasurement?
-
   func makeView(in context: NativeViewContext, reusing previous: NativeView? = nil) -> TableCardView
   {
     if let card = previous as? TableCardView {
@@ -27,12 +23,10 @@ struct MarkdownTableBlock {
     return TableCardView(self, context: context)
   }
 }
-
 final class TableCardView: NativeLayoutView {
   private let toolbar: BoundControl<MarkdownTableControls>
   private var grid: NativeView
   private let padding = MessageTextMetrics.small
-
   init(_ block: MarkdownTableBlock, context: NativeViewContext) {
     toolbar = MarkdownTableControls(table: block.table, isExpanded: .constant(false)).makeView(
       in: context)
@@ -42,7 +36,6 @@ final class TableCardView: NativeLayoutView {
     addSubview(grid)
     style(in: context)
   }
-
   func update(_ block: MarkdownTableBlock, in context: NativeViewContext) {
     toolbar.apply(
       MarkdownTableControls(table: block.table, isExpanded: .constant(false)), in: context)
@@ -56,7 +49,6 @@ final class TableCardView: NativeLayoutView {
     style(in: context)
     invalidateMeasurement()
   }
-
   private static func makeGrid(
     _ block: MarkdownTableBlock, table: MarkdownTable, in context: NativeViewContext,
     reusing previous: NativeView?
@@ -83,7 +75,6 @@ final class TableCardView: NativeLayoutView {
       return MobileRichTable(table: table, context: context, expanded: false)
     #endif
   }
-
   private func style(in context: NativeViewContext) {
     let colors = MessageTableColors(environment: context)
     for (view, radius, fill) in [
@@ -100,7 +91,6 @@ final class TableCardView: NativeLayoutView {
       #endif
     }
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let controls = toolbar.configuration.size
     let size = grid.contentSizeThatFits(width: limit.width.map { max(0, $0 - 2 * padding) })
@@ -108,7 +98,6 @@ final class TableCardView: NativeLayoutView {
       width: limit.width ?? max(size.width, controls.width) + 2 * padding,
       height: size.height + controls.height + 3 * padding)
   }
-
   override func arrange(in rect: CGRect) {
     let (width, controls) = (max(0, rect.width - 2 * padding), toolbar.configuration.size)
     let barWidth = min(width, controls.width)
@@ -119,7 +108,6 @@ final class TableCardView: NativeLayoutView {
     grid.place(x: padding, y: top, width: width, height: max(0, rect.height - top - padding))
   }
 }
-
 extension MarkdownTable {
   @MainActor func linking(in context: NativeViewContext) -> Self {
     guard let links = context.workspaceFileLinks else { return self }
@@ -128,17 +116,14 @@ extension MarkdownTable {
       alignments: alignments)
   }
 }
-
 enum MarkdownTableAction: String {
   case copyMarkdown = "Copy as Markdown"
   case copyCSV = "Copy as CSV"
   case copyTSV = "Copy as TSV"
   case downloadCSV = "Download CSV"
   case downloadMarkdown = "Download Markdown"
-
   static let copy: [Self] = [.copyMarkdown, .copyCSV, .copyTSV]
   static let download: [Self] = [.downloadCSV, .downloadMarkdown]
-
   func run(on table: MarkdownTable, save: (TextExport) -> Void) {
     switch self {
     case .copyMarkdown: Pasteboard.copy(MarkdownTableText.markdown(table))
@@ -151,33 +136,27 @@ enum MarkdownTableAction: String {
     }
   }
 }
-
 struct TextExport: Identifiable {
   let text: String
   let name: String
   let type: UTType
   var id: String { name + String(text.hashValue) }
 }
-
 struct TextExportDocument {
   static var readableContentTypes: [UTType] { [.plainText] }
   static var writableContentTypes: [UTType] { [.plainText, .commaSeparatedText] }
   let text: String
   init(text: String) { self.text = text }
-
   init(file: FileWrapper) throws {
     guard file.isRegularFile, let data = file.regularFileContents,
       let text = String(bytes: data, encoding: .utf8)
     else { throw CocoaError(.fileReadCorruptFile) }
     self.text = text
   }
-
   func fileWrapper() -> FileWrapper { FileWrapper(regularFileWithContents: Data(text.utf8)) }
 }
-
 enum MarkdownTableControl: String, CaseIterable {
   case copy, download, expand
-
   var systemImage: String {
     switch self {
     case .copy: "doc.on.doc"
@@ -185,7 +164,6 @@ enum MarkdownTableControl: String, CaseIterable {
     case .expand: "arrow.up.left.and.arrow.down.right"
     }
   }
-
   var label: String {
     switch self {
     case .copy: "Copy table"
@@ -193,9 +171,7 @@ enum MarkdownTableControl: String, CaseIterable {
     case .expand: "Expand table"
     }
   }
-
   var identifier: String { "markdown.table.\(rawValue)" }
-
   var actions: [MarkdownTableAction] {
     switch self {
     case .copy: MarkdownTableAction.copy
@@ -203,28 +179,25 @@ enum MarkdownTableControl: String, CaseIterable {
     case .expand: []
     }
   }
-
   func frame(in bounds: CGRect, rightToLeft: Bool) -> CGRect {
     let size = Theme.Control.target
-    let offset = CGFloat(Self.allCases.firstIndex(of: self) ?? 0) * (size + Theme.Spacing.extraSmall)
+    let offset =
+      CGFloat(Self.allCases.firstIndex(of: self) ?? 0) * (size + Theme.Spacing.extraSmall)
     return CGRect(
       x: rightToLeft ? bounds.maxX - offset - size : bounds.minX + offset, y: bounds.minY,
       width: size, height: size)
   }
 }
-
 struct MarkdownTableControls: NativeControlConfiguration {
   typealias Coordinator = Void
   typealias Control = MessageTableControlsView
   let table: MarkdownTable
   @NativeValue var isExpanded: Bool
-
   var size: CGSize {
     let rect = (isExpanded ? MarkdownTableControl.download : .expand).frame(
       in: .zero, rightToLeft: false)
     return CGSize(width: rect.maxX, height: rect.height)
   }
-
   func makeControl(context: Context) -> MessageTableControlsView {
     #if os(macOS)
       MessageTableControlsView(environment: nil)
@@ -234,7 +207,6 @@ struct MarkdownTableControls: NativeControlConfiguration {
         tint: .secondaryLabel)
     #endif
   }
-
   func refresh(_ view: MessageTableControlsView, context: Context) {
     (view.table, view.direction, view.showsExpand) = (
       table, context.environment.layoutDirection, !isExpanded
@@ -250,7 +222,6 @@ struct MarkdownTableControls: NativeControlConfiguration {
       view.updateSymbols(size: context.environment.typeRamp.body, tint: .secondaryLabel)
     #endif
   }
-
   func measure(
     _ proposal: ControlSizeLimit, control view: MessageTableControlsView, context: Context
   ) -> CGSize? {
@@ -261,7 +232,6 @@ struct MarkdownTableControls: NativeControlConfiguration {
     #endif
   }
 }
-
 enum MarkdownTableText {
   static func markdown(_ table: MarkdownTable) -> String {
     let columns = table.allRows.map(\.count).max() ?? 0
@@ -281,18 +251,15 @@ enum MarkdownTableText {
     return ([row(table.header), "| " + rule.joined(separator: " | ") + " |"] + table.rows.map(row))
       .joined(separator: "\n") + "\n"
   }
-
   static func csv(_ table: MarkdownTable) -> String {
     delimited(table, separator: ",") { cell in
       cell.contains(where: { $0 == "," || $0 == "\"" || $0.isNewline })
         ? "\"" + cell.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : cell
     }
   }
-
   static func tsv(_ table: MarkdownTable) -> String {
     delimited(table, separator: "\t") { String($0.map { $0 == "\t" || $0.isNewline ? " " : $0 }) }
   }
-
   private static func delimited(
     _ table: MarkdownTable, separator: String, escape: (String) -> String
   ) -> String {
@@ -301,19 +268,16 @@ enum MarkdownTableText {
       .map { padded($0, to: columns).map(escape).joined(separator: separator) }
       .joined(separator: "\n") + "\n"
   }
-
   private static func padded(_ cells: [AttributedString], to count: Int) -> [String] {
     cells.map { String($0.characters) } + Array(repeating: "", count: max(count - cells.count, 0))
   }
 }
-
 enum CodeFileExtension {
   static func `for`(_ language: String?) -> String {
     let name = (language ?? "").lowercased().trimmingCharacters(in: .whitespaces)
     if let fence = CodeHighlighting.fenceName(language), let known = known[fence] { return known }
     return !name.isEmpty && name.count <= 10 && name.allSatisfy(\.isLetter) ? name : "txt"
   }
-
   private static let known: [String: String] = [
     "python": "py", "py": "py", "javascript": "js", "js": "js", "typescript": "ts", "ts": "ts",
     "tsx": "tsx", "jsx": "jsx", "rust": "rs", "rs": "rs", "swift": "swift", "go": "go",

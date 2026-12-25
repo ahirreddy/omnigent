@@ -2,51 +2,36 @@
 
 use serde_json::{Map, Value, json};
 
-use super::json::{as_object, opt_bool, opt_object, opt_str, opt_str_trimmed};
+use super::json::Obj;
 use super::projects::ProjectSummary;
-use super::requests::{malformed, uncertain, uncertain_ack, validate_identifier};
+use super::requests::{malformed, resource_path, uncertain, uncertain_ack};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::pub_structs;
 
 /// The host choice that provisions a managed sandbox (the web's `SANDBOX_HOST_CHOICE`).
 pub const SANDBOX_HOST_CHOICE: &str = "__sandbox__";
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ProjectSettings => "A project's new-session defaults; `None` is no default." {
-        pub host_id: Option<String> => "The host id, or [`SANDBOX_HOST_CHOICE`].",
-        pub workspace: Option<String> => "The working directory on that host.",
-        pub use_worktree: Option<bool> => "Start in a fresh worktree; `None` follows the user's global default.",
-        pub base_branch: Option<String> => "The branch new worktrees fork from.",
-        pub agent_id: Option<String> => "The agent id.",
-        pub model: Option<String> => "The model, for an agent that takes one.",
-        pub effort: Option<String> => "The reasoning effort, for an agent that takes one.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ProjectSettings => "A project's new-session defaults." {
+        pub host_id: Option<String>, pub workspace: Option<String>, pub use_worktree: Option<bool>,
+        pub base_branch: Option<String>, pub agent_id: Option<String>,
+        pub model: Option<String>, pub effort: Option<String>,
     }
 }
 
 impl ProjectSettings {
     /// Reads the settings from a project's `config` object; a missing one has none.
-    /// # Errors
-    /// A description of the first field with the wrong shape.
     pub fn from_config(config: Option<&Map<String, Value>>) -> Result<Self, String> {
-        let Some(config) = config else {
+        let Some(obj) = config.map(Obj) else {
             return Ok(Self::default());
         };
-        let text = |key: &str| opt_str_trimmed(config, key);
-        Ok(Self {
-            host_id: text("host_id")?,
-            workspace: text("workspace")?,
-            use_worktree: opt_bool(config, "use_worktree")?,
-            base_branch: text("base_branch")?,
-            agent_id: text("agent_id")?,
-            model: text("model")?,
-            // The server stores config untyped, so a malformed effort is no default.
-            effort: config
-                .get("effort")
-                .and_then(Value::as_str)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned),
-        })
+        // The server stores config untyped, so a malformed effort is no default.
+        decode_obj! { obj => Self {
+            host_id: trimmed, workspace: trimmed, use_worktree: opt_bool, base_branch: trimmed,
+            agent_id: trimmed, model: trimmed,
+            effort = obj.get("effort").and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_owned),
+        }}
     }
 
     /// `config` with this form's keys replaced, as the web's Project settings saves them: a folder only with a concrete host, the worktree choice only when it differs from the global default `always_use_worktree`, and a base branch only with a worktree.
@@ -97,29 +82,23 @@ impl ProjectSettings {
     }
 }
 
-pub_enums! {
+client_enums! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[serde(rename_all = "lowercase")] pub enum ProjectSortMode => "How the sidebar orders projects." {
-        Alphabetical => "By name.",
-        Manual => "The caller's saved order.",
+        Alphabetical, Manual,
     }
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The stored defaults of `project`; a label-only project has none yet.
-    /// # Errors
-    /// The read errors; [`SessionError::MalformedResponse`] for a malformed project or config.
     pub async fn project_settings(
         &self,
         project: &ProjectSummary,
     ) -> Result<ProjectSettings, SessionError> {
-        let result = self.project_config(project).await;
-        self.dispatch();
-        ProjectSettings::from_config(Some(&result?)).map_err(malformed("project config"))
+        let config = dispatch!(self, self.project_config(project).await)?;
+        ProjectSettings::from_config(Some(&config)).map_err(malformed("project config"))
     }
 
     /// Saves `settings` as `project`'s defaults, promoting a label-only project first, and returns the project with its id.
-    /// # Errors
-    /// The promotion's errors (see [`Self::rename_project`]); the read and write errors.
     pub async fn save_project_settings(
         &self,
         project: &ProjectSummary,
@@ -133,39 +112,39 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Saves the viewer's project mute alongside its existing config.
-    /// # Errors
-    /// As [`Self::save_project_settings`].
     pub async fn set_project_muted(
         &self,
         project: &ProjectSummary,
         muted: bool,
     ) -> Result<ProjectSummary, SessionError> {
-        self.update_project_config(project, |config| {
-            let mut config = config.clone();
-            if muted {
-                config.insert("muted".to_owned(), Value::Bool(true));
-            } else {
-                config.remove("muted");
-            }
-            Value::Object(config)
-        })
-        .await
+        self.set_project_config_key(project, "muted", muted.then_some(Value::Bool(true)))
+            .await
     }
 
     /// Sets or clears `project`'s emoji icon (`config.icon`), promoting a label-only project.
-    /// # Errors
-    /// As [`Self::save_project_settings`].
     pub async fn set_project_icon(
         &self,
         project: &ProjectSummary,
         icon: Option<&str>,
     ) -> Result<ProjectSummary, SessionError> {
-        let icon = icon.map(str::trim).filter(|icon| !icon.is_empty());
+        let value = icon
+            .map(str::trim)
+            .filter(|icon| !icon.is_empty())
+            .map(|icon| Value::String(icon.to_owned()));
+        self.set_project_config_key(project, "icon", value).await
+    }
+
+    async fn set_project_config_key(
+        &self,
+        project: &ProjectSummary,
+        key: &str,
+        value: Option<Value>,
+    ) -> Result<ProjectSummary, SessionError> {
         self.update_project_config(project, |config| {
             let mut config = config.clone();
-            match icon {
-                Some(icon) => config.insert("icon".into(), Value::String(icon.to_owned())),
-                None => config.remove("icon"),
+            match value {
+                Some(value) => config.insert(key.to_owned(), value),
+                None => config.remove(key),
             };
             Value::Object(config)
         })
@@ -173,28 +152,21 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// How projects are sorted (`GET /v1/projects/order`); a server without an order sorts them by name.
-    /// # Errors
-    /// The read errors; [`SessionError::MalformedResponse`] for a malformed body.
     pub async fn project_sort_mode(&self) -> Result<ProjectSortMode, SessionError> {
-        let result = self.get_json("/v1/projects/order", &[]).await;
-        self.dispatch();
-        if matches!(result, Err(SessionError::HttpStatus { status: 404 })) {
-            return Ok(ProjectSortMode::Alphabetical);
+        match dispatch!(self, self.get_json("/v1/projects/order", &[]).await) {
+            Err(SessionError::HttpStatus { status: 404 }) => Ok(ProjectSortMode::Alphabetical),
+            Ok(body) => Obj::of(&body, "/v1/projects/order")
+                .and_then(|obj| obj.str("sort_mode"))
+                .map(|mode| match mode.as_deref() {
+                    Some("manual") => ProjectSortMode::Manual,
+                    _ => ProjectSortMode::Alphabetical,
+                })
+                .map_err(malformed("/v1/projects/order")),
+            Err(error) => Err(error),
         }
-        let body = result?;
-        let bad = malformed("/v1/projects/order");
-        let object = as_object(&body, "/v1/projects/order").map_err(&bad)?;
-        Ok(
-            match opt_str(object, "sort_mode").map_err(&bad)?.as_deref() {
-                Some("manual") => ProjectSortMode::Manual,
-                _ => ProjectSortMode::Alphabetical,
-            },
-        )
     }
 
     /// Drops the saved project order, so projects sort by name again.
-    /// # Errors
-    /// The write errors.
     pub async fn sort_projects_alphabetically(&self) -> Result<(), SessionError> {
         self.write_json_empty(
             "PUT",
@@ -211,15 +183,11 @@ impl<T: HttpTransport> ClientCore<T> {
         let Some(id) = &project.id else {
             return Ok(Map::new());
         };
-        validate_identifier(id)?;
-        let path = format!("/v1/projects/{id}");
+        let path = resource_path("/v1/projects", id, "")?;
         let body = self.get_json(&path, &[]).await?;
-        let bad = malformed(&path);
-        let object = as_object(&body, &path).map_err(&bad)?;
-        Ok(opt_object(object, "config")
-            .map_err(&bad)?
-            .cloned()
-            .unwrap_or_default())
+        Obj::of(&body, &path)
+            .and_then(|obj| Ok(obj.obj("config")?.map(|c| c.0.clone()).unwrap_or_default()))
+            .map_err(malformed(&path))
     }
 
     async fn update_project_config(

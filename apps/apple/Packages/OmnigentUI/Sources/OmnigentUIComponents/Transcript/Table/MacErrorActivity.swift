@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import Observation
   import OmnigentCoreFFI
   import OmnigentPlatform
 
@@ -27,7 +26,7 @@
     private var feedback: String?
     private var row: Row?
     private var width: CGFloat = 0
-    private var observingActions = false
+    private let actionsObserver = TranscriptObservation()
     private(set) var height: CGFloat = 0
     var changed: (() -> Void)?
     init(style: TranscriptTableTextStyle, disclosures: TranscriptDisclosures) {
@@ -196,18 +195,13 @@
         signIn: actions?.openSignIn != nil)
     }
     private func observeActions() {
-      guard !observingActions, isAttachedToWindow else { return }
-      observingActions = true
+      guard !actionsObserver.isActive, isAttachedToWindow else { return }
       let previous = availableActions
-      _ = withObservationTracking {
+      _ = actionsObserver.track {
         availableActions
       } onChange: { [weak self] in
-        Task { @MainActor in
-          guard let self else { return }
-          self.observingActions = false
-          guard self.isAttachedToWindow else { return }
-          if self.availableActions != previous { self.refresh() } else { self.observeActions() }
-        }
+        guard let self, isAttachedToWindow else { return }
+        if availableActions != previous { refresh() } else { observeActions() }
       }
     }
     override func draw(_ dirtyRect: NSRect) {
@@ -285,7 +279,6 @@
       return end
     }
   }
-
   extension TranscriptTableRow {
     var retryActivity: Row? {
       guard case .segment(let entry) = content, case .item(.activity(let row)) = entry.segment,
@@ -294,8 +287,7 @@
       return row
     }
   }
-
-  final class MacRetryCell: TranscriptNativeCellView, TranscriptTableFlashCell {
+  final class MacRetryCell: TranscriptNativeCellView, TranscriptFlashRow {
     let style: TranscriptTableTextStyle
     private let grouped: Bool
     private let symbol = NativeIcon()
@@ -379,7 +371,6 @@
       flashView?.frame = flashFrame
     }
   }
-
   final class MacTerminalActivity: TranscriptFlippedView, MacActivityDisclosure {
     private let style: TranscriptTableTextStyle
     private let disclosures: TranscriptDisclosures
@@ -585,7 +576,7 @@
             container.lineFragmentPadding, container.widthTracksTextView,
             container.heightTracksTextView
           ) = (0, false, false)
-          container.size = CGSize(width: 100_000, height: MessageTextPreparedLayout.unlimitedHeight)
+          container.size = CGSize(width: 100_000, height: MessageTextKit2.unlimitedHeight)
         }
         documentView = text
       }

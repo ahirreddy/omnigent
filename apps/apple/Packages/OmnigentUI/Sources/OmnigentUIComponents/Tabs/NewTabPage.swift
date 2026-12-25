@@ -8,7 +8,6 @@ import OmnigentWorkspaceUI
 #else
   public import UIKit
 #endif
-
 /// Declared terminal destinations offered by the new-tab page.
 nonisolated public enum NewTabTerminals: Hashable, Sendable {
   /// Terminal names are not known yet; launch the default shell.
@@ -16,11 +15,9 @@ nonisolated public enum NewTabTerminals: Hashable, Sendable {
   /// Declared terminal names, or empty when the agent provides none.
   case declared([String])
 }
-
 /// Reason a remote browser cannot be launched immediately.
 nonisolated public enum RemoteBrowserLaunchIssue: Hashable, Sendable {
   case unconfirmed, serverDisabled, sandboxUnavailable, offline, missingConnector
-
   var menuTitle: String {
     switch self {
     case .unconfirmed: "Remote Browser (check availability)"
@@ -30,7 +27,6 @@ nonisolated public enum RemoteBrowserLaunchIssue: Hashable, Sendable {
     case .missingConnector: "Remote Browser (unavailable in this build)"
     }
   }
-
   /// Explanation displayed on the New Tab page.
   public var detail: String {
     switch self {
@@ -42,7 +38,6 @@ nonisolated public enum RemoteBrowserLaunchIssue: Hashable, Sendable {
     }
   }
 }
-
 /// Destinations available to open in a session's new-tab page.
 nonisolated public struct NewTabPageState: Hashable, Sendable {
   /// Session title that new tabs open in.
@@ -62,13 +57,12 @@ nonisolated public struct NewTabPageState: Hashable, Sendable {
     get { remoteBrowserIssue == .serverDisabled }
     set { remoteBrowserIssue = newValue ? .serverDisabled : nil }
   }
-
   /// Creates the new-tab page state for a session.
   public init(
     sessionTitle: String? = nil, canOpenBrowser: Bool = false,
     terminals: NewTabTerminals = .unknown, remoteBrowserProfiles: [String] = [],
-    usesRemoteChrome: Bool = false,
-    remoteBrowserUnavailable: Bool = false, remoteBrowserIssue: RemoteBrowserLaunchIssue? = nil
+    usesRemoteChrome: Bool = false, remoteBrowserUnavailable: Bool = false,
+    remoteBrowserIssue: RemoteBrowserLaunchIssue? = nil
   ) {
     (
       self.sessionTitle, self.canOpenBrowser, self.terminals, self.remoteBrowserProfiles,
@@ -78,7 +72,6 @@ nonisolated public struct NewTabPageState: Hashable, Sendable {
       remoteBrowserIssue ?? (remoteBrowserUnavailable ? .serverDisabled : nil)
     )
   }
-
   /// Primary profile selected for remote browser launch.
   public var remoteBrowserProfile: String {
     remoteBrowserProfiles.contains("default") ? "default" : remoteBrowserProfiles.first ?? "default"
@@ -87,7 +80,6 @@ nonisolated public struct NewTabPageState: Hashable, Sendable {
     remoteBrowserProfiles.filter { $0 != remoteBrowserProfile }
   }
 }
-
 /// Callbacks that launch each destination on the new-tab page.
 public struct NewTabPageActions {
   /// Opens the session's linked pull request list.
@@ -102,77 +94,63 @@ public struct NewTabPageActions {
   public var openRemoteBrowser: (@MainActor (String) -> Void)?
   /// Recovers or checks availability for remote browser streaming.
   public var recoverRemoteBrowser: (@MainActor () -> Void)?
-
   /// Creates the new-tab page actions.
   public init(
-    newSideChat: (@MainActor () -> Void)? = nil,
-    newTerminal: (@MainActor (String?) -> Void)? = nil,
+    newSideChat: (@MainActor () -> Void)? = nil, newTerminal: (@MainActor (String?) -> Void)? = nil,
     openBrowser: (@MainActor () -> Void)? = nil,
     openRemoteBrowser: (@MainActor (String) -> Void)? = nil
   ) {
-    self.newSideChat = newSideChat
-    self.newTerminal = newTerminal
-    self.openBrowser = openBrowser
-    self.openRemoteBrowser = openRemoteBrowser
+    (self.newSideChat, self.newTerminal, self.openBrowser, self.openRemoteBrowser) = (
+      newSideChat, newTerminal, openBrowser, openRemoteBrowser
+    )
   }
-
   func browser(in state: NewTabPageState) -> (@MainActor () -> Void)? {
     state.canOpenBrowser ? openBrowser : nil
   }
-
   func offersLaunchers(in state: NewTabPageState) -> Bool {
     openPullRequests != nil || newSideChat != nil || newTerminal != nil || browser(in: state) != nil
       || openRemoteBrowser != nil || state.remoteBrowserIssue != nil
   }
 }
-
 /// Combined state and actions for the new-tab page and `+` tab menu.
 public struct NewTabOptions {
   /// Available destinations for the session.
   public var state: NewTabPageState
   /// Handlers opening each destination.
   public var actions: NewTabPageActions
-
   /// Creates the new-tab options for a session.
   public init(state: NewTabPageState, actions: NewTabPageActions) {
     (self.state, self.actions) = (state, actions)
   }
 }
-
 /// New-tab launcher page offering side chat, terminals, pull requests, and browsers.
 public struct NewTabPage {
   private let state: NewTabPageState
   private let actions: NewTabPageActions
-
   /// Creates the new-tab page.
   public init(state: NewTabPageState, actions: NewTabPageActions) {
     (self.state, self.actions) = (state, actions)
   }
-
   /// Builds the launcher grid for the current session.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let page = NewTabSurface(frame: .zero)
     update(page, in: context)
     return page
   }
-
   /// Updates available destinations and the preferred terminal.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? NewTabSurface)?.show(NewTabOptions(state: state, actions: actions), in: context)
   }
 }
-
 enum NewTabLauncher: Equatable, Identifiable {
   case sideChat
   case terminal(NewTabTerminals, selected: String?)
   case pullRequests, browser
   case remote(profile: String, others: [String], chrome: Bool = false)
   case recovery(RemoteBrowserLaunchIssue, enabled: Bool)
-
   var id: String { descriptor.id }
   var title: String { descriptor.title }
   var symbol: String { descriptor.symbol }
-
   private var descriptor: (id: String, title: String, symbol: String) {
     switch self {
     case .sideChat: ("side-chat", "Side Chat", TabKind.sideChat.systemImage)
@@ -183,7 +161,6 @@ enum NewTabLauncher: Equatable, Identifiable {
     case .remote, .recovery: ("remote-browser", "Remote Browser", TabKind.remoteBrowser.systemImage)
     }
   }
-
   var detail: String {
     switch self {
     case .sideChat: "Ask about this session without interrupting it"
@@ -198,7 +175,6 @@ enum NewTabLauncher: Equatable, Identifiable {
     case .recovery(let issue, _): issue.detail
     }
   }
-
   var enabled: Bool {
     switch self {
     case .terminal(.declared(let names), _): !names.isEmpty
@@ -206,7 +182,6 @@ enum NewTabLauncher: Equatable, Identifiable {
     default: true
     }
   }
-
   var choices: [String] {
     switch self {
     case .terminal(.declared(let names), _) where names.count > 1: names
@@ -214,7 +189,6 @@ enum NewTabLauncher: Equatable, Identifiable {
     default: []
     }
   }
-
   var menuTitle: String {
     switch self {
     case .terminal(.declared(let names), let selected?) where names.count > 1:
@@ -223,7 +197,6 @@ enum NewTabLauncher: Equatable, Identifiable {
     default: title
     }
   }
-
   func open(using actions: NewTabPageActions) {
     guard enabled else { return }
     switch self {
@@ -236,7 +209,6 @@ enum NewTabLauncher: Equatable, Identifiable {
     }
   }
 }
-
 extension NewTabOptions {
   func launchers(preferred: String?) -> [NewTabLauncher] {
     var result: [NewTabLauncher] = []
@@ -262,7 +234,6 @@ extension NewTabOptions {
     }
     return result
   }
-
   func menuEntries(preferred: String?, locale: Locale, remember: @escaping (String) -> Void)
     -> [TabMenuEntry]
   {
@@ -309,7 +280,6 @@ extension NewTabOptions {
     }
   }
 }
-
 private struct NewTabPageStyle: Equatable {
   let title: NativeFont
   let body: NativeFont
@@ -322,7 +292,6 @@ private struct NewTabPageStyle: Equatable {
   let hover: NativeColor
   let borderWidth: CGFloat
   let rtl: Bool
-
   init(_ values: NativeViewContext) {
     (title, body, label, caption) = (
       values.font(.title2, weight: .semibold), values.font(.body),
@@ -336,23 +305,17 @@ private struct NewTabPageStyle: Equatable {
     )
   }
 }
-
 private final class NewTabSurface: NativeLayoutView {
-  private let canvas = ThemeBackdrop(.canvas, in: .init())
-  private let grid = NewTabPageGrid(frame: .zero)
+  private let (canvas, grid) = (ThemeBackdrop(.canvas, in: .init()), NewTabPageGrid(frame: .zero))
   private let scroll: NativeScrollPane
   private let observation = NativeObservation()
-  private var selection: StoredPreference<String>?
-  private var store: UserDefaults?
-
+  private var (selection, store): (StoredPreference<String>?, UserDefaults?) = (nil, nil)
   override init(frame: CGRect) {
     scroll = NativeScrollPane(content: grid)
     super.init(frame: frame)
     identify("newtab-page")
-    addSubview(canvas)
-    addSubview(scroll)
+    addSubviews([canvas, scroll])
   }
-
   func show(_ options: NewTabOptions, in context: NativeViewContext) {
     canvas.configure(.canvas, in: context)
     if store !== context.settingsDefaults {
@@ -374,19 +337,15 @@ private final class NewTabSurface: NativeLayoutView {
     }
   }
 }
-
 private final class NewTabPageGrid: NativeLayoutView {
-  private let heading = NativeLabel(lines: 1)
-  private let subtitle = NativeLabel(lines: 1)
+  private let (heading, subtitle) = (NativeLabel(lines: 1), NativeLabel(lines: 1))
   private let empty = NativeLabel(lines: 0)
-  private var cards: [String: NewTabLauncherCard] = [:]
-  private var title: String?
+  private var (cards, title): ([String: NewTabLauncherCard], String?) = ([:], nil)
   private var launchers: [NewTabLauncher] = []
   private var actions = NewTabPageActions()
   private var compact = false
   private var chooseTerminal: (String) -> Void = { _ in }
   private var style: NewTabPageStyle?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     for label in [heading, subtitle, empty] { addSubview(label) }
@@ -394,7 +353,6 @@ private final class NewTabPageGrid: NativeLayoutView {
     heading.isHeading = true
     heading.configureAccessibility(isElement: true)
   }
-
   func show(
     title: String?, launchers: [NewTabLauncher], actions: NewTabPageActions, compact: Bool,
     style: NewTabPageStyle, chooseTerminal: @escaping (String) -> Void
@@ -406,7 +364,8 @@ private final class NewTabPageGrid: NativeLayoutView {
     self.chooseTerminal = chooseTerminal
     guard changed else { return }
     self.style = style
-    apply(heading, String(localized: "New Tab"), font: style.title, color: style.primary, style: style)
+    apply(
+      heading, String(localized: "New Tab"), font: style.title, color: style.primary, style: style)
     (subtitle.isHidden, empty.isHidden) = (title == nil, !launchers.isEmpty)
     apply(
       subtitle, title.map { String(localized: "Opens in \($0)") } ?? "", font: style.body,
@@ -442,7 +401,6 @@ private final class NewTabPageGrid: NativeLayoutView {
     setAccessibilityNavigationOrder(elements)
     invalidateMeasurement()
   }
-
   private func apply(
     _ label: NativeLabel, _ text: String, font: NativeFont, color: NativeColor,
     style: NewTabPageStyle
@@ -450,13 +408,11 @@ private final class NewTabPageGrid: NativeLayoutView {
     (label.font, label.textColor, label.value) = (font, color, text)
     label.align(style.rtl ? .right : .left)
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? 640
     return CGSize(width: width, height: layoutPass(width: width, placing: false))
   }
   override func arrange(in rect: CGRect) { _ = layoutPass(width: rect.width, placing: true) }
-
   private func layoutPass(width: CGFloat, placing: Bool) -> CGFloat {
     guard width > 0, let style else { return 0 }
     let pad = compact ? Theme.Spacing.large : Theme.Spacing.section
@@ -489,20 +445,14 @@ private final class NewTabPageGrid: NativeLayoutView {
     return ceil(top + pad)
   }
 }
-
 private final class NewTabLauncherCard: NativeLayoutView {
-  private let primary = NativeButton("", role: .link)
-  private let symbol = NativeIcon()
-  private let title = NativeLabel(lines: 0)
-  private let detail = NativeLabel(lines: 2)
-  private var chooser: NativeView?
-  private var hoverTracker: NativeHoverTracker?
-  private var launcher: NewTabLauncher?
-  private var style: NewTabPageStyle?
+  private let (primary, symbol) = (NativeButton("", role: .link), NativeIcon())
+  private let (title, detail) = (NativeLabel(lines: 0), NativeLabel(lines: 2))
+  private var (chooser, hoverTracker): (NativeView?, NativeHoverTracker?) = (nil, nil)
+  private var (launcher, style): (NewTabLauncher?, NewTabPageStyle?) = (nil, nil)
   private var measured: (width: CGFloat, title: CGFloat, detail: CGFloat)?
   var open: ((NewTabLauncher) -> Void)?
   var choose: ((NewTabLauncher, String) -> Void)?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     for view in [symbol, title, detail, primary] as [NativeView] { addSubview(view) }
@@ -521,7 +471,6 @@ private final class NewTabLauncherCard: NativeLayoutView {
         border: style.border, borderWidth: style.borderWidth, cornerRadius: Theme.Radius.medium)
     }
   }
-
   func show(_ next: NewTabLauncher, style: NewTabPageStyle) {
     guard launcher != next || self.style != style else { return }
     (measured, launcher, self.style) = (nil, next, style)
@@ -544,22 +493,18 @@ private final class NewTabLauncherCard: NativeLayoutView {
     setAccessibleElements([primary, chooser].compactMap { $0 })
     requestLayout()
   }
-
   func height(width: CGFloat) -> CGFloat {
     let pad = Theme.Spacing.large
     let text = textHeights(width: max(0, width - 2 * pad))
     return 2 * pad + max(92, symbolHeight + text.title + text.detail + 2 * Theme.Spacing.small)
   }
-
   private func textHeights(width: CGFloat) -> (width: CGFloat, title: CGFloat, detail: CGFloat) {
     if let measured, measured.width == width { return measured }
     let result = (width, title.height(for: width), detail.height(for: width))
     measured = result
     return result
   }
-
   private var symbolHeight: CGFloat { ceil(style?.title.pointSize ?? 22) + 4 }
-
   override func arrange(in rect: CGRect) {
     let pad = Theme.Spacing.large
     let width = max(0, rect.width - 2 * pad)
@@ -582,7 +527,6 @@ private final class NewTabLauncherCard: NativeLayoutView {
       x: rtl ? inset : rect.width - choiceWidth - inset,
       y: max(0, pad + (symbolHeight - choiceHeight) / 2), width: choiceWidth, height: choiceHeight)
   }
-
   private func updateChooser(for launcher: NewTabLauncher) {
     guard !launcher.choices.isEmpty else {
       chooser?.removeFromSuperview()

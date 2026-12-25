@@ -5,7 +5,7 @@
 use super::*;
 use crate::client::test_support::{fixture_lines, json_str};
 use crate::realtime::test_support::FixedJitter;
-use crate::testing::{asserts, eqs, for_cases};
+use crate::testing::{asserts, dbg_has_all, eqs, for_cases};
 use AttachInput as In;
 use AttachOutput as Out;
 use AttachState as State;
@@ -14,7 +14,6 @@ use TransportError as TE;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use serde_json::Value;
-use std::fmt::Debug;
 struct Harness(TerminalAttach<FixedJitter>, u64);
 impl Harness {
     fn new(read_only: bool, slice: Option<&str>) -> Self {
@@ -82,20 +81,11 @@ impl Harness {
         self.attempt()
     }
 }
-fn chk(val: &impl Debug, wants: &str) {
-    let text = format!("{val:?}");
-    for want in wants.split('|') {
-        assert!(text.contains(want), "got {text}, missing {want}");
-    }
-}
 fn state(outputs: &[Out]) -> Option<&State> {
     outputs.iter().rev().find_map(|o| match o {
         Out::StateChanged { state } => Some(state),
         _ => None,
     })
-}
-fn st(outputs: &[Out], wants: &str) {
-    chk(&state(outputs).expect("state"), wants);
 }
 fn timer(outputs: &[Out]) -> Option<(TimerToken, u64)> {
     outputs.iter().find_map(|o| match o {
@@ -119,36 +109,17 @@ fn resize_text(cols: u16, rows: u16) -> SM {
 #[test]
 fn attach_io_control_frames_and_auth_failures() {
     let mut h = Harness::new(false, None);
-    let pre_rsz = h.resize(100, 30);
-    chk(&h.input(b"ls"), "InputDropped|len: 2|NotAttached");
-    let st_start = h.run(In::Start);
-    let opened = h.open();
-    st(&opened, "Attached { read_only: false }");
-    let same_rsz = h.resize(100, 30);
-    let rsz120 = h.resize(120, 40);
+    let (pre_rsz, drop_unatt, st_start, opened) = (
+        h.resize(100, 30),
+        h.input(b"ls"),
+        h.run(In::Start),
+        h.open(),
+    );
+    let (same_rsz, rsz120) = (h.resize(100, 30), h.resize(120, 40));
     let hi = b"\x1b[31mhi".to_vec();
     let bin_out = h.recv(SM::Binary(hi.clone()));
-    chk(
-        &h.recv(SM::Text(
-            r#"{"type":"tmux-replies","queries":["da1"]}"#.into(),
-        )),
-        "TmuxReplies { queries: [\"da1\"] }",
-    );
-    chk(
-        &h.recv(SM::Text(
-            r#"{"type":"clipboard-write","encoding":"base64","data":"aGk="}"#.into(),
-        )),
-        "ClipboardWrite { data: [104, 105] }",
-    );
-    chk(&h.recv(SM::Text("{bad".into())), "FrameRejected");
-    chk(
-        &h.recv(SM::Text(r#"{"type":"later"}"#.into())),
-        "UnknownFrame|\"later\"",
-    );
     let mut ro = Harness::new(true, None);
     ro.attached();
-    chk(&ro.input(b"x"), "InputDropped|len: 1|ReadOnly");
-    st(&Harness::ready().close(4500, "proxy"), "ServerError");
     for_cases! { (code, reason, sign_in) in {
         (401, "", true); (403, "", false);
         (1008, "authentication required", true); (1008, "not authorized", false);
@@ -162,13 +133,18 @@ fn attach_io_control_frames_and_auth_failures() {
     }}
     let mut early = Harness::new(false, None);
     early.run(In::Start);
-    st(&early.recv(SM::Binary(b"early".to_vec())), "HostContract");
-    st(
-        &early.fail(TE::Tls {
-            message: "cert".into(),
-        }),
-        "Unrecoverable",
-    );
+    dbg_has_all! {
+        drop_unatt => "InputDropped|len: 2|NotAttached";
+        state(&opened).unwrap() => "Attached { read_only: false }";
+        h.recv(SM::Text(r#"{"type":"tmux-replies","queries":["da1"]}"#.into())) => "TmuxReplies { queries: [\"da1\"] }";
+        h.recv(SM::Text(r#"{"type":"clipboard-write","encoding":"base64","data":"aGk="}"#.into())) => "ClipboardWrite { data: [104, 105] }";
+        h.recv(SM::Text("{bad".into())) => "FrameRejected";
+        h.recv(SM::Text(r#"{"type":"later"}"#.into())) => "UnknownFrame|\"later\"";
+        ro.input(b"x") => "InputDropped|len: 1|ReadOnly";
+        state(&Harness::ready().close(4500, "proxy")).unwrap() => "ServerError";
+        state(&early.recv(SM::Binary(b"early".to_vec()))).unwrap() => "HostContract";
+        state(&early.fail(TE::Tls { message: "cert".into() })).unwrap() => "Unrecoverable";
+    }
     asserts! { pre_rsz.is_empty(); same_rsz.is_empty(); !opened.contains(&Out::ResetScreen); }
     eqs! {
         state(&st_start) => Some(&State::Connecting);
@@ -192,7 +168,7 @@ fn reconnect_backoff_budget_wrong_replica_and_stop() {
         .position(|o| matches!(o, Out::Send { .. }))
         .unwrap();
     h.1 += 30_000;
-    chk(&h.close(1001, "going away"), "Connect {");
+    let away = h.close(1001, "going away");
     let delays: Vec<_> = (0..8)
         .map(|_| {
             let out = h.fail(TE::Offline {
@@ -208,33 +184,34 @@ fn reconnect_backoff_budget_wrong_replica_and_stop() {
         message: "slow".into(),
     });
     bud.fire(&r1);
-    st(
-        &bud.fail(TE::Timeout {
-            message: "slow".into(),
-        }),
-        "ReconnectBudgetExhausted|attempts: 1",
-    );
+    let exh = bud.fail(TE::Timeout {
+        message: "slow".into(),
+    });
     let mut rep = Harness::new(false, Some("host_1"));
     rep.attached();
-    chk(&rep.close(4400, "wrong"), "Connect {|slice_key: None");
+    let rep1 = rep.close(4400, "wrong");
     rep.open();
-    st(&rep.close(4400, "wrong"), "WrongReplica");
+    let rep2 = rep.close(4400, "wrong");
     let mut stop = Harness::new(false, None);
     let a = stop.attached();
-    st(
-        &stop.run(In::SendFailed {
-            attempt: a,
-            error: TE::Other {
-                message: "pipe".into(),
-            },
-        }),
-        "Reconnecting",
-    );
+    let send_fail = stop.run(In::SendFailed {
+        attempt: a,
+        error: TE::Other {
+            message: "pipe".into(),
+        },
+    });
     let stopped = stop.run(In::Stop);
     let late = stop.run(In::Message {
         attempt: a,
         message: SM::Binary(b"late".to_vec()),
     });
+    dbg_has_all! {
+        away => "Connect {";
+        state(&exh).unwrap() => "ReconnectBudgetExhausted|attempts: 1";
+        rep1 => "Connect {|slice_key: None";
+        state(&rep2).unwrap() => "WrongReplica";
+        state(&send_fail).unwrap() => "Reconnecting";
+    }
     asserts! { r_pos < s_pos; late.is_empty(); }
     eqs! {
         (d0, delays) => (250, vec![250, 500, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000]);

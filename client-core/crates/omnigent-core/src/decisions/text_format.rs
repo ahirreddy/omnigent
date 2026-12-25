@@ -3,12 +3,7 @@
 use crate::macros::{enum_table, pub_enums};
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TextFormat => "A format a text answer must match." {
-        Email => "`email`: an address such as `name@example.com`.",
-        Uri => "`uri`: an absolute URI such as `https://example.com/path`.",
-        Date => "`date`: an RFC 3339 full date, `YYYY-MM-DD`.",
-        DateTime => "`date-time`: an RFC 3339 date and time with its offset, `YYYY-MM-DDTHH:MM:SSZ`.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TextFormat { Email, Uri, Date, DateTime }
 }
 
 enum_table! {

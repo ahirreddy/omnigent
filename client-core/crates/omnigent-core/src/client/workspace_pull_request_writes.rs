@@ -46,18 +46,16 @@ fn write_body(resource: &str, original: &Value) -> Value {
 }
 
 fn confirmed(method: &str, request: &Value, payload: &Value) -> bool {
+    if is_any!(method; "EnableAutoMerge", "SetReviewThreadResolved", "EditComment", "DeleteComment", "AddReaction", "RemoveReaction", "SubmitReview", "SubmitReviewVerdict")
+    {
+        return super::pull_request_publication::confirmed(method, request, payload);
+    }
+    if is_any!(method; "StartPendingReview", "SubmitPendingReview", "DiscardPendingReview", "AddPendingReviewComment", "UpdatePendingReviewComment", "DeletePendingReviewComment")
+    {
+        return super::pending_pull_request_review::confirmed(method, request, payload);
+    }
     match method {
         "UploadAttachment" => confirmed_attachment(request, payload),
-        "EnableAutoMerge"
-        | "SetReviewThreadResolved"
-        | "EditComment"
-        | "DeleteComment"
-        | "AddReaction"
-        | "RemoveReaction"
-        | "SubmitReview"
-        | "SubmitReviewVerdict" => {
-            super::pull_request_publication::confirmed(method, request, payload)
-        }
         "EnqueuePullRequest" | "DequeuePullRequest" => {
             super::pull_request_queue::confirmed(method, request, payload)
         }
@@ -73,14 +71,6 @@ fn confirmed(method: &str, request: &Value, payload: &Value) -> bool {
             payload["object"] == "session.github.pr_draft"
                 && request["pr_url"] == payload["pr_url"]
                 && request["draft"] == payload["is_draft"]
-        }
-        "StartPendingReview"
-        | "SubmitPendingReview"
-        | "DiscardPendingReview"
-        | "AddPendingReviewComment"
-        | "UpdatePendingReviewComment"
-        | "DeletePendingReviewComment" => {
-            super::pending_pull_request_review::confirmed(method, request, payload)
         }
         "UpdateLabels" => payload["labels"].is_array(),
         "UpdateReviewers" => payload["reviewers"].is_array(),
@@ -151,12 +141,15 @@ impl<T: HttpTransport> ClientCore<T> {
             return Err(invalid_input("Unknown pull request change."));
         };
         let served = self.served_pr_method(session, method).await?;
-        if !served
-            && (resource.starts_with("pending-review/")
-                || resource.starts_with("lifecycle/")
-                || resource.starts_with("merge-queue/")
-                || resource.starts_with("publication/"))
-        {
+        let host_only = [
+            "pending-review/",
+            "lifecycle/",
+            "merge-queue/",
+            "publication/",
+        ]
+        .iter()
+        .any(|prefix| resource.starts_with(prefix));
+        if !served && host_only {
             return Err(method_missing(method));
         }
         let (target, body) = if served {

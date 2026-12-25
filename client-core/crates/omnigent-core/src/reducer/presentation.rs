@@ -16,13 +16,7 @@ pub(super) const SECTION_DETAIL_CHARS: usize = 16_384;
 pub(super) const SECTION_ENTRIES: usize = 500;
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct EventSection => "One block of the session activity surface (status, usage, plan, resources, children...)." {
-        pub id: String => "Stable id, for example `usage` or `child-<id>`.",
-        pub title: String => "Heading.",
-        pub summary: String => "One line.",
-        pub details: Vec<DetailSection> => "Detail blocks.",
-        pub session_id: Option<String> => "A session the section links to (a child, or the superseding session).",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct EventSection { pub id: String, pub title: String, pub summary: String, pub details: Vec<DetailSection>, pub session_id: Option<String> }
 }
 
 impl EventSection {
@@ -405,19 +399,12 @@ fn model_in_use(models: &std::collections::BTreeMap<String, ModelUsage>) -> Opti
 
 fn model_usage_line(model: &str, usage: &ModelUsage) -> String {
     let split = usage.input_tokens.is_some() || usage.output_tokens.is_some();
-    let counts = [
-        (usage.input_tokens, "input"),
-        (usage.output_tokens, "output"),
+    let counts = crate::macros::table! {
+        (usage.input_tokens, "input"), (usage.output_tokens, "output"),
         (usage.total_tokens.filter(|_| !split), "tokens"),
-        (
-            usage.cache_read_input_tokens.filter(|count| *count > 0),
-            "cache read",
-        ),
-        (
-            usage.cache_creation_input_tokens.filter(|count| *count > 0),
-            "cache write",
-        ),
-    ];
+        (usage.cache_read_input_tokens.filter(|count| *count > 0), "cache read"),
+        (usage.cache_creation_input_tokens.filter(|count| *count > 0), "cache write"),
+    };
     let mut parts: Vec<String> = counts
         .iter()
         .filter_map(|(count, label)| {

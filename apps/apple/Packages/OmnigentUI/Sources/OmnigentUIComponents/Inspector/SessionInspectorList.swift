@@ -35,8 +35,7 @@ final class SessionInspectorListView: NativeLayoutView {
     { UserDefaults.standard.object(forKey: codeBlockWordWrapKey) as? Bool ?? true },
     { UserDefaults.standard.set($0, forKey: codeBlockWordWrapKey) })
   let list = NativeListView<String, ID>(style: .insetGrouped, rowHeight: .automatic(estimated: 36))
-  private var expanded: Set<ID> = []
-  private var sections: SessionInspectorSections?
+  private var (expanded, sections): (Set<ID>, SessionInspectorSections?) = ([], nil)
   private var content: [ID: SessionInspectorRows.Content] = [:]
   fileprivate var environment = NativeViewContext()
   fileprivate var wrap: NativeValue<Bool> { Self.wrap }
@@ -57,9 +56,9 @@ final class SessionInspectorListView: NativeLayoutView {
         style = created
         return created
       }
-      func update(
-        _ env: NativeViewContext, wrapsCode: Bool, setCodeWrap: @escaping (Bool) -> Void
-      ) -> Bool {
+      func update(_ env: NativeViewContext, wrapsCode: Bool, setCodeWrap: @escaping (Bool) -> Void)
+        -> Bool
+      {
         (transcript.values, self.wrapsCode, self.setCodeWrap) = (env, wrapsCode, setCodeWrap)
         style?.setCodeWrap = setCodeWrap
         return style?.refresh(from: env, wrapsCode: wrapsCode) ?? false
@@ -338,8 +337,7 @@ struct SessionInspectorRows {
 }
 private final class SessionFactRowView: InspectorAutoRow {
   private let (titleField, valueField) = (NativeLabel(), NativeSelectableText())
-  private var iconView: NativeIcon?
-  private var iconWidth: CGFloat = 0
+  private var (iconView, iconWidth): (NativeIcon?, CGFloat) = (nil, 0)
   private var (rtl, hasTitle, isSingleLineValue) = (false, true, false)
   #if os(macOS)
     private var copyButton: MacToolCopyButton?
@@ -457,8 +455,7 @@ private final class SessionFactRowView: InspectorAutoRow {
   }
   private func layoutPass(width: CGFloat, placing: Bool) -> CGFloat {
     let (insetH, insetV) = (Theme.Spacing.medium, CGFloat(8))
-    let innerW = max(1, width - 2 * insetH)
-    let hasCopy = copyButton?.isHidden == false
+    let (innerW, hasCopy) = (max(1, width - 2 * insetH), copyButton?.isHidden == false)
     let copyW: CGFloat = hasCopy ? Theme.Control.target + Theme.Spacing.extraSmall : 0
     let iconInset: CGFloat = iconWidth > 0 ? iconWidth + Theme.Spacing.extraSmall : 0
     let available = max(1, innerW - copyW - iconInset)
@@ -491,8 +488,8 @@ private final class SessionFactRowView: InspectorAutoRow {
         _ view: NativeView?, _ left: CGFloat, _ top: CGFloat, _ span: CGFloat, _ height: CGFloat
       ) {
         view?.placeDirected(
-          CGRect(x: left, y: floor(top), width: span, height: height),
-          in: innerW, inset: insetH, rtl: rtl)
+          CGRect(x: left, y: floor(top), width: span, height: height), in: innerW, inset: insetH,
+          rtl: rtl)
       }
       let valueY =
         stacked ? insetV + titleH + Theme.Spacing.small : insetV + (contentH - valueH) / 2
@@ -664,8 +661,7 @@ final class SessionResourceButton: ContentButton {
     configurePlainPress(target: self, action: #selector(pressed))
     configureAccessibility(role: .button, isElement: true)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
   @objc private func pressed() { if isEnabled { onPress?() } }
   #if os(macOS)
     override func keyDown(with event: NSEvent) {
@@ -683,8 +679,7 @@ final class SessionResourceButton: ContentButton {
 final class SessionResourceRowView: InspectorAutoRow {
   let button = SessionResourceButton(frame: .zero)
   private let (chevron, activityIcon) = (NativeIcon(), NativeIcon())
-  private let titleField = NativeLabel()
-  private let summaryField = NativeLabel(secondary: true)
+  private let (titleField, summaryField) = (NativeLabel(), NativeLabel(secondary: true))
   private var (rtl, hasChevron, hasActivity) = (false, false, false)
   private var (bodyPointSize, minimumRowHeight): (CGFloat, CGFloat) = (13, 0)
   override var defaultRowHeight: CGFloat { max(32, minimumRowHeight) }
@@ -770,10 +765,8 @@ final class SessionResourceRowView: InspectorAutoRow {
     let activityStart = insetH + (glyphW > 0 ? glyphW + Theme.Spacing.extraSmall : 0)
     let activityW: CGFloat = hasActivity ? ceil(bodyPointSize) + 2 : 0
     let textStart = activityStart + (activityW > 0 ? activityW + Theme.Spacing.extraSmall : 0)
-    let available = max(1, width - textStart - insetH)
-    let hasSummary = !summaryField.value.isEmpty
-    let titleW = min(
-      titleField.lineWidth, hasSummary ? max(1, floor(available * 0.55)) : available)
+    let (available, hasSummary) = (max(1, width - textStart - insetH), !summaryField.value.isEmpty)
+    let titleW = min(titleField.lineWidth, hasSummary ? max(1, floor(available * 0.55)) : available)
     let summaryW = hasSummary ? max(1, available - titleW - gap) : 0
     let titleH = titleField.height(for: titleW)
     let summaryH = hasSummary ? summaryField.height(for: summaryW) : 0
@@ -786,8 +779,8 @@ final class SessionResourceRowView: InspectorAutoRow {
         (summaryField, textStart + titleW + gap, summaryW, summaryH),
       ] {
         view.placeDirected(
-          CGRect(x: left, y: floor((rowH - height) / 2), width: span, height: height),
-          in: width, rtl: rtl)
+          CGRect(x: left, y: floor((rowH - height) / 2), width: span, height: height), in: width,
+          rtl: rtl)
       }
       button.place(in: rect)
     }

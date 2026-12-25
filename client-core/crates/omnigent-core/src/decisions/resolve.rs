@@ -18,44 +18,27 @@ use crate::http::{HttpHeader, HttpRequest, HttpResponse, TransportError};
 use crate::macros::{pub_enums, pub_structs};
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq)] pub enum DecisionResponse => "What the user chose." {
-        Approve => "Accept a binary approval, or say a page card's page is done.",
-        Decline => "Decline any answerable card.",
-        Cancel => "Dismiss any answerable card without an explicit choice (MCP `cancel`).",
-        Answer(String) => "One of a [`DecisionKind::Choice`]'s options.",
-        Form(BTreeMap<String, ElicitationValue>) => "Values for a [`DecisionKind::Form`], keyed by field key.",
-        FormWithNotes { values: BTreeMap<String, ElicitationValue> => "The answers, as for [`DecisionResponse::Form`].", notes: BTreeMap<String, String> => "The notes.", } => "Values for a form, plus notes on fields that [accept them](super::FormField::accepts_notes), keyed by field key.",
-        ApproveAllEdits => "Accept and allow all edits (`allow_all_edits`).",
-        ApproveAutoMode => "Accept and switch to auto mode (`allow_auto_mode`).",
-        ApproveDirectories => "Accept and allow the offered directories (`permission_directories`).",
-        ApproveRemembering => "Accept and don't ask again for the remember scope.",
-        ApproveCommandPolicy(Vec<String>) => "Accept with the offered Codex command policy, which must match exactly.",
-        ApprovePersist(PersistMode) => "Accept with Codex or Antigravity persistence.",
-        ApproveSuggestions => "Accept and apply every update the request suggests ([`PermissionOptions::suggestions`](super::PermissionOptions::suggestions)).",
-        ApprovePlanMode(PermissionMode) => "Approve the plan and switch to one of its [`plan_modes`](super::PermissionOptions::plan_modes).",
-        DeclineWithFeedback(String) => "Decline with feedback the agent receives, on a card that [accepts it](Decision::accepts_feedback).",
+    #[derive(Debug, Clone, PartialEq)] pub enum DecisionResponse {
+        Approve, Decline, Cancel, Answer(String), Form(BTreeMap<String, ElicitationValue>),
+        FormWithNotes { values: BTreeMap<String, ElicitationValue>, notes: BTreeMap<String, String> },
+        ApproveAllEdits, ApproveAutoMode, ApproveDirectories, ApproveRemembering,
+        ApproveCommandPolicy(Vec<String>), ApprovePersist(PersistMode), ApproveSuggestions,
+        ApprovePlanMode(PermissionMode), DeclineWithFeedback(String),
     }
-    #[derive(Debug, Clone, PartialEq, thiserror::Error)] pub enum DecisionError => "Why an answer cannot be sent. Nothing was sent." {
-        #[error("This request is no longer available.")] NotFound { decision_id: String => "The id asked for." } => "The session shows no card with this id.",
-        #[error("This request has already been answered.")] AlreadyResolved { decision_id: String => "The id." } => "The card was already answered here, or the server resolved it.",
-        #[error("You have read-only access to this session.")] ReadOnly => "The session is read-only for this user.",
-        #[error("{0}")] Unsupported(UnsupportedReason) => "The card cannot be answered natively.",
-        #[error("Choose a valid response for this request.")] NotOffered => "The answer is not one the card offered.",
-        #[error("{0}")] InvalidAnswer(AnswerError) => "A form answer that fails validation.",
-        #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String => "The value." } => "A session or elicitation id that cannot be a path segment.",
+    #[derive(Debug, Clone, PartialEq, thiserror::Error)] pub enum DecisionError {
+        #[error("This request is no longer available.")] NotFound { decision_id: String },
+        #[error("This request has already been answered.")] AlreadyResolved { decision_id: String },
+        #[error("You have read-only access to this session.")] ReadOnly,
+        #[error("{0}")] Unsupported(UnsupportedReason),
+        #[error("Choose a valid response for this request.")] NotOffered,
+        #[error("{0}")] InvalidAnswer(AnswerError),
+        #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String },
     }
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)] pub enum ResolveRoute => "Which route carries the answer. Both resolve through the same server helper." {
-        #[default] Dedicated => "`POST /v1/sessions/{target}/elicitations/{id}/resolve` with the `ElicitationResult`.",
-        ApprovalEvent => "`POST /v1/sessions/{target}/events` with `{type: \"approval\", data: {elicitation_id, ...}}`.",
-    }
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)] pub enum ResolveRoute { #[default] Dedicated, ApprovalEvent }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq)] pub struct ResolveRequest => "A validated answer, ready to send." {
-        pub session_id: String => "The session to post to: the card's target, which may be a child of the viewed session.",
-        pub elicitation_id: String => "The elicitation id.",
-        pub result: ElicitationResult => "The MCP result.",
-    }
+    #[derive(Debug, Clone, PartialEq)] pub struct ResolveRequest { pub session_id: String, pub elicitation_id: String, pub result: ElicitationResult }
 }
 
 const fn accept(content: BTreeMap<String, ElicitationValue>) -> ElicitationResult {
@@ -372,15 +355,15 @@ pub struct ResolveAcknowledgement {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ResolveError => "Why a resolve did not succeed." {
-        #[error("{0}")] Endpoint(HostedAuthError) => "The request could not be built.",
-        #[error("could not encode the answer: {message}")] Encode { message: String => "Encoder detail." } => "The result could not be encoded.",
-        #[error("the answer may or may not have been delivered: {message}")] Uncertain { message: String => "What happened." } => "The outcome is unknown (no response, or a 5xx): the answer may have been delivered.",
-        #[error("the server redirected the answer (HTTP {status})")] Redirect { status: u16 => "The 3xx status." } => "A redirect, which is never followed.",
-        #[error("not signed in")] Unauthorized => "HTTP 401: the caller must drop the connection and ask for sign-in again.",
-        #[error("not allowed to answer requests in this session")] Forbidden => "HTTP 403: no edit permission on the target session.",
-        #[error("this session is no longer available")] SessionNotFound => "HTTP 404: the target session does not exist.",
-        #[error("the server rejected the answer with HTTP {status}: {body}")] Rejected { status: u16 => "The status.", body: String => "Response body, decoded lossily.", } => "Any other 4xx: the server refused the answer.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ResolveError {
+        #[error("{0}")] Endpoint(HostedAuthError),
+        #[error("could not encode the answer: {message}")] Encode { message: String },
+        #[error("the answer may or may not have been delivered: {message}")] Uncertain { message: String },
+        #[error("the server redirected the answer (HTTP {status})")] Redirect { status: u16 },
+        #[error("not signed in")] Unauthorized,
+        #[error("not allowed to answer requests in this session")] Forbidden,
+        #[error("this session is no longer available")] SessionNotFound,
+        #[error("the server rejected the answer with HTTP {status}: {body}")] Rejected { status: u16, body: String },
     }
 }
 
@@ -412,6 +395,7 @@ pub fn resolve_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{eqs, for_cases};
     use omnigent_protocol::FromWire;
     use serde_json::{Value, json};
 
@@ -422,31 +406,15 @@ mod tests {
         )
         .unwrap();
         let dec = Decision::from_request(&req, "session");
-        for resp in [
-            DecisionResponse::Approve,
-            DecisionResponse::Decline,
-            DecisionResponse::Cancel,
-            DecisionResponse::Answer("a".into()),
-            DecisionResponse::Form(BTreeMap::new()),
-        ] {
-            assert_eq!(dec.permission_result(&resp), Err(DecisionError::NotOffered));
-        }
+        for_cases! { resp in {
+            DecisionResponse::Approve; DecisionResponse::Decline; DecisionResponse::Cancel;
+            DecisionResponse::Answer("a".into()); DecisionResponse::Form(BTreeMap::new());
+        } { assert_eq!(dec.permission_result(&resp), Err(DecisionError::NotOffered)); }}
         let err = serde_json::from_str::<Value>("{").unwrap_err();
-        assert_eq!(
-            encode_failed(&err),
-            ResolveError::Encode {
-                message: err.to_string()
-            }
-        );
-        assert_eq!(
-            approval_event_body(json!({"action": "accept"}), "e1"),
-            Ok(json!({"type": "approval", "data": {"action": "accept", "elicitation_id": "e1"}}))
-        );
-        assert_eq!(
-            approval_event_body(json!(7), "e1"),
-            Err(ResolveError::Encode {
-                message: "expected an object result, got 7".into()
-            })
-        );
+        eqs! {
+            encode_failed(&err) => ResolveError::Encode { message: err.to_string() };
+            approval_event_body(json!({"action": "accept"}), "e1") => Ok(json!({"type": "approval", "data": {"action": "accept", "elicitation_id": "e1"}}));
+            approval_event_body(json!(7), "e1") => Err(ResolveError::Encode { message: "expected an object result, got 7".into() });
+        }
     }
 }

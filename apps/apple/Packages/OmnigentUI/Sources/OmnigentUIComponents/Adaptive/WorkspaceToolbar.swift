@@ -9,7 +9,6 @@ import Foundation
   import OmnigentPlatform
   public import UIKit
 #endif
-
 nonisolated struct SidebarPeek: Equatable {
   enum Phase: Equatable {
     case hidden
@@ -65,9 +64,7 @@ nonisolated struct SidebarPeek: Equatable {
 }
 #if os(macOS)
   enum WorkspaceToolbarIcon {
-    static let side: CGFloat = 28
-    static let gap: CGFloat = 4
-    static let points: CGFloat = 14
+    static let (side, gap, points): (CGFloat, CGFloat, CGFloat) = (28, 4, 14)
     static func style(_ button: NSButton) {
       button.symbolConfiguration = .init(pointSize: points, weight: .medium)
       button.contentTintColor = .labelColor
@@ -90,10 +87,8 @@ nonisolated struct SidebarPeek: Equatable {
     private let bar = NSToolbar(identifier: "workspace.toolbar")
     private let split: NSSplitView
     private let space: TitlebarStripSpace
-    private let anchor = TitlebarStripAnchorView()
-    private let strip = ToolbarSlot(frame: .zero)
-    private let controls = ToolbarSlot(frame: .zero)
-    private let actions = ToolbarSlot(frame: .zero)
+    private let (anchor, strip) = (TitlebarStripAnchorView(), ToolbarSlot(frame: .zero))
+    private let (controls, actions) = (ToolbarSlot(frame: .zero), ToolbarSlot(frame: .zero))
     private let (sizing, overflow) = (NativeObservation(), NativeObservation())
     private weak var host: NSWindow?
     private var context = NativeViewContext()
@@ -196,9 +191,7 @@ nonisolated struct SidebarPeek: Equatable {
       synchronize()
     }
     private var identifiers: [ID] {
-      [Self.sidebar, Self.separator]
-        + (showsStrip ? [Self.tabs] : [])
-        + [.flexibleSpace]
+      [Self.sidebar, Self.separator] + (showsStrip ? [Self.tabs] : []) + [.flexibleSpace]
         + (controls.content != nil ? [Self.controls] : [])
         + (actions.content != nil ? [Self.actions] : [])
     }
@@ -273,8 +266,7 @@ nonisolated struct SidebarPeek: Equatable {
     override var fittingSize: NSSize { intrinsicContentSize }
   }
   final class LeadingEdgePointerTracker: NativeLayoutView {
-    var visibility: NativeValue<Bool>?
-    var panelWidth: CGFloat = 0
+    var (visibility, panelWidth): (NativeValue<Bool>?, CGFloat) = (nil, 0)
     var peek = SidebarPeek()
     var isRightToLeft = false
     private var (area, delay): (NSTrackingArea?, Task<Void, Never>?) = (nil, nil)
@@ -336,8 +328,7 @@ nonisolated struct SidebarPeek: Equatable {
         ?? .prerendered
     }
   }
-  @MainActor
-  final class SidebarSlide {
+  @MainActor final class SidebarSlide {
     static let duration: CFTimeInterval = 0.25
     static let collapse: CAAnimation = {
       let animation = CABasicAnimation()
@@ -377,16 +368,16 @@ nonisolated struct SidebarPeek: Equatable {
       }
     }
     init(
-      _ controller: NSSplitViewController, mode: SidebarSlideMode,
-      inspector: NSSplitViewItem? = nil
+      _ controller: NSSplitViewController, mode: SidebarSlideMode, inspector: NSSplitViewItem? = nil
     ) {
       (self.controller, self.mode, isInspector) = (controller, mode, inspector != nil)
       if let inspector {
         (inspector.animations, sidebarItem) = (["collapsed": Self.collapse], inspector)
         return
       }
-      guard let sidebar = controller.splitViewItems.first(where: { $0.behavior == .sidebar })
-      else { return }
+      guard let sidebar = controller.splitViewItems.first(where: { $0.behavior == .sidebar }) else {
+        return
+      }
       (sidebarItem, sidebar.animations) = (sidebar, ["collapsed": Self.collapse])
       watch = sidebar.observe(\.isCollapsed, options: [.prior, .old, .new]) {
         [weak self] _, change in
@@ -437,9 +428,9 @@ nonisolated struct SidebarPeek: Equatable {
         Self.holdAnimationGroup()
       }
       guard mode == .prerendered, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-        let controller, controller.isViewLoaded,
-        let window = unsafe controller.view.window, window.isVisible, !window.inLiveResize,
-        let sidebar = sidebarItem, let detail = detailItem?.viewController.view
+        let controller, controller.isViewLoaded, let window = unsafe controller.view.window,
+        window.isVisible, !window.inLiveResize, let sidebar = sidebarItem,
+        let detail = detailItem?.viewController.view
       else { return }
       start = Start(
         hides: !sidebar.isCollapsed, detail: detail.convert(detail.bounds, to: nil),
@@ -467,11 +458,9 @@ nonisolated struct SidebarPeek: Equatable {
     }
     private func didSlide() {
       let (revision, inspector) = (generation, isInspector)
-      MainRunLoop.perform { [weak self] in
-        MainActor.assumeIsolated {
-          if self?.generation == revision { self?.animate() }
-          if !inspector { Self.settle() }
-        }
+      MainRunLoop.onMain { [weak self] in
+        if self?.generation == revision { self?.animate() }
+        if !inspector { Self.settle() }
       }
     }
     private static func settle() {
@@ -560,8 +549,9 @@ nonisolated struct SidebarPeek: Equatable {
       let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
       let number = window.windowNumber
       clicks = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-        guard event.windowNumber == number, area?.contains(event.locationInWindow) != false
-        else { return event }
+        guard event.windowNumber == number, area?.contains(event.locationInWindow) != false else {
+          return event
+        }
         return MainActor.assumeIsolated { self?.isSliding == true } ? nil : event
       }
     }
@@ -609,20 +599,18 @@ nonisolated struct SidebarPeek: Equatable {
       }
       let palette = context.omnigentTheme.palette(for: context.colorScheme)
       let color = (palette.canvas ?? .systemBackground).resolvedColor(with: parent.traitCollection)
-      let left = corner.minX == parent.bounds.minX
-      let shade = gradient ?? CAGradientLayer()
-      CATransaction.begin()
-      CATransaction.setDisableActions(true)
-      shade.type = .radial
-      shade.startPoint = CGPoint(x: left ? 0 : 1, y: 0)
-      shade.endPoint = CGPoint(x: left ? 1 : 0, y: 1)
-      shade.colors = [color.cgColor, color.cgColor, color.withAlphaComponent(0).cgColor]
-      (shade.locations, shade.frame) = ([0, 0.62, 1], corner)
-      if gradient == nil {
-        parent.layer.insertSublayer(shade, above: list.layer)
-        gradient = shade
+      let (left, shade) = (corner.minX == parent.bounds.minX, gradient ?? CAGradientLayer())
+      withoutLayerAnimations {
+        (shade.type, shade.startPoint, shade.endPoint) = (
+          .radial, CGPoint(x: left ? 0 : 1, y: 0), CGPoint(x: left ? 1 : 0, y: 1)
+        )
+        shade.colors = [color.cgColor, color.cgColor, color.withAlphaComponent(0).cgColor]
+        (shade.locations, shade.frame) = ([0, 0.62, 1], corner)
+        if gradient == nil {
+          parent.layer.insertSublayer(shade, above: list.layer)
+          gradient = shade
+        }
       }
-      CATransaction.commit()
     }
   }
   extension UIView {
@@ -676,8 +664,7 @@ nonisolated struct SidebarPeek: Equatable {
         })
     }
   }
-  @available(iOS 27.1, *)
-  extension HingePosture {
+  @available(iOS 27.1, *) extension HingePosture {
     init(_ hinge: UIHinge?) {
       switch hinge?.status {
       case .closed: self = .closed
@@ -699,8 +686,7 @@ nonisolated struct SidebarPeek: Equatable {
       edge.setLayerShadow(opacity: 0.25, radius: 3, offset: .zero)
       addSubview(edge)
     }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
     func apply(layout: PhoneSidebarLayout, shown: Bool, in context: NativeViewContext) {
       semanticContentAttribute = context.isRightToLeft ? .forceRightToLeft : .forceLeftToRight
       accessibilityLabel = String(localized: "Close sidebar", locale: context.locale)
@@ -755,18 +741,16 @@ nonisolated struct SidebarPeek: Equatable {
         button.configuration?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(
           pointSize: 15)
       }
-      addSubview(surface)
-      addSubview(controlsViewport)
+      addSubviews([surface, controlsViewport])
       controlsViewport.contentInsetAdjustmentBehavior = .never
-      (controlsViewport.delaysContentTouches, controlsViewport.showsVerticalScrollIndicator) =
-        (false, false)
+      (controlsViewport.delaysContentTouches, controlsViewport.showsVerticalScrollIndicator) = (
+        false, false
+      )
       for child in [
-        toggleButton, projectButton, titleLabel, strip, add, controls, conversation,
-        inspector, harness,
+        toggleButton, projectButton, titleLabel, strip, add, controls, conversation, inspector,
+        harness,
       ] { controlsViewport.addSubview(child) }
     }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
     func sidebarShown(_ shown: Bool) {
       toggleButton.accessibilityLabel = shown ? "Close sidebar" : "Open sidebar"
     }
@@ -774,8 +758,8 @@ nonisolated struct SidebarPeek: Equatable {
       (titleLabel.value, titleLabel.accessibilityValue) = (title, subtitle)
     }
     func configure(
-      _ tabs: TabStripContent?, session: ConversationToolbarItems?,
-      showProjects: Bool, in context: NativeViewContext
+      _ tabs: TabStripContent?, session: ConversationToolbarItems?, showProjects: Bool,
+      in context: NativeViewContext
     ) {
       (vertical, rtl) = (context.usesVerticalSessionToolbar, context.isRightToLeft)
       surface.configure(.glass(), in: context, radius: 21)
@@ -870,8 +854,7 @@ nonisolated struct SidebarPeek: Equatable {
   }
   final class WorkspaceColumns: NativeLayoutView {
     let columns: ShellColumns
-    let detail = NativeSlot()
-    let section = NativeValue<PhoneSidebarSection>.local(.home)
+    let (detail, section) = (NativeSlot(), NativeValue<PhoneSidebarSection>.local(.home))
     var onLayoutChange: (() -> Void)?
     var onPeekChange: (() -> Void)?
     private var context = NativeViewContext()
@@ -891,12 +874,10 @@ nonisolated struct SidebarPeek: Equatable {
       clipsToBounds = true
       divider.backgroundColor = PhoneSidebarStyle.divider
       leading.backgroundColor = PhoneSidebarStyle.surface
-      leading.addSubview(sidebar)
-      leading.addSubview(divider)
+      leading.addSubviews([sidebar, divider])
       page.backgroundColor = .systemBackground
       for child in [detail, header, backdrop] { page.addSubview(child) }
-      addSubview(leading)
-      addSubview(page)
+      addSubviews([leading, page])
       backdrop.close = { [weak self] in self?.closeSidebar() }
       header.toggle = { [weak self] in self?.toggle() }
       header.projects = { [weak self] in
@@ -907,8 +888,6 @@ nonisolated struct SidebarPeek: Equatable {
       edge.edges = .left
       addGestureRecognizer(edge)
     }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
     private func isSidebarVisible(_ layout: PhoneSidebarLayout) -> Bool {
       layout == .columns ? columnsSidebar : temporarySidebar
     }
@@ -930,8 +909,7 @@ nonisolated struct SidebarPeek: Equatable {
       var usesMenu: Bool
     }
     private func placement(for size: CGSize) -> Placement {
-      let phone = traitCollection.userInterfaceIdiom == .phone
-      let hinge = context.hasDeviceHinge
+      let (phone, hinge) = (traitCollection.userInterfaceIdiom == .phone, context.hasDeviceHinge)
       let small =
         ShortWindowLayout.horizontalClass(
           horizontal: traitCollection.horizontalSizeClass,
@@ -948,9 +926,9 @@ nonisolated struct SidebarPeek: Equatable {
         usesMenu: !vertical && (hinge || phone))
     }
     private var current: Placement { placement ?? placement(for: bounds.size) }
-    func destination(_ selection: NativeValue<SidebarDestination?>)
-      -> NativeValue<SidebarDestination?>
-    {
+    func destination(_ selection: NativeValue<SidebarDestination?>) -> NativeValue<
+      SidebarDestination?
+    > {
       NativeValue(
         { selection.value },
         { [weak self] value in

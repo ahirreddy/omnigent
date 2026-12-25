@@ -1,6 +1,6 @@
 //! The tab state one attach knows: navigation, control, cursor, text input, viewport, settings, stats and open dialogs, kept current from host messages.
 
-use crate::macros::pub_structs;
+use crate::macros::{pub_structs, table};
 use omnigent_protocol::remote_browser::{
     AttachMode, ControlState, CursorUpdate, DialogOpened, Holder, HostHello, HostMessage,
     MobileEmulation, NavState, Owner, ScrollMetrics, SelectionState, Settings, Stats,
@@ -8,27 +8,16 @@ use omnigent_protocol::remote_browser::{
 };
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq)] pub struct TabState => "What the client shows for one remote tab." {
-        pub profile: Option<String> => "The tab's profile, from `hello`.",
-        pub host_version: Option<String> => "The host build, from `hello`.",
-        pub mode: Option<AttachMode> => "The authoritative mode, from `hello`.",
-        pub features: Vec<String> => "Optional capabilities the host announced.",
-        pub codecs: Vec<String> => "Stream codecs the current host can send.",
-        pub nav: Option<NavState> => "Navigation.",
-        pub control: Option<ControlState> => "Control ownership.",
-        pub cursor: CursorUpdate => "The cursor to draw locally.",
-        pub text_input: TextInputUpdate => "The focused field's keyboard mode.",
-        pub viewport: Option<Viewport> => "The viewport.",
-        pub viewport_scope: ViewportScope => "Whose viewport is applied (v1.1; `Tab` before the host says otherwise).",
-        pub mobile: MobileEmulation => "Mobile emulation (v1.1).",
-        pub agent_viewport: Option<Viewport> => "The agent's viewport while a control-scoped one is applied (v1.1).",
-        pub selection: Option<SelectionState> => "The page's selection or caret, while reported (v1.1).",
-        pub scroll: Option<ScrollMetrics> => "The main frame's scroll metrics, while reported (v1.1).",
-        pub settings: Option<Settings> => "Effective settings.",
-        pub stats: Option<Stats> => "The latest stats, while requested.",
-        pub dialogs: Vec<DialogOpened> => "Open JS dialogs, oldest first.",
-        pub closed: Option<TabClosedReason> => "Set once the host said the tab ended.",
+    #[derive(Debug, Clone, PartialEq)] pub struct TabState {
+        pub profile: Option<String>, pub host_version: Option<String>, pub mode: Option<AttachMode>,
+        pub features: Vec<String>, pub codecs: Vec<String>, pub nav: Option<NavState>,
+        pub control: Option<ControlState>, pub cursor: CursorUpdate, pub text_input: TextInputUpdate,
+        pub viewport: Option<Viewport>, pub viewport_scope: ViewportScope, pub mobile: MobileEmulation,
+        pub agent_viewport: Option<Viewport>, pub selection: Option<SelectionState>,
+        pub scroll: Option<ScrollMetrics>, pub settings: Option<Settings>, pub stats: Option<Stats>,
+        pub dialogs: Vec<DialogOpened>, pub closed: Option<TabClosedReason>,
     }
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteCursorImage"))] pub struct CursorImage { pub png: Vec<u8>, pub hotspot_x: f64, pub hotspot_y: f64, pub scale: f64 }
 }
 
 impl Default for TabState {
@@ -156,15 +145,6 @@ impl TabState {
     }
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteCursorImage"))] pub struct CursorImage => "A decoded custom cursor image." {
-        pub png: Vec<u8> => "PNG bytes.",
-        pub hotspot_x: f64 => "Hotspot x in image px.",
-        pub hotspot_y: f64 => "Hotspot y in image px.",
-        pub scale: f64 => "Image px per CSS px.",
-    }
-}
-
 impl TabState {
     /// The custom cursor image, when the cursor is `custom`.
     #[must_use]
@@ -186,101 +166,48 @@ impl TabState {
 }
 
 /// The CSS cursor keywords of protocol v1.
-pub const KNOWN_CURSORS: [&str; 27] = [
-    "default",
-    "pointer",
-    "text",
-    "crosshair",
-    "wait",
-    "progress",
-    "help",
-    "move",
-    "not-allowed",
-    "grab",
-    "grabbing",
-    "none",
-    "ew-resize",
-    "ns-resize",
-    "nesw-resize",
-    "nwse-resize",
-    "col-resize",
-    "row-resize",
-    "zoom-in",
-    "zoom-out",
-    "copy",
-    "alias",
-    "cell",
-    "context-menu",
-    "vertical-text",
-    "all-scroll",
-    "custom",
-];
+pub const KNOWN_CURSORS: [&str; 27] = table! {
+    "default", "pointer", "text", "crosshair", "wait", "progress", "help", "move", "not-allowed",
+    "grab", "grabbing", "none", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize",
+    "col-resize", "row-resize", "zoom-in", "zoom-out", "copy", "alias", "cell", "context-menu",
+    "vertical-text", "all-scroll", "custom"
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::remote_browser::test_support::message_text;
+    use crate::testing::{asserts, eqs};
     fn host(name: &str) -> HostMessage {
         HostMessage::decode(&message_text(&format!("host_to_client/{name}"))).unwrap()
     }
 
     #[test]
     fn applies_every_fixture_message() {
-        let mut state = TabState::default();
-        assert!(state.apply(&host("hello")));
-        assert_eq!(state.profile.as_deref(), Some("default"));
-        assert!(!state.holds_control());
-        assert!(state.apply(&host("nav")));
-        assert!(!state.apply(&host("nav")), "the same nav changes nothing");
-        assert!(state.apply(&host("control_user_this")));
-        assert!(state.holds_control());
-        assert!(state.apply(&host("control_grace")));
-        assert!(state.in_grace_period());
-        assert!(state.apply(&host("cursor_custom")));
-        let image = state.custom_cursor().unwrap().unwrap();
-        assert!(image.png.starts_with(b"\x89PNG"));
-        assert!(state.apply(&host("cursor_unknown")));
-        assert!(state.custom_cursor().is_none());
-        assert_eq!(state.cursor_keyword(), "default");
-        assert!(state.apply(&host("cursor")));
-        assert_eq!(state.cursor_keyword(), "pointer");
-        assert!(state.apply(&host("text_input")));
-        assert_eq!(state.text_input.mode, TextInputMode::Email);
-        assert!(state.apply(&host("dialog")));
-        assert!(state.apply(&host("dialog_alert")));
-        assert_eq!(state.dialogs.len(), 2);
-        assert!(state.apply(&host("dialog_closed")));
-        assert_eq!(state.dialogs[0].id, "dlg_2");
-        assert!(state.apply(&host("viewport")));
-        assert_eq!(state.viewport.unwrap().w, 1440);
-        assert!(state.apply(&host("viewport_control_v1_1")));
-        assert_eq!(state.viewport_scope, ViewportScope::Control);
-        assert_eq!(state.mobile, MobileEmulation::Layout);
-        assert_eq!(state.agent_viewport.unwrap().w, 1280);
-        assert!(
-            state.apply(&host("viewport")),
-            "a v1 viewport resets the v1.1 fields"
-        );
-        assert_eq!(state.viewport_scope, ViewportScope::Tab);
-        assert!(state.agent_viewport.is_none());
-        assert!(state.apply(&host("selection_v1_1")));
-        assert_eq!(state.selection.unwrap().length, 11);
-        assert!(state.apply(&host("scroll_v1_1")));
-        assert!(state.scroll.is_some());
-        assert!(
-            !state.apply(&host("clipboard_v1_1")),
-            "clipboard is an event, not state"
-        );
-        assert!(!state.has_feature("edit"));
-        assert!(state.apply(&host("hello_v1_1")));
-        assert!(state.has_feature("edit") && state.scroll.is_none());
-        assert!(state.apply(&host("settings")));
-        assert!(state.apply(&host("stats")));
-        state.reset_connection();
-        assert!(state.stats.is_none());
-        assert!(!state.apply(&host("pong")));
-        assert!(!state.apply(&host("unknown_type")));
-        assert!(state.apply(&host("tab_closed")));
-        assert_eq!(state.closed, Some(TabClosedReason::Crashed));
+        let mut s = TabState::default();
+        asserts! {
+            s.apply(&host("hello")); s.profile.as_deref() == Some("default"); !s.holds_control();
+            s.apply(&host("nav")); !s.apply(&host("nav"));
+            s.apply(&host("control_user_this")); s.holds_control();
+            s.apply(&host("control_grace")); s.in_grace_period();
+            s.apply(&host("cursor_custom")); s.custom_cursor().unwrap().unwrap().png.starts_with(b"\x89PNG");
+            s.apply(&host("cursor_unknown")); s.custom_cursor().is_none(); s.cursor_keyword() == "default";
+            s.apply(&host("cursor")); s.cursor_keyword() == "pointer";
+            s.apply(&host("text_input")); s.text_input.mode == TextInputMode::Email;
+            s.apply(&host("dialog")); s.apply(&host("dialog_alert")); s.dialogs.len() == 2;
+            s.apply(&host("dialog_closed")); s.dialogs[0].id == "dlg_2";
+            s.apply(&host("viewport")); s.viewport.unwrap().w == 1440;
+            s.apply(&host("viewport_control_v1_1")); s.viewport_scope == ViewportScope::Control;
+            s.mobile == MobileEmulation::Layout; s.agent_viewport.unwrap().w == 1280;
+            s.apply(&host("viewport")); s.viewport_scope == ViewportScope::Tab; s.agent_viewport.is_none();
+            s.apply(&host("selection_v1_1")); s.selection.unwrap().length == 11;
+            s.apply(&host("scroll_v1_1")); s.scroll.is_some();
+            !s.apply(&host("clipboard_v1_1")); !s.has_feature("edit");
+            s.apply(&host("hello_v1_1")); s.has_feature("edit") && s.scroll.is_none();
+            s.apply(&host("settings")); s.apply(&host("stats"));
+        }
+        s.reset_connection();
+        asserts! { s.stats.is_none(); !s.apply(&host("pong")); !s.apply(&host("unknown_type")); s.apply(&host("tab_closed")); }
+        eqs! { s.closed => Some(TabClosedReason::Crashed); }
     }
 }

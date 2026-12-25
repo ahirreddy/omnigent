@@ -512,11 +512,7 @@ nonisolated public enum LocalUIFeature: String, CaseIterable, Identifiable, Send
   }
   func save(_ choices: [String: Bool], for server: String) {
     values[server] = choices
-    if choices.isEmpty {
-      defaults.removeObject(forKey: key(server))
-    } else {
-      defaults.set(choices, forKey: key(server))
-    }
+    defaults.set(choices.isEmpty ? nil : choices, forKey: key(server))
   }
 }
 /// How a device uses an advertised UI feature.
@@ -747,10 +743,10 @@ nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sen
   public func markFailureRead(_ runID: String) {
     guard readRunIDs.insert(runID).inserted else { return }
     readRunOrder.append(runID)
-    if readRunOrder.count > Self.readRunLimit {
-      let dropped = readRunOrder.prefix(readRunOrder.count - Self.readRunLimit)
-      readRunIDs.subtract(dropped)
-      readRunOrder.removeFirst(dropped.count)
+    let overflow = readRunOrder.count - Self.readRunLimit
+    if overflow > 0 {
+      readRunIDs.subtract(readRunOrder.prefix(overflow))
+      readRunOrder.removeFirst(overflow)
     }
     if let readRunsKey { defaults.set(readRunOrder, forKey: readRunsKey) }
   }

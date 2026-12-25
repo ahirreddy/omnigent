@@ -8,7 +8,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Workflows owned by the caller and shared with them.
 public struct WorkflowsView {
   fileprivate let state: WorkflowsViewState
@@ -38,8 +37,8 @@ public struct WorkflowsView {
       ])
     let add = actions.create.map { create in
       ctx.button(
-        "New workflow", symbol: "plus", iconOnly: ctx.layoutWidth == .compact,
-        style: .primary, help: "New workflow", id: "workflows-new"
+        "New workflow", symbol: "plus", iconOnly: ctx.layoutWidth == .compact, style: .primary,
+        help: "New workflow", id: "workflows-new"
       ) {
         ctx.presentSheet("New workflow", showsDone: false) { sheet in
           NewWorkflowSheet(create: create, nameTaken: actions.nameTaken, close: sheet.dismiss)
@@ -304,14 +303,12 @@ public struct WorkflowPlannerStart {
   }
 }
 struct NewWorkflowSheet {
-  static let nameLimit = 80
-  static let descriptionLimit = 2_000
+  static let (nameLimit, descriptionLimit) = (80, 2_000)
   let create: (@MainActor (NewWorkflowDraft) async -> String?)?
   let nameTaken: (@MainActor (String) -> Bool)?
   let close: @MainActor () -> Void
   func makeView(in ctx: NativeViewContext = .init()) -> NativeView {
-    let draft = NativeValue.local(NewWorkflowDraft())
-    let saving = NativeValue.local(false)
+    let (draft, saving) = (NativeValue.local(NewWorkflowDraft()), NativeValue.local(false))
     let error = NativeValue<String?>.local(nil)
     func taken() -> Bool {
       let name = draft.value.name.trimmed
@@ -521,9 +518,7 @@ struct WorkflowStepsGraph {
   let graph: WorkflowGraphState
   var perform: (@MainActor (WorkflowStepState, TaskAction) -> Void)?
   static let nodeWidth: CGFloat = platformValue(mac: 240, ios: 220)
-  static let columnGap: CGFloat = 24
-  static let rowGap: CGFloat = 28
-  static let goalHeight: CGFloat = 70
+  static let (columnGap, rowGap, goalHeight): (CGFloat, CGFloat, CGFloat) = (24, 28, 70)
   static let nameHeight: CGFloat = 44
   func makeView(in ctx: NativeViewContext = .init()) -> NativeView {
     let view = WorkflowGraphView()
@@ -577,8 +572,7 @@ private final class WorkflowGraphView: NativeLayoutView {
       tops.append(cursor)
       cursor += height + WorkflowStepsGraph.rowGap
     }
-    let columns = CGFloat(max(graph.columns, 1))
-    let width = WorkflowStepsGraph.nodeWidth
+    let (columns, width) = (CGFloat(max(graph.columns, 1)), WorkflowStepsGraph.nodeWidth)
     let totalWidth = columns * width + (columns - 1) * WorkflowStepsGraph.columnGap
     extent = CGSize(width: totalWidth, height: max(0, cursor - WorkflowStepsGraph.rowGap))
     let tint = NativeColor.secondaryText.resolved(in: ctx)
@@ -614,8 +608,7 @@ private final class WorkflowGraphView: NativeLayoutView {
       guard let from = nodes[edge.from], let to = nodes[edge.to] else { continue }
       let start = CGPoint(x: from.frame.midX, y: from.frame.maxY)
       let end = CGPoint(x: to.frame.midX, y: to.frame.minY)
-      let path = to.running ? active : standard
-      let bend = max(12, (end.y - start.y) / 2)
+      let (path, bend) = (to.running ? active : standard, max(12, (end.y - start.y) / 2))
       path.move(to: start)
       path.addCurve(
         to: end, control1: CGPoint(x: start.x, y: start.y + bend),
@@ -757,8 +750,7 @@ final class WorkflowRunSectionContent: NativeSlot {
 }
 private final class WorkflowRunRows: NativeSlot {
   private let list = vCol(Theme.Spacing.extraSmall)
-  private var order: [String] = []
-  private var rows: [String: WorkflowRunContent] = [:]
+  private var (order, rows): ([String], [String: WorkflowRunContent]) = ([], [:])
   func show(
     _ runs: [WorkflowRunRowState], actions: WorkflowDetailActions, nested: Bool,
     in ctx: NativeViewContext

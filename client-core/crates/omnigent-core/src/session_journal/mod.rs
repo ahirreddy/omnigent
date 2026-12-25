@@ -13,15 +13,7 @@ use crate::macros::{enum_table, pub_enums, pub_structs};
 pub const WAITING_FOR_YOU: &str = "Waiting for you";
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub enum JournalEntryKind => "The kind of a journal entry." {
-        Status => "A step's status.",
-        Note => "A note.",
-        Dispatch => "Work handed to another session.",
-        DispatchResult => "What handed-off work returned.",
-        Plan => "A plan: the steps and what each depends on.",
-        PlanStatus => "The start of a workflow run, which resets the steps' statuses.",
-        Unknown(String) => "A kind newer than this client.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub enum JournalEntryKind { Status, Note, Dispatch, DispatchResult, Plan, PlanStatus, Unknown(String) }
 }
 
 impl JournalEntryKind {
@@ -61,12 +53,7 @@ uniffi::custom_type!(JournalEntryKind, String, {
 });
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum StepStatus => "A step status the agent writes." {
-        Started => "The step started, or resumed.",
-        Done => "The step is done.",
-        NeedsInput => "The step waits for the user.",
-        Failed => "The step failed.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum StepStatus { Started, Done, NeedsInput, Failed }
 }
 
 enum_table! {
@@ -86,18 +73,21 @@ enum_table! {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PlanStep => "One step of a plan." {
-        pub id: String => "Stable id, for example `build`.",
-        pub name: String => "One line, for example `Build`.",
-        pub goal: Option<String> => "What it achieves.",
-        pub depends_on: Vec<String> => "The steps that must be done first.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PlanStep { pub id: String, pub name: String, pub goal: Option<String>, pub depends_on: Vec<String> }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct JournalEntry {
+        pub id: String, pub position: i64, pub created_at: i64, pub scheduled_task_run_id: Option<String>,
+        pub step: Option<String>, pub kind: JournalEntryKind, pub workflow_id: Option<String>,
+        pub status: Option<StepStatus>, pub text: Option<String>, pub name: Option<String>,
+        pub steps: Vec<PlanStep>, pub version: Option<i64>, pub graph_revision: Option<GraphRevision>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub description: Option<String>,
     }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct JournalPage { pub data: Vec<JournalEntry>, pub last_id: Option<String>, pub has_more: bool }
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum GraphRevision => "The revision of a plan's graph: the server's id, or (from older servers) a position." {
-        Text(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] String) => "`content.graph_revision` as a string.",
-        Number(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] i64) => "A number: `content.graph_revision`, or the position of the plan that set the graph.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum GraphRevision {
+        Text(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] String),
+        Number(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] i64),
     }
 }
 
@@ -108,25 +98,6 @@ impl GraphRevision {
             Value::Number(number) => number.as_i64().map(Self::Number),
             _ => None,
         }
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct JournalEntry => "One entry of a session's journal, with the content fields the Tasks tab reads." {
-        pub id: String => "Entry id.",
-        pub position: i64 => "Its place in the journal: 0, 1, 2, ...",
-        pub created_at: i64 => "When it was appended, in epoch seconds.",
-        pub scheduled_task_run_id: Option<String> => "The automation run the session was serving.",
-        pub step: Option<String> => "The plan step it is about.",
-        pub kind: JournalEntryKind => "The kind.",
-        pub workflow_id: Option<String> => "The saved workflow it was written under.",
-        pub status: Option<StepStatus> => "`content.status`, when it is a step status.",
-        pub text: Option<String> => "`content.text`.",
-        pub name: Option<String> => "`content.name`: a plan's name.",
-        pub steps: Vec<PlanStep> => "`content.steps`: a plan's steps.",
-        pub version: Option<i64> => "`content.version`: 1 for the session's first plan.",
-        pub graph_revision: Option<GraphRevision> => "`content.graph_revision`.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub description: Option<String> => "`content.description`: the workflow description a planning chat proposed with its plan.",
     }
 }
 
@@ -215,14 +186,6 @@ impl JournalEntry {
     #[must_use]
     pub fn plan_name(&self) -> Option<&str> {
         self.name.as_deref().filter(|name| !name.trim().is_empty())
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct JournalPage => "One page of a session's journal." {
-        pub data: Vec<JournalEntry> => "The entries, in the order asked for.",
-        pub last_id: Option<String> => "The last entry's id, the cursor for the next page.",
-        pub has_more: bool => "More entries follow in the order asked for.",
     }
 }
 

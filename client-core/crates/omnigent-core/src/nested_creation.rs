@@ -7,7 +7,7 @@ use crate::creation::{
     CreationAgent, CreationCatalog, CreationError, CreationSelection, SandboxTarget, creation_body,
     creation_rejection, sandbox_creation_body,
 };
-use crate::macros::pub_structs;
+use crate::macros::{pub_structs, table};
 use crate::session_families::SiblingDestinations;
 
 /// Picker choice resolved against the fresh parent snapshot before starting a nested session.
@@ -86,11 +86,8 @@ pub fn destination_refusal(
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct NestedHostChoices => "What the Add nested agent composer offers." {
-        pub host_ids: Vec<String> => "The hosts it may start on, in the catalog's order.",
-        pub offers_new_sandbox: bool => "\"New sandbox\" rows are offered.",
-        pub offers_connect_host: bool => "\"Connect a host\" is offered.",
-    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct NestedHostChoices { pub host_ids: Vec<String>, pub offers_new_sandbox: bool, pub offers_connect_host: bool }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct NestedRequest { pub source_id: String, pub source_host_id: Option<String>, pub client_token: String }
 }
 
 impl NestedHostChoices {
@@ -126,14 +123,6 @@ impl NestedHostChoices {
     #[must_use]
     pub fn allows_host(&self, host_id: &str) -> bool {
         self.host_ids.iter().any(|offered| offered == host_id)
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct NestedRequest => "The sibling fields of one nested create." {
-        pub source_id: String => "The session the new one starts beside.",
-        pub source_host_id: Option<String> => "The source's host, whose sandbox may be reused and which the policy always allows.",
-        pub client_token: String => "A fresh token for [`CLIENT_CREATE_TOKEN_LABEL`].",
     }
 }
 
@@ -272,29 +261,14 @@ fn with_sibling_fields(
 
 pub(crate) fn nested_rejection(body: &[u8], status: u16) -> String {
     let server = creation_rejection(body, status);
-    let known = [
+    let known = table! {
         ("Nested agents are disabled", NESTED_AGENTS_UNAVAILABLE),
-        (
-            "Session is not owned or available",
-            "Only the owner of an active session can add a nested agent to it.",
-        ),
-        (
-            "shared with edit access",
-            "A session shared with edit access can't have nested agents.",
-        ),
-        (
-            "Sibling source is no longer available",
-            "The source session is no longer available. Nothing was created.",
-        ),
-        (
-            "still used by another family",
-            "The source session already belongs to another group. Nothing was created.",
-        ),
-        (
-            "Siblings require an owned source",
-            "Only the owner of an active session can add a nested agent to it.",
-        ),
-    ];
+        ("Session is not owned or available", "Only the owner of an active session can add a nested agent to it."),
+        ("shared with edit access", "A session shared with edit access can't have nested agents."),
+        ("Sibling source is no longer available", "The source session is no longer available. Nothing was created."),
+        ("still used by another family", "The source session already belongs to another group. Nothing was created."),
+        ("Siblings require an owned source", "Only the owner of an active session can add a nested agent to it."),
+    };
     known
         .iter()
         .find(|(phrase, _)| server.contains(phrase))

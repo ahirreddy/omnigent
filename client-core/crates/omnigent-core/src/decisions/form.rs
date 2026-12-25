@@ -1,13 +1,12 @@
 //! Typed decision forms: a flat MCP `requestedSchema` or an `AskUserQuestion` payload becomes a [`DecisionForm`], and answers are validated against it without coercion.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 
 use omnigent_protocol::ElicitationValue;
 use serde_json::{Map, Number, Value};
 
 use super::text_format::TextFormat;
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{enum_table, pub_enums, pub_structs};
 
 /// Most fields (schema properties or questions) one native form renders.
 pub const MAX_FORM_FIELDS: usize = 100;
@@ -24,11 +23,15 @@ fn has_key(keys: &str, name: &str) -> bool {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct FormOption => "One choice a field offers." {
-        pub value: String => "The value posted when chosen.",
-        pub label: String => "What to show; the value unless the schema named it.",
-        pub detail: String => "Extra description (a question option's `description`).",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub preview: String => "What choosing it would look like (a question option's `preview`: a mockup, code or a diagram, shown as written); empty when none.",
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct FormOption {
+        pub value: String, pub label: String, pub detail: String, #[cfg_attr(feature = "uniffi", uniffi(default))] pub preview: String,
+    }
+    #[derive(Debug, Clone, PartialEq)] #[allow(clippy::struct_excessive_bools, reason = "independent answer rules a schema or question sets one by one")] pub struct FormField {
+        pub key: String, pub title: String, pub detail: String, pub kind: FieldKind,
+        pub required: bool, pub options: Vec<FormOption>, pub allows_custom: bool,
+        pub is_secret: bool, pub accepts_notes: bool, pub exact_text: bool,
+        pub minimum: Option<f64>, pub maximum: Option<f64>, pub min_length: Option<usize>, pub max_length: Option<usize>,
+        pub min_items: Option<usize>, pub max_items: Option<usize>, pub format: Option<TextFormat>, pub default_value: Option<ElicitationValue>,
     }
 }
 
@@ -44,36 +47,16 @@ impl FormOption {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum FieldKind => "The native control a field needs, and the answer type it takes." {
-        Text => "Free text: [`ElicitationValue::Text`].",
-        Number => "Any finite number: [`ElicitationValue::Integer`] or [`ElicitationValue::Number`].",
-        Integer => "A whole number: [`ElicitationValue::Integer`] only.",
-        Boolean => "[`ElicitationValue::Bool`].",
-        SingleChoice => "One option (or a custom answer when allowed): [`ElicitationValue::Text`].",
-        MultipleChoice => "Several options: [`ElicitationValue::TextList`].",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum FieldKind { Text, Number, Integer, Boolean, SingleChoice, MultipleChoice }
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq)] #[allow(clippy::struct_excessive_bools, reason = "independent answer rules a schema or question sets one by one")] pub struct FormField => "One field of a [`DecisionForm`]." {
-        pub key: String => "The `content` key the answer is posted under.",
-        pub title: String => "What to show as the field's label.",
-        pub detail: String => "Description or question header.",
-        pub kind: FieldKind => "The control and answer type.",
-        pub required: bool => "An answer is required.",
-        pub options: Vec<FormOption> => "Offered choices (choice kinds only).",
-        pub allows_custom: bool => "A typed answer outside `options` is allowed (`AskUserQuestion` only).",
-        pub is_secret: bool => "The answer should be masked while typed.",
-        pub accepts_notes: bool => "The user may add a note to the answer (a question with `acceptsNotes`), sent with [`DecisionResponse::FormWithNotes`](super::DecisionResponse::FormWithNotes).",
-        pub exact_text: bool => "The text is the answer exactly as typed, whitespace and empty text included (an editor with prefilled text, such as Pi's).",
-        pub minimum: Option<f64> => "Inclusive lower bound (number kinds).",
-        pub maximum: Option<f64> => "Inclusive upper bound (number kinds).",
-        pub min_length: Option<usize> => "Fewest characters (Unicode scalar values).",
-        pub max_length: Option<usize> => "Most characters (Unicode scalar values).",
-        pub min_items: Option<usize> => "Fewest choices (multiple choice).",
-        pub max_items: Option<usize> => "Most choices (multiple choice).",
-        pub format: Option<TextFormat> => "The format a text answer must match.",
-        pub default_value: Option<ElicitationValue> => "The answer to start with (the schema's `default`, or a question's prefilled text).",
+enum_table! {
+    impl FieldKind;
+    const fn label;
+    impl Display;
+    {
+        Text => "text", Number => "number", Integer => "integer", Boolean => "boolean",
+        SingleChoice => "single choice", MultipleChoice => "multiple choice",
     }
 }
 
@@ -142,106 +125,83 @@ impl FormField {
     }
 
     fn validate_text(&self, text: &str) -> Result<(), AnswerError> {
-        let field = || self.title.clone();
+        let field = self.title.clone();
         if self.required && !self.exact_text && text.trim().is_empty() {
-            return Err(AnswerError::Missing { field: field() });
+            return Err(AnswerError::Missing { field });
         }
-        let length = text.chars().count();
-        if let Some(min) = self.min_length.filter(|min| length < *min) {
-            return Err(AnswerError::TooShort {
-                field: field(),
-                min,
-            });
+        let len = text.chars().count();
+        if let Some(min) = self.min_length.filter(|min| len < *min) {
+            return Err(AnswerError::TooShort { field, min });
         }
-        if let Some(max) = self.max_length.filter(|max| length > *max) {
-            return Err(AnswerError::TooLong {
-                field: field(),
-                max,
-            });
+        if let Some(max) = self.max_length.filter(|max| len > *max) {
+            return Err(AnswerError::TooLong { field, max });
         }
         if self.kind == FieldKind::SingleChoice && !self.allows_custom && !self.offers(text) {
-            return Err(AnswerError::NotAnOption { field: field() });
+            return Err(AnswerError::NotAnOption { field });
         }
         if let Some(format) = self.format.filter(|format| !format.matches(text)) {
-            return Err(AnswerError::WrongFormat {
-                field: field(),
-                format,
-            });
+            return Err(AnswerError::WrongFormat { field, format });
         }
         Ok(())
     }
 
     fn validate_number(&self, number: f64) -> Result<(), AnswerError> {
-        let field = || self.title.clone();
+        let field = self.title.clone();
         if !number.is_finite() {
-            return Err(AnswerError::NotANumber { field: field() });
+            return Err(AnswerError::NotANumber { field });
         }
         if let Some(min) = self.minimum.filter(|min| number < *min) {
-            return Err(AnswerError::BelowMinimum {
-                field: field(),
-                min,
-            });
+            return Err(AnswerError::BelowMinimum { field, min });
         }
         if let Some(max) = self.maximum.filter(|max| number > *max) {
-            return Err(AnswerError::AboveMaximum {
-                field: field(),
-                max,
-            });
+            return Err(AnswerError::AboveMaximum { field, max });
         }
         Ok(())
     }
 
     fn validate_choices(&self, values: &[String]) -> Result<(), AnswerError> {
-        let field = || self.title.clone();
+        let field = self.title.clone();
         let fewest = self.min_items.unwrap_or_else(|| usize::from(self.required));
         if values.len() < fewest {
-            return Err(AnswerError::TooFewChoices { field: field() });
+            return Err(AnswerError::TooFewChoices { field });
         }
         if let Some(max) = self.max_items.filter(|max| values.len() > *max) {
-            return Err(AnswerError::TooManyChoices {
-                field: field(),
-                max,
-            });
+            return Err(AnswerError::TooManyChoices { field, max });
         }
         let distinct: BTreeSet<&str> = values.iter().map(String::as_str).collect();
         if distinct.len() != values.len() || values.iter().any(|value| value.trim().is_empty()) {
-            return Err(AnswerError::DuplicateOrEmptyChoices { field: field() });
+            return Err(AnswerError::DuplicateOrEmptyChoices { field });
         }
         if !self.allows_custom && !values.iter().all(|value| self.offers(value)) {
-            return Err(AnswerError::ChoicesNotOffered { field: field() });
+            return Err(AnswerError::ChoicesNotOffered { field });
         }
         Ok(())
     }
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, thiserror::Error)] pub enum AnswerError => "Why an answer set does not satisfy a form. The display text is user-facing." {
-        #[error("This response contains an unknown field.")] UnknownField { key: String => "The key as given." } => "A key the form does not have.",
-        #[error("Answer {field}.")] Missing { field: String => "The field title." } => "A required field has no answer.",
-        #[error("{field} needs at least {min} characters.")] TooShort { field: String => "The field title.", min: usize => "The minimum.", } => "Shorter than `minLength`.",
-        #[error("{field} allows at most {max} characters.")] TooLong { field: String => "The field title.", max: usize => "The maximum.", } => "Longer than `maxLength`.",
-        #[error("Choose an available answer for {field}.")] NotAnOption { field: String => "The field title." } => "A single choice outside the offered options.",
-        #[error("Enter a valid number for {field}.")] NotANumber { field: String => "The field title." } => "Not a finite number.",
-        #[error("Enter a valid whole number for {field}.")] NotAWholeNumber { field: String => "The field title." } => "A non-integer value for an integer field (including `2.0`: no coercion).",
-        #[error("{field} must be at least {min}.")] BelowMinimum { field: String => "The field title.", min: f64 => "The minimum.", } => "Below `minimum`.",
-        #[error("{field} must be at most {max}.")] AboveMaximum { field: String => "The field title.", max: f64 => "The maximum.", } => "Above `maximum`.",
-        #[error("Choose an answer for {field}.")] TooFewChoices { field: String => "The field title." } => "Fewer choices than `minItems` (or none for a required field).",
-        #[error("Choose at most {max} answers for {field}.")] TooManyChoices { field: String => "The field title.", max: usize => "The maximum.", } => "More choices than `maxItems`.",
-        #[error("Choose distinct, nonempty answers for {field}.")] DuplicateOrEmptyChoices { field: String => "The field title." } => "Repeated or blank choices.",
-        #[error("Choose available answers for {field}.")] ChoicesNotOffered { field: String => "The field title." } => "Choices outside the offered options.",
-        #[error("Enter a valid answer for {field}.")] WrongType { field: String => "The field title." } => "The answer has the wrong JSON type (for example the string `\"2\"` for a number).",
-        #[error("Enter {} for {field}.", format.expected())] WrongFormat { field: String => "The field title.", format: TextFormat => "The format it must match.", } => "Text that is not in the field's `format`.",
+    #[derive(Debug, Clone, PartialEq, thiserror::Error)] pub enum AnswerError {
+        #[error("This response contains an unknown field.")] UnknownField { key: String },
+        #[error("Answer {field}.")] Missing { field: String },
+        #[error("{field} needs at least {min} characters.")] TooShort { field: String, min: usize },
+        #[error("{field} allows at most {max} characters.")] TooLong { field: String, max: usize },
+        #[error("Choose an available answer for {field}.")] NotAnOption { field: String },
+        #[error("Enter a valid number for {field}.")] NotANumber { field: String },
+        #[error("Enter a valid whole number for {field}.")] NotAWholeNumber { field: String },
+        #[error("{field} must be at least {min}.")] BelowMinimum { field: String, min: f64 },
+        #[error("{field} must be at most {max}.")] AboveMaximum { field: String, max: f64 },
+        #[error("Choose an answer for {field}.")] TooFewChoices { field: String },
+        #[error("Choose at most {max} answers for {field}.")] TooManyChoices { field: String, max: usize },
+        #[error("Choose distinct, nonempty answers for {field}.")] DuplicateOrEmptyChoices { field: String },
+        #[error("Choose available answers for {field}.")] ChoicesNotOffered { field: String },
+        #[error("Enter a valid answer for {field}.")] WrongType { field: String },
+        #[error("Enter {} for {field}.", format.expected())] WrongFormat { field: String, format: TextFormat },
     }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq)] pub struct FormProblem => "The first problem with an answer set, and the field it is about." {
-        pub field_key: Option<String> => "The key of the field the problem is about; `None` when it concerns no form field (an unknown key).",
-        pub error: AnswerError => "What is wrong.",
-    }
-    #[derive(Debug, Clone, PartialEq)] pub struct DecisionForm => "A native form: fields in display order." {
-        pub fields: Vec<FormField> => "The fields. Keys are unique.",
-    }
+    #[derive(Debug, Clone, PartialEq)] pub struct FormProblem { pub field_key: Option<String>, pub error: AnswerError }
+    #[derive(Debug, Clone, PartialEq)] pub struct DecisionForm { pub fields: Vec<FormField> }
 }
 
 impl DecisionForm {
@@ -326,10 +286,7 @@ impl DecisionForm {
                 let property = properties
                     .get(key)
                     .and_then(Value::as_object)
-                    .ok_or_else(|| FormError::UnsupportedType {
-                        field: key.clone(),
-                        type_name: "non-object property".to_owned(),
-                    })?;
+                    .ok_or_else(|| FormError::unsupported_type(key, "non-object property"))?;
                 let branch = without_null_branch(key, property)?;
                 parse_property(
                     key,
@@ -369,20 +326,20 @@ impl DecisionForm {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum FormError => "Why a schema or question payload cannot become a native form." {
-        #[error("the schema is not a flat object schema")] NotAnObjectSchema => "Not an object schema with a `properties` object.",
-        #[error("the form has no fields")] NoFields => "No properties or questions.",
-        #[error("the form has {count} fields, over the {MAX_FORM_FIELDS}-field limit")] TooManyFields { count: usize => "Fields offered." } => "More than [`MAX_FORM_FIELDS`].",
-        #[error("the schema uses the unsupported keyword {keyword:?}")] UnsupportedSchemaKeyword { keyword: String => "The keyword." } => "A top-level schema keyword the form cannot honour (for example `oneOf`).",
-        #[error("the schema keyword {keyword:?} is malformed")] MalformedSchemaKeyword { keyword: String => "The keyword." } => "A top-level keyword with the wrong JSON type.",
-        #[error("the schema requires the undefined field {field:?}")] RequiredFieldMissing { field: String => "The field key." } => "`required` names a field that does not exist.",
-        #[error("field {field:?} uses the unsupported keyword {keyword:?}")] UnsupportedKeyword { field: String => "The field key.", keyword: String => "The keyword.", } => "A property keyword the form cannot honour (for example `pattern`).",
-        #[error("field {field:?} has a malformed {keyword:?} constraint")] MalformedConstraint { field: String => "The field key.", keyword: String => "The keyword.", } => "A constraint with a bad value, or a minimum above its maximum.",
-        #[error("field {field:?} uses {keyword:?}, which does not apply to its type")] ConstraintNotApplicable { field: String => "The field key.", keyword: String => "The keyword.", } => "A constraint that does not apply to the field's type.",
-        #[error("field {field:?} has the unsupported type {type_name:?}")] UnsupportedType { field: String => "The field key.", type_name: String => "The type as sent.", } => "A type the native form has no control for (for example a nested object).",
-        #[error("field {field:?} has malformed options")] MalformedOptions { field: String => "The field key or question text." } => "Empty, oversized, non-string or duplicate options.",
-        #[error("field {field:?} needs the format {format:?}, which the app cannot check")] UnsupportedFormat { field: String => "The field key.", format: String => "The format as sent.", } => "A `format` other than `email`, `uri`, `date` and `date-time`.",
-        #[error("question {index} is malformed")] MalformedQuestion { index: usize => "Zero-based question index." } => "A question without text, or that is not an object.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum FormError {
+        #[error("the schema is not a flat object schema")] NotAnObjectSchema,
+        #[error("the form has no fields")] NoFields,
+        #[error("the form has {count} fields, over the {MAX_FORM_FIELDS}-field limit")] TooManyFields { count: usize },
+        #[error("the schema uses the unsupported keyword {keyword:?}")] UnsupportedSchemaKeyword { keyword: String },
+        #[error("the schema keyword {keyword:?} is malformed")] MalformedSchemaKeyword { keyword: String },
+        #[error("the schema requires the undefined field {field:?}")] RequiredFieldMissing { field: String },
+        #[error("field {field:?} uses the unsupported keyword {keyword:?}")] UnsupportedKeyword { field: String, keyword: String },
+        #[error("field {field:?} has a malformed {keyword:?} constraint")] MalformedConstraint { field: String, keyword: String },
+        #[error("field {field:?} uses {keyword:?}, which does not apply to its type")] ConstraintNotApplicable { field: String, keyword: String },
+        #[error("field {field:?} has the unsupported type {type_name:?}")] UnsupportedType { field: String, type_name: String },
+        #[error("field {field:?} has malformed options")] MalformedOptions { field: String },
+        #[error("field {field:?} needs the format {format:?}, which the app cannot check")] UnsupportedFormat { field: String, format: String },
+        #[error("question {index} is malformed")] MalformedQuestion { index: usize },
     }
 }
 
@@ -668,21 +625,12 @@ fn check_applicable(
     property: &Map<String, Value>,
     kind: FieldKind,
 ) -> Result<(), FormError> {
-    let groups: [(&[&str], bool); 4] = [
-        (
-            &["minimum", "maximum"],
-            matches!(kind, FieldKind::Number | FieldKind::Integer),
-        ),
-        (
-            &["minLength", "maxLength"],
-            matches!(kind, FieldKind::Text | FieldKind::SingleChoice),
-        ),
-        (
-            &["items", "minItems", "maxItems", "uniqueItems"],
-            kind == FieldKind::MultipleChoice,
-        ),
+    let groups: [(&[&str], bool); 4] = crate::macros::table! {
+        (&["minimum", "maximum"], matches!(kind, FieldKind::Number | FieldKind::Integer)),
+        (&["minLength", "maxLength"], matches!(kind, FieldKind::Text | FieldKind::SingleChoice)),
+        (&["items", "minItems", "maxItems", "uniqueItems"], kind == FieldKind::MultipleChoice),
         (&["format"], kind == FieldKind::Text),
-    ];
+    };
     for (keywords, applies) in groups {
         if !applies
             && let Some(keyword) = keywords
@@ -776,16 +724,9 @@ fn parse_property(
             .map(str::to_owned)
     };
     Ok(FormField {
-        key: key.to_owned(),
-        title: text("title").unwrap_or_else(|| key.to_owned()),
         detail: text("description").unwrap_or_default(),
-        kind,
         required,
         options,
-        allows_custom: false,
-        is_secret: false,
-        accepts_notes: false,
-        exact_text: false,
         minimum,
         maximum,
         min_length,
@@ -794,6 +735,7 @@ fn parse_property(
         max_items,
         format,
         default_value,
+        ..FormField::new(key, text("title").unwrap_or_else(|| key.to_owned()), kind)
     }
     .without_invalid_default())
 }
@@ -978,17 +920,4 @@ fn parse_question(index: usize, question: &Value) -> Result<FormField, FormError
         allows_custom: is_other != Some(false),
         ..field
     })
-}
-
-impl fmt::Display for FieldKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Text => "text",
-            Self::Number => "number",
-            Self::Integer => "integer",
-            Self::Boolean => "boolean",
-            Self::SingleChoice => "single choice",
-            Self::MultipleChoice => "multiple choice",
-        })
-    }
 }

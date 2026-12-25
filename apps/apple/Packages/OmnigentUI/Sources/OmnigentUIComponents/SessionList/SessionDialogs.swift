@@ -9,7 +9,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 struct SessionDialogs {
   @NativeValue var renaming: SessionSummary?
   @NativeValue var renameText: String
@@ -21,7 +20,6 @@ struct SessionDialogs {
   let actions: SessionListActions
   let deletedMany: () -> Void
   static let maxTitleLength = 120
-
   @discardableResult func present(in context: NativeViewContext) -> Bool {
     if renaming != nil {
       return context.sessionRenamePrompt($renaming, text: $renameText, rename: actions.rename)
@@ -36,13 +34,14 @@ struct SessionDialogs {
         })
     }
     if let session = confirmingDelete { return delete([session], bulk: false, in: context) }
-    if !confirmingBulkDelete.isEmpty { return delete(confirmingBulkDelete, bulk: true, in: context) }
+    if !confirmingBulkDelete.isEmpty {
+      return delete(confirmingBulkDelete, bulk: true, in: context)
+    }
     return StopSessionConfirmation(
       confirming: $confirmingStop, runsOnHost: { rowInfo[$0.id]?.runsOnHost == true },
       stop: actions.stop
     ).present(in: context)
   }
-
   private func delete(_ sessions: [SessionSummary], bulk: Bool, in context: NativeViewContext)
     -> Bool
   {
@@ -75,8 +74,8 @@ struct SessionDialogs {
       ? "This permanently deletes the sessions and their history."
       : "This permanently deletes the session and its history."
     return context.confirm(
-      title, message: [message, notice].compactMap(\.self).joined(separator: " "),
-      accept: "Delete", destructive: true, onCancel: dismiss
+      title, message: [message, notice].compactMap(\.self).joined(separator: " "), accept: "Delete",
+      destructive: true, onCancel: dismiss
     ) {
       dismiss()
       for session in sessions { actions.delete?(session) }
@@ -84,12 +83,10 @@ struct SessionDialogs {
     }
   }
 }
-
 struct StopSessionConfirmation {
   @NativeValue var confirming: SessionSummary?
   let runsOnHost: (SessionSummary) -> Bool
   let stop: (@MainActor (SessionSummary) -> Void)?
-
   @discardableResult func present(in context: NativeViewContext) -> Bool {
     guard let session = confirming else { return false }
     return context.confirm(
@@ -101,14 +98,12 @@ struct StopSessionConfirmation {
         stop?(session)
       })
   }
-
   static func message(_ session: SessionSummary, runsOnHost: Bool) -> String {
     let runner = runsOnHost ? " and stops its runner, including side chats running on it" : ""
     return
       "This terminates the running session for \u{201C}\(session.title)\u{201D}\(runner). Conversation histories are kept."
   }
 }
-
 extension NativeViewContext {
   /// Presents the session rename prompt in the originating window.
   @discardableResult public func sessionRenamePrompt(
@@ -122,12 +117,10 @@ extension NativeViewContext {
       if accepted, let value = Self.sessionTitle(text.value) { rename?(session, value) }
     }
   }
-
   private static func sessionTitle(_ text: String) -> String? {
-    let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let value = text.trimmed
     return !value.isEmpty && value.count <= SessionDialogs.maxTitleLength ? value : nil
   }
-
   /// Asks before archiving sessions whose agents are still working.
   @discardableResult public func archiveRunningPrompt(
     _ request: NativeValue<ArchiveRunningRequest?>,
@@ -142,7 +135,6 @@ extension NativeViewContext {
         archive(pending)
       })
   }
-
   /// Asks whether archiving should remove worktrees and remember that preference.
   @discardableResult public func archiveWorktreePrompt(
     _ request: NativeValue<ArchiveWorktreeRequest?>,
@@ -165,7 +157,6 @@ extension NativeViewContext {
         choose(pending, delete, remember)
       })
   }
-
   /// Asks before deleting a project whose agents are still working.
   @discardableResult public func projectDeleteRunningPrompt(
     _ request: NativeValue<ProjectDeleteRunningRequest?>,
@@ -180,7 +171,6 @@ extension NativeViewContext {
         delete(pending.project)
       })
   }
-
   #if os(macOS)
     private func showTitleEditor(
       _ text: NativeValue<String>, finish: @escaping @MainActor (Bool) -> Void
@@ -211,10 +201,9 @@ extension NativeViewContext {
       }
       return true
     }
-
     private func presentArchiveWorktree(
-      title: String, message: String, destructive: String,
-      cancel: @escaping @MainActor () -> Void, finish: @escaping @MainActor (Bool, Bool) -> Void
+      title: String, message: String, destructive: String, cancel: @escaping @MainActor () -> Void,
+      finish: @escaping @MainActor (Bool, Bool) -> Void
     ) -> Bool {
       guard let window = unsafe presentationAnchor?.window, window.attachedSheet == nil else {
         return false
@@ -269,51 +258,45 @@ extension NativeViewContext {
       }
       return true
     }
-
     private func presentArchiveWorktree(
-      title: String, message: String, destructive: String,
-      cancel: @escaping @MainActor () -> Void, finish: @escaping @MainActor (Bool, Bool) -> Void
+      title: String, message: String, destructive: String, cancel: @escaping @MainActor () -> Void,
+      finish: @escaping @MainActor (Bool, Bool) -> Void
     ) -> Bool {
       var remember = false
       return presentSheet(
         title, size: CGSize(width: 420, height: 380), showsDone: false, onDismiss: cancel,
         content: { sheet in
-          let body = NativeStack(
-            .vertical, spacing: Theme.Spacing.medium, insets: ContentInsets(20))
-          body.append(contentLabel(message, font: sheet.font(.body)))
-          body.append(
-            SidebarOption(
-              "Remember my choice", value: NativeValue(get: { remember }, set: { remember = $0 }),
-              id: "archive-worktree-remember", in: sheet))
-          body.append(
-            SidebarDialog.button(
-              destructive, role: .destructive, id: "archive-worktree-delete", in: sheet
-            ) {
-              sheet.dismiss()
-              finish(true, remember)
-            })
-          body.append(
-            SidebarDialog.button(
-              "Archive Only", role: .accept, id: "archive-worktree-keep", in: sheet
-            ) {
-              sheet.dismiss()
-              finish(false, remember)
-            })
-          body.append(
-            SidebarDialog.button("Cancel", role: .cancel, in: sheet, action: sheet.dismiss))
+          let body = vCol(
+            Theme.Spacing.medium, insets: ContentInsets(20),
+            [
+              contentLabel(message, font: sheet.font(.body)),
+              SidebarOption(
+                "Remember my choice", value: NativeValue({ remember }, { remember = $0 }),
+                id: "archive-worktree-remember", in: sheet),
+              SidebarDialog.button(
+                destructive, role: .destructive, id: "archive-worktree-delete", in: sheet
+              ) {
+                sheet.dismiss()
+                finish(true, remember)
+              },
+              SidebarDialog.button(
+                "Archive Only", role: .accept, id: "archive-worktree-keep", in: sheet
+              ) {
+                sheet.dismiss()
+                finish(false, remember)
+              }, SidebarDialog.button("Cancel", role: .cancel, in: sheet, action: sheet.dismiss),
+            ])
           return NativeScrollPane(content: body)
         }) != nil
     }
   #endif
 }
-
 /// Archive worktree cleanup decision derived from server support and user preference.
 nonisolated public enum ArchiveWorktreeDecision: Hashable, Sendable {
   /// Archive now, removing worktrees for the specified session IDs.
   case archive(deletingWorktrees: Set<String>)
   /// Prompt the user before archiving the specified worktree sessions.
   case ask(worktreeSessionIDs: Set<String>)
-
   /// Resolves the worktree cleanup decision for a set of sessions.
   public static func resolve(
     worktreeSessionIDs: Set<String>, cleanupSupported: Bool, preference: String?
@@ -328,7 +311,6 @@ nonisolated public enum ArchiveWorktreeDecision: Hashable, Sendable {
     }
   }
 }
-
 /// Pending archive waiting on worktree deletion confirmation.
 nonisolated public struct ArchiveWorktreeRequest: Hashable, Sendable, Identifiable {
   /// Sessions being archived.
@@ -342,7 +324,6 @@ nonisolated public struct ArchiveWorktreeRequest: Hashable, Sendable, Identifiab
     (self.sessionIDs, self.worktreeSessionIDs) = (sessionIDs, worktreeSessionIDs)
   }
 }
-
 /// Pending archive waiting on confirmation while agents are still working.
 nonisolated public struct ArchiveRunningRequest: Hashable, Sendable, Identifiable {
   /// Sessions being archived.
@@ -372,7 +353,6 @@ nonisolated public struct ArchiveRunningRequest: Hashable, Sendable, Identifiabl
       : "\(runningCount) of the \(sessionIDs.count) sessions you're archiving have agents still working. Archiving stops them. You can unarchive sessions later."
   }
 }
-
 /// Pending project deletion waiting on confirmation while agents are still working.
 nonisolated public struct ProjectDeleteRunningRequest: Hashable, Sendable, Identifiable {
   /// Project being deleted.
@@ -392,21 +372,18 @@ nonisolated public struct ProjectDeleteRunningRequest: Hashable, Sendable, Ident
       : "\(runningCount) sessions in \(project.name) have agents still working. Deleting the project archives them, which stops their agents."
   }
 }
-
 struct DeleteSessionsSheet {
   let sessions: [SessionSummary]
   let branches: [String: String]
   let delete: @MainActor (_ branchIDs: Set<String>) -> Void
   let cancel: @MainActor () -> Void
   var automationNotice: String?
-
   private var withBranch: [SessionSummary] { sessions.filter { branches[$0.id] != nil } }
   private var title: String {
     sessions.count == 1
       ? (automationNotice == nil ? "Delete this session?" : "Delete session and automation?")
       : "Delete \(sessions.count) sessions?"
   }
-
   static func automationNotice(count: Int, total: Int) -> String? {
     switch count {
     case 0: nil
@@ -417,7 +394,6 @@ struct DeleteSessionsSheet {
       "\(count) of these sessions run automations. Deleting them also deletes the automations."
     }
   }
-
   @discardableResult func present(in context: NativeViewContext) -> Bool {
     let height = min(540, 290 + 52 * withBranch.count + (automationNotice == nil ? 0 : 52))
     let selection = Selection()
@@ -426,36 +402,31 @@ struct DeleteSessionsSheet {
       onDismiss: { if !selection.answered { cancel() } },
       content: { makeView(in: $0, selection: selection, dismiss: $0.dismiss) }) != nil
   }
-
   func makeView(in context: NativeViewContext) -> NativeView {
     makeView(in: context, selection: Selection(), dismiss: {})
   }
-
   @Observable fileprivate final class Selection {
     var chosen: Set<String> = []
     var answered = false
   }
-
   private func makeView(
     in context: NativeViewContext, selection: Selection, dismiss: @escaping @MainActor () -> Void
   ) -> NativeView {
-    let root = NativeStack(
-      .vertical, spacing: Theme.Spacing.medium, insets: ContentInsets(Theme.Spacing.large))
+    let root = vCol(Theme.Spacing.medium, insets: ContentInsets(Theme.Spacing.large), [])
     root.identify("delete-sessions-sheet")
-    let body = NativeStack(.vertical, spacing: Theme.Spacing.medium)
-    body.append(contentLabel(title, font: context.font(.headline)))
     let subject = sessions.count == 1 ? "session and all its" : "sessions and all their"
-    body.append(
-      contentLabel(
-        "This permanently deletes the \(subject) history. This cannot be undone.",
-        font: context.font(.body), color: .secondaryText))
-    if let automationNotice {
-      let warning = contentCaption(
-        automationNotice, symbol: "exclamationmark.triangle.fill", in: context)
-      warning.identify("delete-sessions-automation-notice")
-      body.append(warning)
-    }
-    if !withBranch.isEmpty { body.append(branchTable(selection, in: context)) }
+    let body = vCol(
+      Theme.Spacing.medium,
+      [
+        contentLabel(title, font: context.font(.headline)),
+        contentLabel(
+          "This permanently deletes the \(subject) history. This cannot be undone.",
+          font: context.font(.body), color: .secondaryText),
+        automationNotice.map {
+          contentCaption($0, symbol: "exclamationmark.triangle.fill", in: context).named(
+            "delete-sessions-automation-notice")
+        }, withBranch.isEmpty ? nil : branchTable(selection, in: context),
+      ])
     root.append(NativeScrollPane(content: body), share: 1)
     let cancelButton = SidebarDialog.button("Cancel", role: .cancel, in: context) {
       selection.answered = true
@@ -472,7 +443,6 @@ struct DeleteSessionsSheet {
     root.append(SidebarDialog.footer([cancelButton, confirm]))
     return root
   }
-
   private func branchTable(_ selection: Selection, in context: NativeViewContext) -> NativeView {
     let list = NativeStack(
       .vertical, spacing: Theme.Spacing.small, insets: ContentInsets(Theme.Spacing.medium))
@@ -497,22 +467,22 @@ struct DeleteSessionsSheet {
         set: {
           if $0 { selection.chosen.insert(session.id) } else { selection.chosen.remove(session.id) }
         })
-      let row = NativeStack(.vertical, spacing: 2)
-      row.append(
-        SidebarOption(
-          branch, value: value, id: "delete-branch-checkbox", label: "Delete branch " + branch,
-          font: Theme.codeFont, in: context))
-      row.append(
-        contentLabel(session.title, font: context.font(.caption1), color: .secondaryText, lines: 2))
+      let row = vCol(
+        2,
+        [
+          SidebarOption(
+            branch, value: value, id: "delete-branch-checkbox", label: "Delete branch " + branch,
+            font: Theme.codeFont, in: context),
+          contentLabel(
+            session.title, font: context.font(.caption1), color: .secondaryText, lines: 2),
+        ])
       list.append(row)
     }
     return list
   }
 }
-
 final class SidebarOption: NativeSlot {
   private let observation = NativeObservation()
-
   init(
     _ title: String, value: NativeValue<Bool>, id: String, label: String? = nil,
     font: NativeFont? = nil, in context: NativeViewContext
@@ -524,7 +494,11 @@ final class SidebarOption: NativeSlot {
       button.font = font ?? context.font(.body)
       button.configureAccessibility(id: id, label: label ?? title)
       content = button
-      observation.bind { value.value } update: { [weak button] in button?.state = $0 ? .on : .off }
+      observation.bind {
+        value.value
+      } update: { [weak button] in
+        button?.state = $0 ? .on : .off
+      }
     #else
       let toggle = NativeToggle(label: label ?? title, id: id) { value.value = $0 }
       toggle.isEnabled = context.isEnabled
@@ -534,15 +508,16 @@ final class SidebarOption: NativeSlot {
       row.append(caption, share: 1)
       row.append(toggle)
       content = row
-      observation.bind { value.value } update: { [weak toggle] in toggle?.isOn = $0 }
+      observation.bind {
+        value.value
+      } update: { [weak toggle] in
+        toggle?.isOn = $0
+      }
     #endif
   }
-  @available(*, unavailable) required init?(coder: NSCoder) { nil }
 }
-
 enum SidebarDialog {
   enum Role { case cancel, accept, destructive }
-
   static func button(
     _ title: String, role: Role, id: String? = nil, in context: NativeViewContext,
     action: @escaping @MainActor () -> Void
@@ -558,7 +533,6 @@ enum SidebarDialog {
     #endif
     return button
   }
-
   static func footer(_ actions: [ContentAction]) -> NativeStack {
     let footer = NativeStack(.horizontal, spacing: Theme.Spacing.medium)
     footer.appendSpace()
@@ -566,7 +540,6 @@ enum SidebarDialog {
     return footer
   }
 }
-
 /// Server title search results for the Nests picker.
 nonisolated public struct NestSearchResults: Hashable, Sendable {
   /// Owned sessions whose title matches ``query``.
@@ -589,7 +562,6 @@ nonisolated public struct NestSearchResults: Hashable, Sendable {
     )
   }
 }
-
 /// Actions offered by ``NestPickerSheet``.
 public struct NestPickerActions {
   /// Moves the session into the chosen session's nest.
@@ -604,14 +576,8 @@ public struct NestPickerActions {
   public init(
     join: @escaping @MainActor (SessionSummary) -> Void, leave: (@MainActor () -> Void)?,
     more: @escaping @MainActor () -> Void, dismiss: @escaping @MainActor () -> Void
-  ) {
-    self.join = join
-    self.leave = leave
-    self.more = more
-    self.dismiss = dismiss
-  }
+  ) { (self.join, self.leave, self.more, self.dismiss) = (join, leave, more, dismiss) }
 }
-
 /// Moves a session into another nest, combining local nests with server search results.
 public struct NestPickerSheet {
   private let session: SessionSummary
@@ -620,7 +586,6 @@ public struct NestPickerSheet {
   private let results: NestSearchResults
   @NativeValue private var query: String
   private let actions: NestPickerActions
-
   /// Creates the nest picker sheet.
   public init(
     session: SessionSummary, local: [SessionSummary], isShared: @escaping (String) -> Bool,
@@ -630,47 +595,44 @@ public struct NestPickerSheet {
     self.isShared = isShared
     _query = query
   }
-
   static func destinations(
-    for session: SessionSummary, local: [SessionSummary], results: NestSearchResults,
-    query: String, isShared: (String) -> Bool
+    for session: SessionSummary, local: [SessionSummary], results: NestSearchResults, query: String,
+    isShared: (String) -> Bool
   ) -> [SessionSummary] {
-    let text = query.trimmingCharacters(in: .whitespaces)
+    let text = query.trimmedSpaces
     let matching = local.filter { text.isEmpty || label($0).localizedCaseInsensitiveContains(text) }
     return SidebarFamilies.nestDestinations(
       for: session, among: matching + (results.query == text ? results.found : []),
       isShared: isShared)
   }
-
   static func label(_ row: SessionSummary) -> String {
     row.family?.representativeTitle ?? row.title
   }
-
   var entries: [NestPickerEntry] {
     var entries = Self.destinations(
       for: session, local: local, results: results, query: query, isShared: isShared
     ).map(NestPickerEntry.destination)
     if results.isSearching {
       entries.append(.searching)
-    } else if entries.isEmpty, results.query == query.trimmingCharacters(in: .whitespaces) {
+    } else if entries.isEmpty, results.query == query.trimmedSpaces {
       entries.append(.empty)
     }
     if results.hasMore || results.failed { entries.append(.page(retry: results.failed)) }
     return entries
   }
-
   /// Creates the picker with a persistent search field and reusable native list.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let pane = NestPickerPane(context: context)
     update(pane, in: context)
     return pane
   }
-
   /// Refreshes results while preserving keyboard focus and scroll position.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     guard let pane = view as? NestPickerPane else { return }
     pane.update(actions, in: context)
-    pane.observation.bind { query } update: { [weak pane] _ in
+    pane.observation.bind {
+      query
+    } update: { [weak pane] _ in
       guard let pane else { return }
       pane.search.mount(
         SearchField(
@@ -683,27 +645,20 @@ public struct NestPickerSheet {
     }
   }
 }
-
 private final class NestPickerPane: NativeLayoutView {
-  let observation = NativeObservation()
-  let search = NativeSlot(frame: .zero)
+  let (observation, search) = (NativeObservation(), NativeSlot(frame: .zero))
   let list = NestPickerListView(frame: .zero)
   let focus: NativeValue<Bool>
   private let content = NativeStack(
     spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large))
   private let cancel: ContentAction
   private let leave: ContentAction
-
   init(context: NativeViewContext) {
-    (cancel, leave) = (
+    (cancel, leave, focus) = (
       SidebarDialog.button("Cancel", role: .cancel, in: context) {},
-      ContentAction("Remove from Nest", in: context) {}
+      ContentAction("Remove from Nest", in: context) {},
+      .local(platformValue(mac: true, ios: false))
     )
-    #if os(macOS)
-      focus = NativeValue.local(true)
-    #else
-      focus = NativeValue.local(false)
-    #endif
     super.init(frame: .zero)
     addSubview(content)
     configureAccessibility(id: "nest-picker", label: "Move to nest", role: .group)
@@ -730,7 +685,6 @@ private final class NestPickerPane: NativeLayoutView {
     content.append(list, share: 1)
     content.append(footer)
   }
-
   func update(_ actions: NestPickerActions, in context: NativeViewContext) {
     cancel.invoke = actions.dismiss
     leave.invoke = actions.leave ?? {}
@@ -739,12 +693,10 @@ private final class NestPickerPane: NativeLayoutView {
     )
     content.invalidateMeasurement()
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     CGSize(width: limit.width ?? 420, height: limit.height ?? 450)
   }
 }
-
 enum NestPickerEntry: Identifiable {
   nonisolated enum ID: Hashable, Sendable {
     case family(String)
@@ -753,7 +705,6 @@ enum NestPickerEntry: Identifiable {
   case destination(SessionSummary)
   case searching, empty
   case page(retry: Bool)
-
   var id: ID {
     switch self {
     case .destination(let row): .family(row.family?.id ?? row.id)
@@ -784,7 +735,6 @@ enum NestPickerEntry: Identifiable {
     }
   }
 }
-
 final class NestPickerListView: NativeSlot {
   let list: NativeListView<Int, NestPickerEntry.ID>
   private var entriesByID: [NestPickerEntry.ID: NestPickerEntry] = [:]
@@ -793,14 +743,10 @@ final class NestPickerListView: NativeSlot {
   #if os(macOS)
     private var currentRowHeight: CGFloat = 28
   #endif
-
   override init(frame: CGRect) {
-    #if os(macOS)
-      let rowHeight: NativeListRowHeight<NestPickerEntry.ID> = .fixed(28)
-    #else
-      let rowHeight: NativeListRowHeight<NestPickerEntry.ID> = .automatic(estimated: 44)
-    #endif
-    list = NativeListView(style: .plain, scrolls: true, rowHeight: rowHeight)
+    list = NativeListView(
+      style: .plain, scrolls: true,
+      rowHeight: platformValue(mac: .fixed(28), ios: .automatic(estimated: 44)))
     super.init(frame: frame)
     content = list
     (list.selectionMode, list.highlightStyle) = (.none, .none)
@@ -824,7 +770,6 @@ final class NestPickerListView: NativeSlot {
       list.onActivate = { [weak self] id, _ in _ = self?.activate(id) }
     #endif
   }
-
   func show(_ next: [NestPickerEntry], actions: NestPickerActions, in context: NativeViewContext) {
     (self.actions, self.context) = (actions, context)
     entriesByID = Dictionary(next.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -838,7 +783,6 @@ final class NestPickerListView: NativeSlot {
     list.isEnabled = context.isEnabled
     list.apply(rows: next.map(\.id))
   }
-
   @discardableResult private func activate(_ id: NestPickerEntry.ID) -> Bool {
     guard let actions, let entry = entriesByID[id] else { return false }
     switch entry {
@@ -849,7 +793,6 @@ final class NestPickerListView: NativeSlot {
     return true
   }
 }
-
 private final class NestPickerRowView: NativeLayoutView {
   private let icon = NativeIcon(symbol: "square.on.square")
   private let spinner = NativeSpinner(size: .small, spinning: false)
@@ -859,7 +802,6 @@ private final class NestPickerRowView: NativeLayoutView {
   #if os(macOS)
     private let button = ContentAction("", in: .init()) {}
   #endif
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     spinner.configureAccessibility(isElement: false)
@@ -874,7 +816,6 @@ private final class NestPickerRowView: NativeLayoutView {
       accessibilityActivateBlock = { [weak self] in self?.onActivate?() ?? false }
     #endif
   }
-
   func show(_ entry: NestPickerEntry, in context: NativeViewContext, activate: @escaping () -> Bool)
   {
     onActivate = entry.isAction ? activate : nil
@@ -889,9 +830,9 @@ private final class NestPickerRowView: NativeLayoutView {
         icon.isHidden, title.isHidden, title.textColor, button.isHidden, button.isEnabled,
         button.title, button.font, button.imagePosition, button.contentTintColor
       ) = (
-        true, entry.isAction, .secondaryLabel, !entry.isAction,
-        context.isEnabled && entry.isAction, entry.title, font,
-        isDestination ? .imageLeading : .noImage, isDestination ? .labelColor : context.controlAccent
+        true, entry.isAction, .secondaryLabel, !entry.isAction, context.isEnabled && entry.isAction,
+        entry.title, font, isDestination ? .imageLeading : .noImage,
+        isDestination ? .labelColor : context.controlAccent
       )
       button.configureAccessibility(id: entry.accessibilityID, label: entry.title)
       button.image =
@@ -905,19 +846,17 @@ private final class NestPickerRowView: NativeLayoutView {
         entry.id == .page ? .tintColor : (entry.isAction ? .label : .secondaryLabel)
       )
       configureAccessibility(
-        id: entry.accessibilityID, label: entry.title,
-        role: entry.isAction ? .button : .staticText, isElement: true)
+        id: entry.accessibilityID, label: entry.title, role: entry.isAction ? .button : .staticText,
+        isElement: true)
     #endif
     invalidateMeasurement()
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     CGSize(
       width: limit.width ?? 300,
       height: max(
         Theme.Control.target, ceil(title.intrinsicContentSize.height) + Theme.Spacing.medium))
   }
-
   override func arrange(in rect: CGRect) {
     #if os(macOS)
       let area = rect.insetBy(dx: 6, dy: 0)

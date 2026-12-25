@@ -27,6 +27,10 @@ extension NativeColor {
     public static var groupedSurfaceFill: NativeColor { .controlBackgroundColor }
     /// System accent tint color.
     public static var controlAccent: NativeColor { .controlAccentColor }
+    /// Creates an sRGB color across AppKit and UIKit.
+    public static func sRGB(
+      red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat = 1
+    ) -> NativeColor { NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha) }
   #else
     /// Primary text foreground color.
     public static var primaryLabel: NativeColor { .label }
@@ -38,17 +42,11 @@ extension NativeColor {
     public static var groupedSurfaceFill: NativeColor { .secondarySystemGroupedBackground }
     /// System accent tint color.
     public static var controlAccent: NativeColor { .tintColor }
+    /// Creates an sRGB color across AppKit and UIKit.
+    public static func sRGB(
+      red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat = 1
+    ) -> NativeColor { UIColor(red: red, green: green, blue: blue, alpha: alpha) }
   #endif
-  /// Creates an sRGB color across AppKit and UIKit.
-  public static func sRGB(
-    red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat = 1
-  ) -> NativeColor {
-    #if os(macOS)
-      NSColor(srgbRed: red, green: green, blue: blue, alpha: alpha)
-    #else
-      UIColor(red: red, green: green, blue: blue, alpha: alpha)
-    #endif
-  }
 }
 
 extension NativeImage {
@@ -104,9 +102,7 @@ extension NativeFont {
   /// System proportional font with tabular monospaced digits.
   public static func monospacedDigit(
     size: CGFloat, weight: NativeFontWeight = .regular
-  ) -> NativeFont {
-    monospacedDigitSystemFont(ofSize: size, weight: weight)
-  }
+  ) -> NativeFont { monospacedDigitSystemFont(ofSize: size, weight: weight) }
   #if os(macOS)
     /// Single-line height derived from ascender, descender, and leading metrics.
     public var lineHeight: CGFloat { ceil(ascender - descender + leading) }
@@ -117,11 +113,9 @@ extension NativeFont {
       let descriptor = fontDescriptor.withSymbolicTraits(fontDescriptor.symbolicTraits.union(.bold))
       return NSFont(descriptor: descriptor, size: pointSize) ?? .boldSystemFont(ofSize: pointSize)
     #else
-      guard
-        let descriptor = fontDescriptor.withSymbolicTraits(
-          fontDescriptor.symbolicTraits.union(.traitBold))
-      else { return .boldSystemFont(ofSize: pointSize) }
-      return UIFont(descriptor: descriptor, size: pointSize)
+      fontDescriptor.withSymbolicTraits(fontDescriptor.symbolicTraits.union(.traitBold)).map {
+        UIFont(descriptor: $0, size: pointSize)
+      } ?? .boldSystemFont(ofSize: pointSize)
     #endif
   }
 }

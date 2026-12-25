@@ -7,7 +7,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Share sheet for general access, workspace files, people grants, link sharing, and mobile QR.
 public struct ShareSheet {
   fileprivate let state: ShareViewState
@@ -154,9 +153,9 @@ private final class ShareSheetContent: NativeLayoutView {
       })
     sheet.actions.content = footer(input, in: ctx)
   }
-  private func managedNotice(
-    _ automation: String, input: ShareSheet, in ctx: NativeViewContext
-  ) -> NativeView {
+  private func managedNotice(_ automation: String, input: ShareSheet, in ctx: NativeViewContext)
+    -> NativeView
+  {
     let text =
       "Shares added or removed here are replaced with the automation’s list on each run of “\(automation)” and whenever its sharing changes. General access isn’t affected."
     let notice = ctx.formSection(views: [
@@ -230,8 +229,8 @@ private final class ShareSheetContent: NativeLayoutView {
         }
         return NativeStack.iconRow(
           AuthorAvatar(name: person.principal).makeView(in: ctx),
-          contentLabel(person.principal, font: ctx.font(.body)),
-          trailing: [roleControl, remove], spacing: Theme.Spacing.small, alignment: .center)
+          contentLabel(person.principal, font: ctx.font(.body)), trailing: [roleControl, remove],
+          spacing: Theme.Spacing.small, alignment: .center)
       })
   }
   private func roleMenu(
@@ -278,10 +277,9 @@ private final class ShareSheetContent: NativeLayoutView {
       row.append(
         ObservedContent { [weak self] in
           guard let self else { return nil }
-          return ContentAction(
-            self.copied.value ? "Copied!" : "Copy link", symbol: "link", in: ctx
-          ) { [weak self] in self?.copy(link, duration: input.copiedDuration) }
-          .named("share-copy-link")
+          return ContentAction(self.copied.value ? "Copied!" : "Copy link", symbol: "link", in: ctx)
+          { [weak self] in self?.copy(link, duration: input.copiedDuration) }.named(
+            "share-copy-link")
         })
       let share = ContentAction("Share…", symbol: "square.and.arrow.up", in: ctx) {}
       share.invoke = { [weak share] in share?.shareContent(link.absoluteString) }
@@ -405,8 +403,7 @@ private final class ShareMobileContent: NativeSlot {
       },
       content: { sheet in
         let tile = QRCodeTile(
-          text: code.link.absoluteString,
-          label: "QR code to open \(code.path ?? "this session")")
+          text: code.link.absoluteString, label: "QR code to open \(code.path ?? "this session")")
         let body = vCol(
           Theme.Spacing.medium, insets: .init(Theme.Spacing.large), alignment: .center,
           [
@@ -447,8 +444,7 @@ private final class ForkSheetContent: NativeLayoutView {
   private var actions: ForkActions
   private var ctx: NativeViewContext
   @NativeValue private var choices: ForkChoices
-  private let expanded = NativeValue<Bool>.local(false)
-  private let sheet = InspectorFormSheet()
+  private let (expanded, sheet) = (NativeValue<Bool>.local(false), InspectorFormSheet())
   private let (setup, host, agent, running) = (
     NativeSlot(), NativeSlot(), NativeSlot(), NativeSlot()
   )

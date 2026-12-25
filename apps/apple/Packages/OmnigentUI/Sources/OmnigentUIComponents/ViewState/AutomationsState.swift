@@ -120,8 +120,8 @@ nonisolated public struct AutomationsViewState: Hashable, Sendable {
   public var shared: SharedAutomationsState?
   /// Creates Automations page state.
   public init(
-    rows: [AutomationRow], hasAny: Bool, isLoading: Bool = false,
-    loadError: String? = nil, actionError: String? = nil
+    rows: [AutomationRow], hasAny: Bool, isLoading: Bool = false, loadError: String? = nil,
+    actionError: String? = nil
   ) {
     (self.rows, self.hasAny, self.isLoading) = (rows, hasAny, isLoading)
     (self.loadError, self.actionError) = (loadError, actionError)
@@ -273,8 +273,8 @@ nonisolated extension ScheduleModel {
     self.init(
       preset: preset, hour: UInt8(clamping: hour), minute: UInt8(clamping: minute),
       weekdays: weekdays, frequency: frequency, interval: UInt16(clamping: interval),
-      monthDays: monthDays.map { UInt16(clamping: $0) }, month: UInt8(clamping: month),
-      rule: rule, end: end)
+      monthDays: monthDays.map { UInt16(clamping: $0) }, month: UInt8(clamping: month), rule: rule,
+      end: end)
   }
   var isRule: Bool { preset == .custom && frequency == .rule }
   /// Whether the schedule repeats every N minutes.
@@ -286,20 +286,19 @@ nonisolated extension ScheduleModel {
   var recurringRrule: String { recurringScheduleRrule(model: self) }
   /// Validation error under `limits`, or `nil` when valid.
   public func validationProblem(now: Date, allowPastEnd: Bool, limits: ScheduleLimits) -> String? {
-    validateSchedule(
-      model: self, now: now.unixSeconds, allowPastEnd: allowPastEnd, limits: limits)
+    validateSchedule(model: self, now: now.unixSeconds, allowPastEnd: allowPastEnd, limits: limits)
   }
   /// Parses an RFC 5545 RRULE string into a model.
   public static func parsed(from rrule: String) -> ScheduleModel? {
     parseScheduleRrule(rrule: rrule)
   }
   /// Default conversion between visual controls and RRULE text.
-  @MainActor
-  public static let defaultRuleConversion = ScheduleRuleConversion(
+  @MainActor public static let defaultRuleConversion = ScheduleRuleConversion(
     text: { $0.recurringRrule },
     visual: { text in
-      parseScheduleRrule(rrule: normalizeScheduleRule(rule: text))
-        .flatMap { $0.frequency == .rule ? nil : $0 }
+      parseScheduleRrule(rrule: normalizeScheduleRule(rule: text)).flatMap {
+        $0.frequency == .rule ? nil : $0
+      }
     },
     summary: { text in
       let rule = normalizeScheduleRule(rule: text)
@@ -364,8 +363,7 @@ nonisolated public struct AutomationTriggerDraft: Hashable, Sendable, CoreRecord
     (taskSession, worker) = (config.taskSession, config.worker)
   }
   /// Appends a condition and returns its stable editing id.
-  @discardableResult
-  public mutating func appendCondition(_ condition: TriggerCondition) -> UUID {
+  @discardableResult public mutating func appendCondition(_ condition: TriggerCondition) -> UUID {
     let id = UUID()
     conditionIDs.append(id)
     fields.conditions.append(condition)
@@ -467,8 +465,8 @@ nonisolated public struct AutomationDetailState: Hashable, Sendable {
   var showsSessionCostNote: Bool { runs.contains { $0.sessionCost != nil } }
   /// Creates automation detail state.
   public init(
-    id: String, name: String, isPaused: Bool, scheduleText: String, prompt: String,
-    agent: String, host: String
+    id: String, name: String, isPaused: Bool, scheduleText: String, prompt: String, agent: String,
+    host: String
   ) {
     (self.id, self.name, self.isPaused, self.scheduleText) = (id, name, isPaused, scheduleText)
     (self.prompt, self.agent, self.host) = (prompt, agent, host)

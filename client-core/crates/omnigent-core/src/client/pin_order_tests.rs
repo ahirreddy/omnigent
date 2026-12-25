@@ -1,11 +1,8 @@
 //! Pin order: midpoint/renumbering writes, list ordering, sequence reorders, and HTTP patches.
 
 use super::super::sessions::SessionSummary;
-use super::super::test_support::{
-    RouteTransport, cache_row, connected, json_str, lines_after_connect, run,
-};
+use super::super::test_support::prelude::*;
 use super::{PinOrderWrite, PinStamp, compare, pin_order_writes, pin_sequence_writes, pin_stamp};
-use crate::SessionError;
 use crate::session_query::{self, SessionFilter};
 const NOW: u64 = 1_791_337_307_018;
 fn pins(values: &[Option<f64>]) -> Vec<SessionSummary> {
@@ -27,10 +24,8 @@ fn id_name(tok: &str) -> String {
     }
 }
 fn want(spec: &str) -> Vec<PinOrderWrite> {
-    if spec.is_empty() {
-        return Vec::new();
-    }
     spec.split(',')
+        .filter(|p| !p.is_empty())
         .map(|p| {
             let (id, k) = p.split_once('=').unwrap();
             PinOrderWrite {
@@ -53,14 +48,7 @@ fn pin_order_sequence_and_hostile_keys() {
             want(w)
         );
     };
-    for (f, t, w) in [
-        ("2", "1", "2=1500"),
-        ("2", "0", "2=999"),
-        ("0", "2", "0=3001"),
-        ("0", "0", ""),
-    ] {
-        mv(&t3, f, t, w);
-    }
+    for_cases! { (f, t, w) in { ("2", "1", "2=1500"); ("2", "0", "2=999"); ("0", "2", "0=3001"); ("0", "0", ""); } { mv(&t3, f, t, w); }}
     let n = 1_791_337_307_018.0;
     mv(&pins(&[Some(1000.0); 3]), "2", "1", "2=1001,1=1002");
     mv(
@@ -69,19 +57,18 @@ fn pin_order_sequence_and_hostile_keys() {
         "1",
         "1=1000,0=1001,2=1002",
     );
-    let tight = pins(&[Some(n), Some(n + 2f64.powi(-12)), Some(5e12)]);
-    mv(&tight, "2", "1", &format!("2={},1={}", n + 1.0, n + 2.0));
+    mv(
+        &pins(&[Some(n), Some(n + 2f64.powi(-12)), Some(5e12)]),
+        "2",
+        "1",
+        &format!("2={},1={}", n + 1.0, n + 2.0),
+    );
     let t4 = pins(&[Some(1000.0), Some(2000.0), Some(3000.0), Some(4000.0)]);
-    assert_eq!(
-        pin_sequence_writes(&t4, &order("0,3,2,1"), NOW),
-        want("3=1001,2=1002,1=1003")
-    );
-    assert_eq!(
-        pin_sequence_writes(&t4, &order("3,2,0"), NOW),
-        want("3=1000,1=1001,2=1002,0=1003")
-    );
-    let a = pin_sequence_writes(&t4, &order("loose,3,3,0"), NOW);
-    assert_eq!(a, pin_sequence_writes(&t4, &order("3,0"), NOW));
+    eqs! {
+        pin_sequence_writes(&t4, &order("0,3,2,1"), NOW) => want("3=1001,2=1002,1=1003");
+        pin_sequence_writes(&t4, &order("3,2,0"), NOW) => want("3=1000,1=1001,2=1002,0=1003");
+        pin_sequence_writes(&t4, &order("loose,3,3,0"), NOW) => pin_sequence_writes(&t4, &order("3,0"), NOW);
+    }
     let hostile = [
         Some(f64::INFINITY),
         Some(f64::NAN),
@@ -109,17 +96,12 @@ fn list_order_stamps_and_http_patches() {
     let mut loose = SessionSummary::new("loose", "", "");
     loose.updated_at = 100;
     rows.extend([odd, loose]);
-    let matched = session_query::matching(&rows, "", SessionFilter::All);
-    let ids: Vec<_> = matched.iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(ids.join(" "), "conv_0 conv_3 conv_1 conv_2 odd loose");
-    assert!(compare(&rows[0], &rows[4]).is_lt());
-    assert_eq!(pin_stamp(2.5).unwrap().label(), "2.5");
-    assert!(matches!(
-        pin_stamp(f64::NAN),
-        Err(SessionError::DeliveryUncertain { .. })
-    ));
+    let ids: Vec<_> = session_query::matching(&rows, "", SessionFilter::All)
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
     let seed = |spec: &str| {
-        let core = connected(RouteTransport::local());
+        let core = core_local();
         for entry in spec.split(' ') {
             let (id, pin) = entry.split_once('=').unwrap();
             let lbl = if pin.is_empty() {
@@ -136,18 +118,19 @@ fn list_order_stamps_and_http_patches() {
         }
         core
     };
-    let body = |k: &str| json_str(&format!(r#"{{"labels":{{"omnigent.pinned":"{k}"}}}}"#));
-    let core = seed("p0=1000 p1=2000 loose=");
-    run(core.move_pin("p1", "p0", NOW)).unwrap();
-    run(core.move_pin("loose", "p1", NOW)).unwrap();
-    assert_eq!(core.transport().write_bodies(), [body("999"), body("1500")]);
-    let core = seed("p0=1000 p1=2000 p2=3000");
-    run(core.set_pin_order(&order("p2,p1,p0"), NOW)).unwrap();
-    let lines = lines_after_connect(&core)
+    let body = |k: &str| json!({"labels": {"omnigent.pinned": k}});
+    let c1 = seed("p0=1000 p1=2000 loose=");
+    run(c1.move_pin("p1", "p0", NOW)).unwrap();
+    run(c1.move_pin("loose", "p1", NOW)).unwrap();
+    let c2 = seed("p0=1000 p1=2000 p2=3000");
+    run(c2.set_pin_order(&order("p2,p1,p0"), NOW)).unwrap();
+    let lines = lines_after_connect(&c2)
         .join(" ")
         .replace("PATCH /v1/sessions/", "");
-    assert!(
-        lines == "p2 p1 p0"
-            && core.transport().write_bodies() == ["1000", "1001", "1002"].map(body)
-    );
+    asserts! { compare(&rows[0], &rows[4]).is_lt(); }
+    chk! { pin_stamp(f64::NAN) => Err(SessionError::DeliveryUncertain { .. }); }
+    eqs! {
+        (ids.join(" ").as_str(), pin_stamp(2.5).unwrap().label(), lines.as_str()) => ("conv_0 conv_3 conv_1 conv_2 odd loose", "2.5", "p2 p1 p0");
+        (c1.transport().write_bodies(), c2.transport().write_bodies()) => (vec![body("999"), body("1500")], vec![body("1000"), body("1001"), body("1002")]);
+    }
 }

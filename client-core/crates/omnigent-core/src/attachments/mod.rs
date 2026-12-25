@@ -23,11 +23,11 @@ pub use preview::{
 pub use upload::{UploadError, UploadTarget, UploadUncertainty, UploadedAttachment};
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum AttachmentError => "Why a file cannot be attached." {
-        #[error("\"{filename}\" can't be attached: only {supported} are supported.")] UnsupportedType { filename: String => "The file's name.", supported: String => "The types the server takes ([`policy::FilesystemAttachments::supported_types`]).", } => "Not a type the server takes (an image, PDF, text/code file, or one its filesystem policy delivers as a file), or the declared media type is unsafe.",
-        #[error("this file needs a valid filename before it can be attached")] InvalidFilename => "Empty, over-long, path-like, or containing control or format characters.",
-        #[error("choose a file rather than a folder or link")] NotRegularFile => "A folder, link or other non-regular file.",
-        #[error("this file exceeds the {} MB upload limit", limit / 1024 / 1024)] TooLarge { limit: usize => "The cap in bytes." } => "Over the media type's cap.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum AttachmentError {
+        #[error("\"{filename}\" can't be attached: only {supported} are supported.")] UnsupportedType { filename: String, supported: String },
+        #[error("this file needs a valid filename before it can be attached")] InvalidFilename,
+        #[error("choose a file rather than a folder or link")] NotRegularFile,
+        #[error("this file exceeds the {} MB upload limit", limit / 1024 / 1024)] TooLarge { limit: usize },
     }
 }
 

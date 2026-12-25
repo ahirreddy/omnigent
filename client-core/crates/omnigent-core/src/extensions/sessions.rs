@@ -15,10 +15,9 @@ const MAX_WORKSPACE_CHARS: usize = 512;
 const STATUSES: [&str; 4] = ["idle", "running", "waiting", "failed"];
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "ExtensionSessionPageRequest"))] pub struct SessionPageRequest => "Where a page starts and how many sessions it has." {
-        pub after: Option<String> => "The cursor of the page before; `None` for the first page.",
-        pub limit: u32 => "1 to 1,000 sessions.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "ExtensionSessionPageRequest"))] pub struct SessionPageRequest { pub after: Option<String>, pub limit: u32 }
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ExtensionSessionRow { pub id: String, pub title: Option<String>, pub title_provisional: bool, pub status: String, pub unread: bool, pub workspace: Option<String>, pub git_branch: Option<String>, pub project_id: Option<String>, pub created_at: f64, pub updated_at: f64 }
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ExtensionSessionRows"))] pub struct SessionRows { pub rows: Vec<ExtensionSessionRow>, pub has_more: bool, pub last_id: Option<String> }
 }
 
 /// The page `params` asks for.
@@ -59,21 +58,6 @@ pub fn session_page_request(
     Ok(SessionPageRequest { after, limit })
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ExtensionSessionRow => "One session as an extension sees it." {
-        pub id: String => "Id.",
-        pub title: Option<String> => "Title, cut to 256 characters; `None` before the server names it.",
-        pub title_provisional: bool => "The title is the client's placeholder, not the server's.",
-        pub status: String => "`idle`, `running`, `waiting` or `failed`.",
-        pub unread: bool => "A finished turn the caller has not seen.",
-        pub workspace: Option<String> => "Workspace, cut to 512 characters.",
-        pub git_branch: Option<String> => "Git branch, cut to 256 characters.",
-        pub project_id: Option<String> => "Project id.",
-        pub created_at: f64 => "Created, as the server stamps it.",
-        pub updated_at: f64 => "Last changed, as the server stamps it.",
-    }
-}
-
 impl ExtensionSessionRow {
     fn to_value(&self) -> Value {
         json!({
@@ -88,14 +72,6 @@ impl ExtensionSessionRow {
             "createdAt": self.created_at,
             "updatedAt": self.updated_at,
         })
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ExtensionSessionRows"))] pub struct SessionRows => "A page of the server's session list." {
-        pub rows: Vec<ExtensionSessionRow> => "The sessions, newest change first; none is unread yet.",
-        pub has_more: bool => "More follow.",
-        pub last_id: Option<String> => "Where the next page starts, when the server says.",
     }
 }
 

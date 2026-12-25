@@ -2,6 +2,7 @@
 
 use std::cmp::Ordering;
 
+use super::requests::uncertain;
 use super::sessions::{SessionChange, SessionSummary};
 use super::{ClientCore, SessionError, lock};
 use crate::http::HttpTransport;
@@ -28,9 +29,7 @@ impl PinStamp {
 }
 
 fn pin_stamp(key: f64) -> Result<PinStamp, SessionError> {
-    PinStamp::new(key).ok_or_else(|| SessionError::DeliveryUncertain {
-        detail: format!("pin key {key} is not finite"),
-    })
+    PinStamp::new(key).ok_or_else(|| uncertain(format!("pin key {key} is not finite")))
 }
 
 fn key(session: &SessionSummary) -> f64 {
@@ -51,9 +50,7 @@ pub fn compare(left: &SessionSummary, right: &SessionSummary) -> Ordering {
 /// One label rewrite: the new sort key of a session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PinOrderWrite {
-    /// The session.
     pub session_id: String,
-    /// Its new key.
     pub key: f64,
 }
 
@@ -208,8 +205,6 @@ fn exact_count(count: usize) -> f64 {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Moves `session_id` into `target_id`'s slot of the Pinned section, pinning it there when it is not pinned yet (the web's drag onto a pinned row).
-    /// # Errors
-    /// [`SessionError::ReadOnly`] without view permission; [`SessionError::InvalidInput`] for a nested family member, which moves with its family; the write errors.
     pub async fn move_pin(
         &self,
         session_id: &str,
@@ -236,13 +231,9 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Puts the pins named in `order` into that order, in the slots they hold now in the Pinned section; pins that are not named keep their place (see [`pin_sequence_writes`]).
-    /// # Errors
-    /// [`SessionError::ReadOnly`] without view permission; the write errors.
     pub async fn set_pin_order(&self, order: &[String], now_ms: u64) -> Result<(), SessionError> {
         let writes = pin_sequence_writes(&self.shown_pins(), order, now_ms);
-        let result = self.write_pin_keys(writes).await;
-        self.dispatch();
-        result
+        dispatch!(self, self.write_pin_keys(writes).await)
     }
 
     fn shown_pins(&self) -> Vec<SessionSummary> {

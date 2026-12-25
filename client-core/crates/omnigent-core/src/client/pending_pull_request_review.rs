@@ -6,26 +6,20 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::pull_request_detail::{github_resource, pr_query};
+use super::requests::malformed_detail;
 use super::workspace_pull_requests::method_missing;
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{enum_table, pub_structs};
 
 pub_structs! {
-    #[derive(Clone, Debug, Deserialize, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewDraft"))] pub struct Draft => "A viewer-owned draft, placed on a thread or shown separately if its anchor was lost." {
-        pub id: String => "Provider's opaque comment ID.",
-        pub body: String => "Original Markdown.",
-        pub path: Option<String> => "Repository path, when known.",
-        pub line: Option<u32> => "Line in the current patch, when known.",
-        #[serde(default)] pub can_update: bool => "The provider allows edits to this draft.",
-        #[serde(default)] pub can_delete: bool => "The provider allows deleting this draft.",
+    #[derive(Clone, Debug, Deserialize, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewDraft"))] pub struct Draft => "Viewer-owned pending review draft comment." {
+        pub id: String, pub body: String, pub path: Option<String>, pub line: Option<u32>,
+        #[serde(default)] pub can_update: bool, #[serde(default)] pub can_delete: bool,
     }
-    #[derive(Clone, Debug, Deserialize, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewSummary"))] pub struct Review => "The review the provider currently attributes to this account." {
-        pub id: String => "Provider review ID that every mutation is bound to.",
-        pub body: String => "Review summary Markdown.",
-        pub commit_oid: Option<String> => "Commit on which the review began.",
-        pub comment_count: u32 => "Total provider draft count.",
-        pub read_count: u32 => "Drafts represented in this read.",
+    #[derive(Clone, Debug, Deserialize, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewSummary"))] pub struct Review => "Pending review attributed to the viewer." {
+        pub id: String, pub body: String, pub commit_oid: Option<String>,
+        pub comment_count: u32, pub read_count: u32,
     }
 }
 
@@ -51,18 +45,13 @@ struct Read {
 }
 
 pub_structs! {
-    #[derive(Clone, Debug, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewPage"))] pub struct Page => "A scoped provider read, including incomplete draft listings." {
-        pub head_sha: String => "Head shown when the read was made.",
-        pub review: Option<Review> => "The viewer's pending review, if any.",
-        pub drafts: Vec<Draft> => "Drafts the provider returned.",
-        pub complete: bool => "All provider drafts are represented.",
+    #[derive(Clone, Debug, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewPage"))] pub struct Page => "Pending review read including drafts." {
+        pub head_sha: String, pub review: Option<Review>, pub drafts: Vec<Draft>, pub complete: bool,
     }
 }
 
 fn malformed() -> SessionError {
-    SessionError::MalformedResponse {
-        detail: "The host returned an unreadable pending review.".to_owned(),
-    }
+    malformed_detail("The host returned an unreadable pending review.")
 }
 
 fn page(payload: Value) -> Result<Page, SessionError> {
@@ -104,29 +93,34 @@ fn page(payload: Value) -> Result<Page, SessionError> {
     })
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewChange"))] pub enum Change => "A typed native pending-review operation." {
-        Start { commit: String => "Reviewed commit." } => "Start a review on the displayed head.",
-        Submit { review: String => "Existing review ID.", commit: String => "Original commit.", event: Event => "Provider review event.", body: String => "Review summary." } => "Submit the viewer's existing review on its original commit.",
-        Discard { review: String => "Review ID confirmed by the user." } => "Discard the named viewer-owned review.",
-        Add { review: String => "Existing review ID.", head: String => "Shown head.", anchor: super::pull_request_detail::reviews::ReviewAnchor => "A typed and revision-pinned anchor.", body: String => "Markdown." } => "Add a draft on a diff line or range.",
-        Reply { review: String => "Existing review ID.", head: String => "Shown head.", thread: String => "Thread ID.", body: String => "Markdown." } => "Add a draft reply to an existing thread.",
-        Edit { review: String => "Existing review ID.", comment: String => "Draft comment ID.", digest: String => "Original body digest in provider format.", body: String => "Replacement Markdown." } => "Edit an existing draft only while its original text still matches.",
-        Delete { review: String => "Existing review ID.", comment: String => "Draft comment ID." } => "Delete a draft still belonging to this review.",
+client_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewChange"))] pub enum Change => "Pending review mutation." {
+        Start { commit: String },
+        Submit { review: String, commit: String, event: Event, body: String },
+        Discard { review: String },
+        Add { review: String, head: String, anchor: super::pull_request_detail::reviews::ReviewAnchor, body: String },
+        Reply { review: String, head: String, thread: String, body: String },
+        Edit { review: String, comment: String, digest: String, body: String },
+        Delete { review: String, comment: String },
     }
-    #[derive(Debug, Copy, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewEvent"))] pub enum Event => "The provider disposition chosen when submitting a review." {
-        Comment => "Post a review with a comment.",
-        Approve => "Approve the change.",
-        RequestChanges => "Request changes.",
+    #[derive(Debug, Copy, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewEvent"))] pub enum Event => "Review submission disposition." {
+        Comment, Approve, RequestChanges,
     }
 }
 
+enum_table! {
+    impl Event;
+    pub(super) const fn wire;
+    { Comment => "COMMENT", Approve => "APPROVE", RequestChanges => "REQUEST_CHANGES" }
+}
+
 impl Event {
-    pub(super) const fn wire(self) -> &'static str {
-        match self {
-            Self::Comment => "COMMENT",
-            Self::Approve => "APPROVE",
-            Self::RequestChanges => "REQUEST_CHANGES",
+    pub(super) fn submitted_state(wire: Option<&str>) -> Option<&'static str> {
+        match wire {
+            Some("COMMENT") => Some("COMMENTED"),
+            Some("APPROVE") => Some("APPROVED"),
+            Some("REQUEST_CHANGES") => Some("CHANGES_REQUESTED"),
+            _ => None,
         }
     }
 }
@@ -195,11 +189,8 @@ pub(super) fn confirmed(method: &str, request: &Value, payload: &Value) -> bool 
         }
         "DiscardPendingReview" => request["pending_review_id"] == payload["review_id"],
         "SubmitPendingReview" => {
-            let state = match request["event"].as_str() {
-                Some("COMMENT") => "COMMENTED",
-                Some("APPROVE") => "APPROVED",
-                Some("REQUEST_CHANGES") => "CHANGES_REQUESTED",
-                _ => return false,
+            let Some(state) = Event::submitted_state(request["event"].as_str()) else {
+                return false;
             };
             let review = &payload["review"];
             request["pending_review_id"] == review["id"]
@@ -247,8 +238,6 @@ fn confirms_add(request: &Value, payload: &Value) -> bool {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Reads this viewer's pending review through the current authenticated host route.
-    /// # Errors
-    /// A missing method, host failure or inconsistent draft listing.
     pub async fn pending_pull_request_review(
         &self,
         session: &str,
@@ -262,8 +251,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Changes an existing review, or starts one.
-    /// # Errors
-    /// An unavailable method, definite provider refusal, or an uncertain result to reconcile.
     pub async fn change_pending_pull_request_review(
         &self,
         session: &str,

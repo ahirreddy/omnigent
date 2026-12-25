@@ -2,11 +2,10 @@
 
 use serde_json::{Map, Value, json};
 
-use super::json::{
-    as_object, opt_array, opt_bool_or, opt_str, opt_str_non_empty, opt_strings, opt_u64, req_str,
-};
+use super::json::Obj;
 use super::requests::{
-    bad_request, decode_list_field, invalid_identifier, malformed, uncertain, validate_identifier,
+    bad_request, decode_list_field, invalid_identifier, malformed, resource_path, uncertain,
+    validate_identifier,
 };
 use super::{ClientCore, SessionError};
 use crate::creation::CreationHost;
@@ -19,24 +18,12 @@ const KNOWN_PROVIDERS: [&str; 2] = ["github", "databricks"];
 pub const MIN_PASSWORD_CHARS: usize = 8;
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] #[allow(clippy::struct_excessive_bools, reason = "one flag per independent server capability")] pub struct ServerSettingsInfo => "What the server offers and the caller may manage, from `/v1/info` and `/v1/me`." {
-        pub user_id: String => "The confirmed user id.",
-        pub is_admin: bool => "The caller administers the server (Members, Policies, Sharing).",
-        pub single_user: bool => "A single-user server: no other members and no sharing.",
-        pub accounts_enabled: bool => "Password accounts: members can be removed and passwords reset or changed.",
-        pub mcp_registry: bool => "The MCP registry is configured (`enabled_connections` lists `mcp`).",
-        pub connections: Vec<String> => "Provider connections this client can show (`github`, `databricks`), in server order.",
-        pub archive_worktree_cleanup: bool => "Archiving can remove a session's git worktree (`archive_worktree_cleanup`).",
-        pub has_login_session: bool => "Sign-in has a session to end (accounts or SSO; `login_url` is set), so Settings shows the caller's identity and Sign out.",
-        pub custom_agents: bool => "Settings shows Custom agents: `agent_install` (the web's `customAgentsSettingsEnabled`).",
-        pub agent_detail: bool => "Agents can be listed and read (`agent_detail`); without it the pane says the server needs an update.",
-        pub agent_config_edit: bool => "An agent's configuration can be edited (`agent_config_edit`).",
-        pub session_title_instructions: bool => "The caller can save guidance for automatic session titles (`session_title_instructions`).",
-        pub nested_agents: bool => "Sessions can have nested agents (`sibling_sessions`), so Admin › General says where they may start.",
-        pub advisor: bool => "Omni Advisor is offered (`proactive_agent_available`): the caller's switch, and for admins its workspace switch, prompt and Run now.",
-        pub admin_view_supported: bool => "`/v1/info.admin_view`: an admin can turn the admin view off for their normal access.",
-        pub admin_view_off: bool => "This connection turned the admin view off (its requests carry the off cookie).",
-        pub workspace_hosted: bool => "The server sits in a Databricks workspace, where the web offers no admin view switch.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ServerSettingsInfo => "Server capabilities and caller roles from `/v1/info` and `/v1/me`." {
+        pub user_id: String, pub is_admin: bool, pub single_user: bool, pub accounts_enabled: bool,
+        pub mcp_registry: bool, pub connections: Vec<String>, pub archive_worktree_cleanup: bool,
+        pub has_login_session: bool, pub custom_agents: bool, pub agent_detail: bool,
+        pub agent_config_edit: bool, pub session_title_instructions: bool, pub nested_agents: bool,
+        pub advisor: bool, pub admin_view_supported: bool, pub admin_view_off: bool, pub workspace_hosted: bool,
     }
 }
 
@@ -48,87 +35,54 @@ impl ServerSettingsInfo {
             && self.is_admin
             && (self.admin_view_off || (!self.single_user && !self.workspace_hosted))
     }
-}
 
-impl ServerSettingsInfo {
     /// Decodes `/v1/info` and `/v1/me` bodies.
-    /// # Errors
-    /// A description of the first field with the wrong shape.
     pub fn from_values(info: &Value, me: &Value) -> Result<Self, String> {
-        let info = as_object(info, "/v1/info")?;
-        let me = as_object(me, "/v1/me")?;
-        let enabled: Vec<String> = opt_strings(info, "enabled_connections")?;
-        let flag = |obj: &Map<String, Value>, key: &str| opt_bool_or(obj, key, false);
-        Ok(Self {
-            user_id: req_str(me, "user_id")?,
-            is_admin: flag(me, "is_admin")?,
-            single_user: flag(info, "single_user")?,
-            accounts_enabled: flag(info, "accounts_enabled")?,
-            mcp_registry: enabled.iter().any(|name| name == MCP_CONNECTION),
-            connections: enabled
-                .into_iter()
-                .filter(|name| KNOWN_PROVIDERS.contains(&name.as_str()))
-                .collect(),
-            archive_worktree_cleanup: flag(info, "archive_worktree_cleanup")?,
-            has_login_session: opt_str_non_empty(info, "login_url")?.is_some(),
-            custom_agents: flag(info, "agent_install")?,
-            agent_detail: flag(info, "agent_detail")?,
-            agent_config_edit: flag(info, "agent_config_edit")?,
-            session_title_instructions: flag(info, "session_title_instructions")?,
-            nested_agents: crate::session_families::sibling_sessions_enabled(info),
-            advisor: flag(info, "proactive_agent_available")?,
-            admin_view_supported: flag(info, "admin_view")?,
-            admin_view_off: false,
-            workspace_hosted: false,
-        })
+        let info = Obj::of(info, "/v1/info")?;
+        let me = Obj::of(me, "/v1/me")?;
+        let enabled = info.strs("enabled_connections")?;
+        decode_obj! { info => Self {
+            user_id = me.req_str("user_id")?, is_admin = me.bool("is_admin")?,
+            single_user: bool, accounts_enabled: bool,
+            mcp_registry = enabled.iter().any(|name| name == MCP_CONNECTION),
+            connections = enabled.into_iter().filter(|n| KNOWN_PROVIDERS.contains(&n.as_str())).collect(),
+            archive_worktree_cleanup: bool, has_login_session = info.non_empty("login_url")?.is_some(),
+            custom_agents: bool("agent_install"), agent_detail: bool, agent_config_edit: bool,
+            session_title_instructions: bool,
+            nested_agents = crate::session_families::sibling_sessions_enabled(info.0),
+            advisor: bool("proactive_agent_available"), admin_view_supported: bool("admin_view"),
+            admin_view_off = false, workspace_hosted = false,
+        }}
     }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ServerMemberRecord"))] pub struct Member => "One account on the server (`GET /auth/users`)." {
-        pub id: String => "User id (a username or email).",
-        pub is_admin: bool => "An administrator.",
-        pub created_at: Option<i64> => "Created, Unix seconds.",
-        pub last_login_at: Option<i64> => "Last sign-in, Unix seconds.",
-        pub has_password: bool => "Signs in with a password (it can be reset).",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ServerMemberRecord"))] pub struct Member => "Account on the server (`GET /auth/users`)." {
+        pub id: String, pub is_admin: bool, pub created_at: Option<i64>,
+        pub last_login_at: Option<i64>, pub has_password: bool,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "DefaultPolicyRecord"))] pub struct DefaultPolicy => "A server-wide default policy (`GET /v1/policies`)." {
-        pub id: Option<String> => "Id; `None` for a policy from the server's config file.",
-        pub name: String => "Name.",
-        pub handler: String => "The handler path or URL.",
-        pub enabled: bool => "Applies to new sessions.",
-        pub from_config: bool => "From the config file: read-only here.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "DefaultPolicyRecord"))] pub struct DefaultPolicy => "Server-wide default policy (`GET /v1/policies`)." {
+        pub id: Option<String>, pub name: String, pub handler: String, pub enabled: bool, pub from_config: bool,
     }
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "SharingSettingsRecord"))] #[allow(clippy::struct_excessive_bools, reason = "each setting carries its own editable flag")] pub struct SharingSettings => "Server-wide sharing (`GET /v1/sharing`), each setting with whether it is editable here." {
-        pub mode: String => "`on`, `read_only`, `restricted_read_only` or `off`.",
-        pub mode_editable: bool => "The mode can be changed here.",
-        pub mode_options: Vec<String> => "Modes, most permissive first.",
-        pub public_sharing: bool => "Anyone with the link may be granted access.",
-        pub public_sharing_editable: bool => "Public sharing can be changed here.",
-        pub public_max_level: Option<String> => "The most a public link grants: `read` or `edit`.",
-        pub public_max_level_editable: bool => "The public level can be changed here.",
-        pub public_max_level_options: Vec<String> => "Public levels.",
-        pub default_public_sessions: Option<String> => "Which new sessions start public: `off`, `sandbox` or `all`.",
-        pub default_public_sessions_editable: bool => "The default can be changed here.",
-        pub default_public_sessions_options: Vec<String> => "Defaults.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub nested_agent_destinations: Option<String> => "Where a nested agent may start: `current_host`, `current_host_or_new_sandbox` or `any_host` (Admin › General); `None` on a server that predates the setting.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub nested_agent_destinations_editable: bool => "The destinations can be changed here.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub nested_agent_destinations_options: Vec<String> => "Destinations, as the server lists them.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "SharingSettingsRecord"))] pub struct SharingSettings => "Server-wide sharing settings (`GET /v1/sharing`)." {
+        pub mode: String, pub mode_editable: bool, pub mode_options: Vec<String>,
+        pub public_sharing: bool, pub public_sharing_editable: bool,
+        pub public_max_level: Option<String>, pub public_max_level_editable: bool, pub public_max_level_options: Vec<String>,
+        pub default_public_sessions: Option<String>, pub default_public_sessions_editable: bool, pub default_public_sessions_options: Vec<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub nested_agent_destinations: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub nested_agent_destinations_editable: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub nested_agent_destinations_options: Vec<String>,
     }
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "SharingUpdateRecord"))] pub struct SharingUpdate => "A partial `PUT /v1/sharing`; at least one field must be set." {
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub mode: Option<String> => "A new mode.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub public_sharing: Option<bool> => "Allow or disallow public links.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub public_max_level: Option<String> => "A new public level.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub default_public_sessions: Option<String> => "A new default for new sessions.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub nested_agent_destinations: Option<String> => "Where nested agents may start.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "SharingUpdateRecord"))] pub struct SharingUpdate => "Partial update for `PUT /v1/sharing`." {
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub mode: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub public_sharing: Option<bool>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub public_max_level: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub default_public_sessions: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub nested_agent_destinations: Option<String>,
     }
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct McpService => "One MCP registry service (`GET /v1/mcp-registry/services`)." {
-        pub id: String => "Id.",
-        pub title: String => "Title.",
-        pub description: Option<String> => "Description.",
-        pub auth: String => "`none`, `bearer`, `oauth`, `github` or `databricks`.",
-        pub connected: bool => "The caller has an account connected (always true for `none`).",
-        pub tools: Vec<String> => "Tools the service offers.",
+        pub id: String, pub title: String, pub description: Option<String>,
+        pub auth: String, pub connected: bool, pub tools: Vec<String>,
     }
 }
 
@@ -147,51 +101,28 @@ impl McpService {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ProviderConnectionRecord"))] pub struct ProviderConnection => "A provider account connection (`GET /v1/connections/{provider}/status`)." {
-        pub provider: String => "`github` or `databricks`.",
-        pub connected: bool => "Connected.",
-        pub account: Option<String> => "The connected account: a GitHub login, or a Databricks user at its workspace.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ProviderConnectionRecord"))] pub struct ProviderConnection => "Provider account connection status." {
+        pub provider: String, pub connected: bool, pub account: Option<String>,
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct ImportSource => "A harness whose local sessions a host can import." {
-        pub id: &'static str => "The request value; `all` reads every harness.",
-        pub title: &'static str => "The display name.",
+        pub id: &'static str, pub title: &'static str,
     }
+}
+
+const fn import_source(id: &'static str, title: &'static str) -> ImportSource {
+    ImportSource { id, title }
 }
 
 /// The import sources, as the web's Import sessions panel lists them.
 pub const IMPORT_SOURCES: [ImportSource; 8] = [
-    ImportSource {
-        id: "all",
-        title: "All harnesses",
-    },
-    ImportSource {
-        id: "claude",
-        title: "Claude Code",
-    },
-    ImportSource {
-        id: "codex",
-        title: "Codex",
-    },
-    ImportSource {
-        id: "kimi",
-        title: "Kimi",
-    },
-    ImportSource {
-        id: "kiro",
-        title: "Kiro",
-    },
-    ImportSource {
-        id: "opencode",
-        title: "OpenCode",
-    },
-    ImportSource {
-        id: "pi",
-        title: "Pi",
-    },
-    ImportSource {
-        id: "qwen",
-        title: "Qwen",
-    },
+    import_source("all", "All harnesses"),
+    import_source("claude", "Claude Code"),
+    import_source("codex", "Codex"),
+    import_source("kimi", "Kimi"),
+    import_source("kiro", "Kiro"),
+    import_source("opencode", "OpenCode"),
+    import_source("pi", "Pi"),
+    import_source("qwen", "Qwen"),
 ];
 
 /// The most recent sessions one import reads.
@@ -200,11 +131,8 @@ pub const MAX_IMPORT_LIMIT: u32 = 1000;
 pub const MAX_IMPORT_SESSION_ID_CHARS: usize = 128;
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ImportResultRecord"))] pub struct ImportResult => "What `POST /v1/imports/local` imported." {
-        pub imported: u64 => "Newly imported.",
-        pub already_imported: u64 => "Skipped: imported before.",
-        pub failed: u64 => "Not imported.",
-        pub failures: Vec<String> => "Why each failure happened.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ImportResultRecord"))] pub struct ImportResult => "Result of `POST /v1/imports/local`." {
+        pub imported: u64, pub already_imported: u64, pub failed: u64, pub failures: Vec<String>,
     }
 }
 
@@ -224,75 +152,53 @@ fn opt_seconds(object: &Map<String, Value>, key: &str) -> Result<Option<i64>, St
 }
 
 fn member_from(value: &Value) -> Result<Member, String> {
-    let object = as_object(value, "user")?;
-    Ok(Member {
-        id: req_str(object, "id")?,
-        is_admin: opt_bool_or(object, "is_admin", false)?,
-        created_at: opt_seconds(object, "created_at")?,
-        last_login_at: opt_seconds(object, "last_login_at")?,
-        has_password: opt_bool_or(object, "has_password", false)?,
-    })
+    let obj = Obj::of(value, "user")?;
+    decode_obj! { obj => Member {
+        id: req_str, is_admin: bool, created_at = opt_seconds(obj.0, "created_at")?,
+        last_login_at = opt_seconds(obj.0, "last_login_at")?, has_password: bool,
+    }}
 }
 
 pub(super) fn policy_from(value: &Value) -> Result<DefaultPolicy, String> {
-    let object = as_object(value, "policy")?;
-    Ok(DefaultPolicy {
-        id: opt_str_non_empty(object, "id")?,
-        name: req_str(object, "name")?,
-        handler: opt_str(object, "handler")?.unwrap_or_default(),
-        enabled: opt_bool_or(object, "enabled", false)?,
-        from_config: opt_str(object, "source")?.as_deref() == Some("config"),
-    })
+    let obj = Obj::of(value, "policy")?;
+    decode_obj! { obj => DefaultPolicy {
+        id: non_empty, name: req_str, handler: str_or, enabled: bool,
+        from_config = obj.str("source")?.as_deref() == Some("config"),
+    }}
 }
 
 /// Decodes a `/v1/sharing` body.
-/// # Errors
-/// A description of the first field with the wrong shape.
 pub fn sharing_from(value: &Value) -> Result<SharingSettings, String> {
-    let object = as_object(value, "/v1/sharing")?;
-    let flag = |key: &str| opt_bool_or(object, key, false);
-    Ok(SharingSettings {
-        mode: req_str(object, "sharing_mode")?,
-        mode_editable: flag("editable")?,
-        mode_options: opt_strings(object, "options")?,
-        public_sharing: flag("public_sharing_enabled")?,
-        public_sharing_editable: flag("public_sharing_editable")?,
-        public_max_level: opt_str(object, "public_sharing_max_level")?,
-        public_max_level_editable: flag("public_sharing_max_level_editable")?,
-        public_max_level_options: opt_strings(object, "public_sharing_max_level_options")?,
-        default_public_sessions: opt_str(object, "default_public_sessions")?,
-        default_public_sessions_editable: flag("default_public_sessions_editable")?,
-        default_public_sessions_options: opt_strings(object, "default_public_sessions_options")?,
-        nested_agent_destinations: opt_str(object, "sibling_session_destinations")?,
-        nested_agent_destinations_editable: flag("sibling_session_destinations_editable")?,
-        nested_agent_destinations_options: opt_strings(
-            object,
-            "sibling_session_destinations_options",
-        )?,
-    })
+    let obj = Obj::of(value, "/v1/sharing")?;
+    decode_obj! { obj => SharingSettings {
+        mode: req_str("sharing_mode"), mode_editable: bool("editable"), mode_options: strs("options"),
+        public_sharing: bool("public_sharing_enabled"), public_sharing_editable: bool,
+        public_max_level: str("public_sharing_max_level"),
+        public_max_level_editable: bool("public_sharing_max_level_editable"),
+        public_max_level_options: strs("public_sharing_max_level_options"),
+        default_public_sessions: str, default_public_sessions_editable: bool,
+        default_public_sessions_options: strs,
+        nested_agent_destinations: str("sibling_session_destinations"),
+        nested_agent_destinations_editable: bool("sibling_session_destinations_editable"),
+        nested_agent_destinations_options: strs("sibling_session_destinations_options"),
+    }}
 }
 
 fn mcp_service_from(value: &Value) -> Result<McpService, String> {
-    let object = as_object(value, "service")?;
-    Ok(McpService {
-        id: req_str(object, "id")?,
-        title: opt_str(object, "title")?.unwrap_or_default(),
-        description: opt_str_non_empty(object, "description")?,
-        auth: opt_str(object, "auth")?.unwrap_or_else(|| "none".to_owned()),
-        connected: opt_bool_or(object, "connected", false)?,
-        tools: opt_strings(object, "tools")?,
-    })
+    let obj = Obj::of(value, "service")?;
+    decode_obj! { obj => McpService {
+        id: req_str, title: str_or, description: non_empty,
+        auth = obj.str("auth")?.unwrap_or_else(|| "none".to_owned()),
+        connected: bool, tools: strs,
+    }}
 }
 
 fn connection_from(provider: &str, value: &Value) -> Result<ProviderConnection, String> {
-    let object = as_object(value, "connection status")?;
-    let connected = opt_bool_or(object, "connected", false)?;
+    let obj = Obj::of(value, "connection status")?;
+    let connected = obj.bool("connected")?;
     let account = match provider {
-        "github" => opt_str(object, "login")?,
-        _ => match (
-            opt_str(object, "databricks_user")?,
-            opt_str(object, "workspace_host")?,
-        ) {
+        "github" => obj.str("login")?,
+        _ => match (obj.str("databricks_user")?, obj.str("workspace_host")?) {
             (Some(user), Some(host)) => Some(format!("{user} at {host}")),
             (user, host) => user.or(host),
         },
@@ -305,31 +211,16 @@ fn connection_from(provider: &str, value: &Value) -> Result<ProviderConnection, 
 }
 
 /// Decodes a `/v1/imports/local` body.
-/// # Errors
-/// A description of the first field with the wrong shape.
 pub fn import_result_from(value: &Value) -> Result<ImportResult, String> {
-    let object = as_object(value, "/v1/imports/local")?;
-    let failures = opt_array(object, "failures")?
-        .map(|rows| {
-            rows.iter()
-                .map(|row| {
-                    let row = as_object(row, "failure")?;
-                    let reason = req_str(row, "reason")?;
-                    Ok(match opt_str(row, "external_session_id")? {
-                        Some(id) => format!("{id}: {reason}"),
-                        None => reason,
-                    })
-                })
-                .collect::<Result<Vec<_>, String>>()
+    let obj = Obj::of(value, "/v1/imports/local")?;
+    let failures = obj.map_objs("failures", |row| {
+        let reason = row.req_str("reason")?;
+        Ok(match row.str("external_session_id")? {
+            Some(id) => format!("{id}: {reason}"),
+            None => reason,
         })
-        .transpose()?
-        .unwrap_or_default();
-    Ok(ImportResult {
-        imported: opt_u64(object, "imported")?.unwrap_or(0),
-        already_imported: opt_u64(object, "already_imported")?.unwrap_or(0),
-        failed: opt_u64(object, "failed")?.unwrap_or(0),
-        failures,
-    })
+    })?;
+    decode_obj! { obj => ImportResult { imported: u64, already_imported: u64, failed: u64, = failures } }
 }
 
 fn user_segment(user_id: &str) -> Result<&str, SessionError> {
@@ -374,8 +265,6 @@ fn validate_provider(provider: &str) -> Result<(), SessionError> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// What the server offers and the caller may manage (`GET /v1/info`, `GET /v1/me`).
-    /// # Errors
-    /// The read errors; [`SessionError::MalformedResponse`].
     pub async fn server_settings_info(&self) -> Result<ServerSettingsInfo, SessionError> {
         dispatched!(self, {
             let info = self
@@ -395,29 +284,21 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Every account (`GET /auth/users`, admins only).
-    /// # Errors
-    /// `Forbidden` for a non-admin; the read errors; [`SessionError::MalformedResponse`].
     pub async fn members(&self) -> Result<Vec<Member>, SessionError> {
         self.get_list("/auth/users", &[], "users", member_from)
             .await
     }
 
     /// Removes an account (`DELETE /auth/users/{id}`); the server refuses the caller's own and the last admin.
-    /// # Errors
-    /// `InvalidIdentifier` before any request; `Rejected` with the server's reason; the write errors.
     pub async fn remove_member(&self, user_id: &str) -> Result<(), SessionError> {
-        let path = format!("/auth/users/{}", user_segment(user_id)?);
-        self.write_empty("DELETE", &path, None).await
+        self.delete(&format!("/auth/users/{}", user_segment(user_id)?))
+            .await
     }
 
     /// Resets an account's password and returns the new one, shown once (`POST /auth/users/{id}/reset`).
-    /// # Errors
-    /// `InvalidIdentifier` before any request; the write errors; `DeliveryUncertain` when the acknowledgement has no password.
     pub async fn reset_member_password(&self, user_id: &str) -> Result<String, SessionError> {
         let path = format!("/auth/users/{}/reset", user_segment(user_id)?);
-        let reply = self.write_json("POST", &path, &json!({})).await;
-        self.dispatch();
-        reply?
+        dispatch!(self, self.write_json("POST", &path, &json!({})).await)?
             .get("new_password")
             .and_then(Value::as_str)
             .map(str::to_owned)
@@ -425,8 +306,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Changes the caller's own password (`POST /auth/users/me/password`).
-    /// # Errors
-    /// `Rejected` (400) before any request for an empty current password or a new one shorter than [`MIN_PASSWORD_CHARS`]; `Unauthorized` for a wrong current password; the write errors.
     pub async fn change_password(&self, current: &str, new: &str) -> Result<(), SessionError> {
         if current.is_empty() {
             return Err(bad_request("Enter your current password."));
@@ -436,81 +315,57 @@ impl<T: HttpTransport> ClientCore<T> {
                 "Use at least {MIN_PASSWORD_CHARS} characters."
             )));
         }
-        let body = json!({"old_password": current, "new_password": new});
-        self.write_empty("POST", "/auth/users/me/password", Some(&body))
-            .await
+        self.write_empty(
+            "POST",
+            "/auth/users/me/password",
+            Some(&json!({"old_password": current, "new_password": new})),
+        )
+        .await
     }
 
     /// Server-wide default policies (`GET /v1/policies`).
-    /// # Errors
-    /// The read errors; [`SessionError::MalformedResponse`].
     pub async fn default_policies(&self) -> Result<Vec<DefaultPolicy>, SessionError> {
         self.get_list("/v1/policies", &[], "data", policy_from)
             .await
     }
 
     /// Turns a default policy on or off (`PATCH /v1/policies/{id}`).
-    /// # Errors
-    /// `InvalidIdentifier` before any request; the write errors; `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn set_default_policy_enabled(
         &self,
         policy_id: &str,
         enabled: bool,
     ) -> Result<DefaultPolicy, SessionError> {
-        validate_identifier(policy_id)?;
-        let path = format!("/v1/policies/{policy_id}");
-        self.write_acked("PATCH", &path, &json!({"enabled": enabled}), policy_from)
-            .await
+        self.write_acked(
+            "PATCH",
+            &resource_path("/v1/policies", policy_id, "")?,
+            &json!({"enabled": enabled}),
+            policy_from,
+        )
+        .await
     }
 
     /// Deletes a default policy (`DELETE /v1/policies/{id}`).
-    /// # Errors
-    /// `InvalidIdentifier` before any request; the write errors.
     pub async fn delete_default_policy(&self, policy_id: &str) -> Result<(), SessionError> {
-        validate_identifier(policy_id)?;
-        self.write_empty("DELETE", &format!("/v1/policies/{policy_id}"), None)
+        self.delete(&resource_path("/v1/policies", policy_id, "")?)
             .await
     }
 
     /// Server-wide sharing (`GET /v1/sharing`, admins only).
-    /// # Errors
-    /// `Forbidden` for a non-admin; the read errors; [`SessionError::MalformedResponse`].
     pub async fn sharing_settings(&self) -> Result<SharingSettings, SessionError> {
         self.get_decoded("/v1/sharing", &[], sharing_from).await
     }
 
     /// Changes sharing (`PUT /v1/sharing`) and returns the new settings.
-    /// # Errors
-    /// `Rejected` (400) before any request for an empty update; `Forbidden` for a setting the deployment manages; the write errors; `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn update_sharing(
         &self,
         update: &SharingUpdate,
     ) -> Result<SharingSettings, SessionError> {
-        let mut body = Map::new();
-        super::json::put_opt(
-            &mut body,
-            "sharing_mode",
-            update.mode.as_ref().map(|v| json!(v)),
-        );
-        super::json::put_opt(
-            &mut body,
-            "public_sharing",
-            update.public_sharing.map(|v| json!(v)),
-        );
-        super::json::put_opt(
-            &mut body,
-            "public_sharing_max_level",
-            update.public_max_level.as_ref().map(|v| json!(v)),
-        );
-        super::json::put_opt(
-            &mut body,
-            "default_public_sessions",
-            update.default_public_sessions.as_ref().map(|v| json!(v)),
-        );
-        super::json::put_opt(
-            &mut body,
-            "sibling_session_destinations",
-            update.nested_agent_destinations.as_ref().map(|v| json!(v)),
+        let body = json_fields!(;
+            "sharing_mode" => update.mode.as_ref(),
+            "public_sharing" => update.public_sharing,
+            "public_sharing_max_level" => update.public_max_level.as_ref(),
+            "default_public_sessions" => update.default_public_sessions.as_ref(),
+            "sibling_session_destinations" => update.nested_agent_destinations.as_ref(),
         );
         if body.is_empty() {
             return Err(bad_request("No sharing settings to update."));
@@ -520,8 +375,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Every MCP registry service the caller may use, following pages.
-    /// # Errors
-    /// The read errors; [`SessionError::MalformedResponse`]; `InvalidPagination` for a cursor that repeats.
     pub async fn mcp_services(&self) -> Result<Vec<McpService>, SessionError> {
         dispatched!(self, {
             const PATH: &str = "/v1/mcp-registry/services";
@@ -540,8 +393,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Connects an MCP service with a personal bearer token.
-    /// # Errors
-    /// `InvalidIdentifier` or `Rejected` (400, an empty or spaced token) before any request; the write errors.
     pub async fn connect_mcp_service(
         &self,
         service_id: &str,
@@ -551,40 +402,31 @@ impl<T: HttpTransport> ClientCore<T> {
         if token.is_empty() || token.chars().any(char::is_whitespace) {
             return Err(bad_request("Paste a token without spaces."));
         }
-        validate_identifier(service_id)?;
-        let path = format!("/v1/mcp-registry/services/{service_id}/connection");
+        let path = resource_path("/v1/mcp-registry/services", service_id, "/connection")?;
         self.write_json_empty("PUT", &path, &json!({"token": token}))
             .await
     }
 
     /// Disconnects the caller's own account from an MCP service.
-    /// # Errors
-    /// `InvalidIdentifier` before any request; the write errors.
     pub async fn disconnect_mcp_service(&self, service_id: &str) -> Result<(), SessionError> {
-        validate_identifier(service_id)?;
-        self.write_empty(
-            "DELETE",
-            &format!("/v1/mcp-registry/services/{service_id}/connection"),
-            None,
-        )
+        self.delete(&resource_path(
+            "/v1/mcp-registry/services",
+            service_id,
+            "/connection",
+        )?)
         .await
     }
 
     /// Lists an MCP service's tools over the caller's account, to check the connection.
-    /// # Errors
-    /// `InvalidIdentifier` before any request; `Rejected` with the server's reason; the write errors.
     pub async fn test_mcp_service(&self, service_id: &str) -> Result<Vec<String>, SessionError> {
-        validate_identifier(service_id)?;
-        let path = format!("/v1/mcp-registry/services/{service_id}/test");
+        let path = resource_path("/v1/mcp-registry/services", service_id, "/test")?;
         self.write_decoded("POST", &path, &json!({}), |reply| {
-            opt_strings(as_object(reply, &path)?, "tools")
+            Obj::of(reply, &path)?.strs("tools")
         })
         .await
     }
 
     /// The caller's account connection to `provider` (`github` or `databricks`).
-    /// # Errors
-    /// `InvalidIdentifier` for another provider; the read errors; [`SessionError::MalformedResponse`].
     pub async fn provider_connection(
         &self,
         provider: &str,
@@ -596,29 +438,25 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Removes the caller's account connection to `provider`.
-    /// # Errors
-    /// `InvalidIdentifier` for another provider; the write errors.
     pub async fn disconnect_provider(&self, provider: &str) -> Result<(), SessionError> {
         validate_provider(provider)?;
-        let path = format!("/v1/connections/{provider}/disconnect");
-        self.write_json_empty("POST", &path, &json!({})).await
+        self.write_json_empty(
+            "POST",
+            &format!("/v1/connections/{provider}/disconnect"),
+            &json!({}),
+        )
+        .await
     }
 
     /// Online hosts that can read their local sessions for import, by name.
-    /// # Errors
-    /// The read errors; [`SessionError::MalformedResponse`].
     pub async fn import_hosts(&self) -> Result<Vec<CreationHost>, SessionError> {
-        let result = self.decoded_hosts(CreationHost::from_value).await;
-        self.dispatch();
-        let mut hosts = result?;
+        let mut hosts = dispatch!(self, self.decoded_hosts(CreationHost::from_value).await)?;
         hosts.retain(|host| host.status == "online" && host.sandbox_provider.is_none());
         hosts.sort_by(|left, right| left.name.cmp(&right.name));
         Ok(hosts)
     }
 
     /// Imports up to `limit` recent local sessions of `source` (an [`IMPORT_SOURCES`] id) from `host_id`, or with `session_id` that one harness session; sessions imported before are skipped.
-    /// # Errors
-    /// `InvalidIdentifier`, `InvalidPageLimit` outside 1 to [`MAX_IMPORT_LIMIT`], or `Rejected` (400) for a blank or overlong session id or one without a specific harness, before any request; the write errors; `DeliveryUncertain` for an unreadable tally.
     pub async fn import_local_sessions(
         &self,
         host_id: &str,
@@ -633,17 +471,15 @@ impl<T: HttpTransport> ClientCore<T> {
         if !(1..=MAX_IMPORT_LIMIT).contains(&limit) {
             return Err(SessionError::InvalidPageLimit { limit });
         }
-        let body = match session_id {
-            Some(session_id) => json!({
-                "host_id": host_id, "source": source, "limit": limit,
-                "session_id": import_session_id(session_id, source)?,
-            }),
-            None => json!({"host_id": host_id, "source": source, "limit": limit}),
-        };
-        let result = self.write_json("POST", "/v1/imports/local", &body).await;
-        self.dispatch();
-        import_result_from(&result?)
-            .map_err(|detail| uncertain(format!("unreadable /v1/imports/local tally: {detail}")))
+        let body = json_map!(
+            "host_id" => host_id, "source" => source, "limit" => limit;
+            "session_id" => session_id.map(|id| import_session_id(id, source)).transpose()?,
+        );
+        import_result_from(&dispatch!(
+            self,
+            self.write_json("POST", "/v1/imports/local", &body).await
+        )?)
+        .map_err(|detail| uncertain(format!("unreadable /v1/imports/local tally: {detail}")))
     }
 }
 

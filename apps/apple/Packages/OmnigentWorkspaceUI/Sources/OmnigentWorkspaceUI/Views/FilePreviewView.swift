@@ -44,29 +44,16 @@ public enum FileViewMode: String, CaseIterable, Identifiable, Sendable {
   var title: String { rawValue.capitalized }
 }
 struct FilePreviewView: SurfaceScreen {
-  let kind: FilePreviewKind
-  let text: String
-  var table: DataTablePreview?
-  var htmlReview: HTMLPreviewReview?
+  let kind: FilePreviewKind, text: String
+  var table: DataTablePreview?, htmlReview: HTMLPreviewReview?
   func render(in surface: FilePreviewPane) { surface.show(self) }
-  static func inlineMarkdown(_ text: String, parse: (String) throws -> AttributedString = {
-      try AttributedString(
-        markdown: $0, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-    }) -> AttributedString { (try? parse(text)) ?? AttributedString(text) }
+  static func inlineMarkdown(_ text: String) -> AttributedString {
+    (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+  }
 }
 final class FilePreviewPane: WorkspaceSurface {
-  private struct Source: Equatable {
-    let data: Data
-    let renderer: String?
-    let dark: Bool
-    let size: InterfaceTextSize
-    let rtl: Bool
-    let enabled: Bool
-    let scale: CGFloat
-  }
-  private var child: NativeView?
-  private var kind: FilePreviewKind?
-  private var previous: Source?
+  private struct Source: Equatable { let data: Data, renderer: String?, dark: Bool, size: InterfaceTextSize, rtl: Bool, enabled: Bool, scale: CGFloat }
+  private var child: NativeView?, kind: FilePreviewKind?, previous: Source?
   func show(_ preview: FilePreviewView) {
     if kind != preview.kind {
       installChild(&child, nil)
@@ -74,116 +61,71 @@ final class FilePreviewPane: WorkspaceSurface {
     }
     switch preview.kind {
     case .dataTable:
-      if let table = preview.table {
-        let pane = child as? DataTablePane ?? DataTablePane(frame: .zero)
-        install(pane)
-        DataTableView(table: table).update(pane, context: context)
-      } else {
-        unavailable("No Rows", symbol: "tablecells",
-          message: "This file has no rows. Switch to Source to see the raw file.")
-      }
+      if let table = preview.table { DataTableView(table: table).update(reuse { DataTablePane(frame: .zero) }, context: context) }
+      else { unavailable("No Rows", symbol: "tablecells", message: "This file has no rows. Switch to Source to see the raw file.") }
     case .html:
       let page = HTMLPreviewPane(html: preview.text, comments: preview.htmlReview)
       if let child { page.update(child, context: context) } else {
-        install(page.makeView(in: context))
+        installChild(&child, page.makeView(in: context))
+        requestLayout()
       }
     case .markdown, .notebook:
-      let next = Source(
-        data: Data(preview.text.utf8), renderer: context.workspaceMarkdownRenderer?.id,
-        dark: context.isDark, size: context.dynamicTypeSize, rtl: rtl, enabled: context.isEnabled,
-        scale: CodeTypography.shared.scale)
+      let next = Source(data: Data(preview.text.utf8), renderer: context.workspaceMarkdownRenderer?.id, dark: context.isDark,
+        size: context.dynamicTypeSize, rtl: rtl, enabled: context.isEnabled, scale: CodeTypography.shared.scale)
       guard next != previous else { return }
       previous = next
-      if preview.kind == .markdown {
-        let pane = child as? MarkdownPreviewPane ?? MarkdownPreviewPane(frame: .zero)
-        install(pane)
-        pane.show(preview.text, context: context)
-      } else { showNotebook(preview.text) }
+      if preview.kind == .markdown { reuse { MarkdownPreviewPane(frame: .zero) }.show(preview.text, context: context) } else { showNotebook(preview.text) }
     }
   }
-  private func install(_ next: NativeView) {
-    installChild(&child, next)
+  private func reuse<Child: NativeView>(_ make: () -> Child) -> Child {
+    let view = reuseChild(&child, make: make)
     requestLayout()
+    return view
   }
   private func unavailable(_ title: String, symbol: String, message: String) {
-    let status = child as? WorkspaceStatus ?? WorkspaceStatus(frame: .zero)
-    install(status)
+    let status = reuse { WorkspaceStatus(frame: .zero) }
     status.use(context)
     status.show(title, symbol: symbol, detail: message)
   }
   private func showNotebook(_ text: String) {
     switch NotebookCells.parse(text) {
-    case .success(let cells):
-      let sections = child as? PreviewSections ?? PreviewSections(frame: .zero)
-      install(sections)
-      sections.show(count: cells.count, spacing: 12, estimate: 120, context: context) {
-        [context] index in cells[index].render(context)
-      }
-    case .failure(let failure):
-      unavailable("Cannot Preview Notebook", symbol: "doc.questionmark",
-        message: "\(failure.message) Show the source instead.")
+    case .success(let cells): reuse { PreviewSections(frame: .zero) }.show(count: cells.count, spacing: 12, estimate: 120, context: context) { [context] in cells[$0].render(context) }
+    case .failure(let failure): unavailable("Cannot Preview Notebook", symbol: "doc.questionmark", message: "\(failure.message) Show the source instead.")
     }
   }
 }
-extension NotebookCell {
+nonisolated struct NotebookCell: Identifiable, Hashable {
+  enum Kind: Hashable { case markdown, code, raw }
+  let id: Int, kind: Kind, source: String, outputs: [String]
   @MainActor func render(_ context: NativeViewContext) -> NativeView {
+    func code(_ text: String, secondary: Bool = false) -> NativeView { NativeSelectableText(text, font: WorkspaceTextStyle.code.font, secondary: secondary) }
     switch kind {
-    case .markdown:
-      return context.workspaceMarkdownRenderer?.render(source, context)
-        ?? WorkspaceLabel(inline: FilePreviewView.inlineMarkdown(source))
+    case .markdown: return context.workspaceMarkdownRenderer?.render(source, context) ?? WorkspaceLabel(inline: FilePreviewView.inlineMarkdown(source))
     case .raw: return code(source)
     case .code:
       let input = NativeStack(.vertical, insets: ContentInsets(10), views: [code(source)])
       input.setSurface(background: .quaternaryFill, cornerRadius: 6)
-      let body = NativeStack(.vertical, spacing: 6, views: [input])
-      for output in outputs {
-        body.append(NativeStack(.vertical, insets: ContentInsets(horizontal: 10, vertical: 0),
-            views: [code(output, secondary: true)]))
-      }
-      return body
+      return NativeStack(.vertical, spacing: 6, views: [input] + outputs.map { NativeStack(.vertical, insets: ContentInsets(horizontal: 10, vertical: 0), views: [code($0, secondary: true)]) })
     }
   }
-  @MainActor private func code(_ text: String, secondary: Bool = false) -> NativeView {
-    NativeSelectableText(text, font: WorkspaceTextStyle.code.font, secondary: secondary)
-  }
-}
-nonisolated struct NotebookCell: Identifiable, Hashable {
-  enum Kind: Hashable {
-    case markdown
-    case code
-    case raw
-  }
-  let id: Int
-  let kind: Kind
-  let source: String
-  let outputs: [String]
 }
 nonisolated enum NotebookCells {
   struct Failure: Error, Hashable { let message: String }
   static func parse(_ text: String) -> Result<[NotebookCell], Failure> {
-    guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) else {
-      return .failure(Failure(message: "The notebook is not valid JSON."))
-    }
-    guard let cells = (object as? [String: Any])?["cells"] as? [[String: Any]] else {
-      return .failure(Failure(message: "The notebook has no cells."))
-    }
+    guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) else { return .failure(Failure(message: "The notebook is not valid JSON.")) }
+    guard let cells = (object as? [String: Any])?["cells"] as? [[String: Any]] else { return .failure(Failure(message: "The notebook has no cells.")) }
     return .success(cells.enumerated().map { index, cell in
-        let type = cell["cell_type"] as? String
-        let kind: NotebookCell.Kind = type == "markdown" ? .markdown : type == "code" ? .code : .raw
-        return NotebookCell(id: index, kind: kind, source: joined(cell["source"]),
-          outputs: (cell["outputs"] as? [[String: Any]] ?? []).compactMap(outputText))
-      })
+      let type = cell["cell_type"] as? String
+      return NotebookCell(id: index, kind: type == "markdown" ? .markdown : type == "code" ? .code : .raw,
+        source: joined(cell["source"]), outputs: (cell["outputs"] as? [[String: Any]] ?? []).compactMap(outputText))
+    })
   }
   private static func outputText(_ output: [String: Any]) -> String? {
     if output["text"] != nil { return joined(output["text"]) }
-    if let data = output["data"] as? [String: Any], data["text/plain"] != nil {
-      return joined(data["text/plain"])
-    }
+    if let data = output["data"] as? [String: Any], data["text/plain"] != nil { return joined(data["text/plain"]) }
     return (output["ename"] as? String).map { "\($0): \(output["evalue"] as? String ?? "")" }
   }
-  private static func joined(_ value: Any?) -> String {
-    (value as? [String])?.joined() ?? (value as? String ?? "")
-  }
+  private static func joined(_ value: Any?) -> String { (value as? [String])?.joined() ?? (value as? String ?? "") }
 }
 final class PreviewSections: WorkspaceSurface {
   private let column = PreviewColumn(frame: .zero)
@@ -193,19 +135,14 @@ final class PreviewSections: WorkspaceSurface {
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(pane)
-    pane.prepare = { [weak column] width, viewport in
-      column?.prepare(width: width, viewport: viewport) ?? viewport.minY
-    }
+    pane.prepare = { [weak column] width, viewport in column?.prepare(width: width, viewport: viewport) ?? viewport.minY }
   }
-  func show(count: Int, spacing: CGFloat, padding: CGFloat = 20,
-    maximumWidth: CGFloat = .greatestFiniteMagnitude, estimate: CGFloat? = nil,
-    context: NativeViewContext, render: @escaping (Int) -> NativeView) {
+  func show(count: Int, spacing: CGFloat, padding: CGFloat = 20, maximumWidth: CGFloat = .greatestFiniteMagnitude, estimate: CGFloat? = nil, context: NativeViewContext, render: @escaping (Int) -> NativeView) {
     use(context)
     pane.use(context)
     pane.maximumWidth = maximumWidth
     column.use(context)
-    column.reset(
-      count: count, spacing: spacing, padding: padding, estimate: estimate, render: render)
+    column.reset(count: count, spacing: spacing, padding: padding, estimate: estimate, render: render)
     pane.move(to: 0)
     pane.requestLayout()
   }
@@ -219,35 +156,18 @@ protocol PreviewSectionViewport: AnyObject { func visible(in rect: CGRect) }
 private final class PreviewColumn: WorkspaceSurface {
   var retainedIndex: Int?
   private(set) var mounted: [Int: NativeView] = [:]
-  private var render: ((Int) -> NativeView)?
-  private var estimate: CGFloat?
-  private var spacing: CGFloat = 0
-  private var padding: CGFloat = 0
-  private var width: CGFloat = 0
-  private var heights: [CGFloat] = []
-  private var edges: [CGFloat] = []
-  private var dirty = false
-  private var lastViewport: CGRect?
-  func reset(count: Int, spacing: CGFloat, padding: CGFloat, estimate: CGFloat?,
-    render: @escaping (Int) -> NativeView) {
-    for view in mounted.values { view.removeFromSuperview() }
+  private var render: ((Int) -> NativeView)?, estimate: CGFloat?, lastViewport: CGRect?
+  private var spacing: CGFloat = 0, padding: CGFloat = 0, width: CGFloat = 0, dirty = false
+  private var heights: [CGFloat] = [], edges: [CGFloat] = []
+  func reset(count: Int, spacing: CGFloat, padding: CGFloat, estimate: CGFloat?, render: @escaping (Int) -> NativeView) {
+    remove(Array(mounted.values))
     mounted.removeAll(keepingCapacity: true)
-    (self.render, self.spacing, self.padding, self.estimate, dirty, lastViewport) = (
-      render, spacing, padding, estimate, true, nil)
+    (self.render, self.spacing, self.padding, self.estimate, dirty, lastViewport) = (render, spacing, padding, estimate, true, nil)
     heights = Array(repeating: estimate ?? 1, count: count)
-    recalculate()
+    edges = prefixSums(starting: padding, heights, spacing: spacing)
   }
   func rowHeight(_ index: Int) -> CGFloat { heights[index] }
   func offset(_ index: Int) -> CGFloat? { heights.indices.contains(index) ? edges[index] : nil }
-  private func recalculate() {
-    edges.removeAll(keepingCapacity: true)
-    var total = padding
-    edges.append(total)
-    for height in heights {
-      total += height + spacing
-      edges.append(total)
-    }
-  }
   private func prepareRow(_ index: Int) -> Bool {
     guard let render else { return false }
     let child = mounted[index] ?? render(index)
@@ -271,7 +191,7 @@ private final class PreviewColumn: WorkspaceSurface {
     if width != next {
       (width, dirty) = (next, true)
       heights = Array(repeating: estimate ?? 1, count: heights.count)
-      recalculate()
+      edges = prefixSums(starting: padding, heights, spacing: spacing)
     }
     let refresh = dirty
     dirty = false
@@ -279,8 +199,7 @@ private final class PreviewColumn: WorkspaceSurface {
     lastViewport = viewport
     let first = estimate == nil ? 0 : max(0, index - 1)
     var (bottom, end, changed) = (-distance, first, false)
-    while end < heights.count && (estimate == nil || bottom < viewport.height + 180 || end <= index)
-    {
+    while end < heights.count && (estimate == nil || bottom < viewport.height + 180 || end <= index) {
       if (refresh || mounted[end] == nil) && prepareRow(end) { changed = true }
       if end >= index { bottom += heights[end] + spacing }
       end += 1
@@ -289,36 +208,22 @@ private final class PreviewColumn: WorkspaceSurface {
       view.removeFromSuperview()
       mounted[key] = nil
     }
-    if changed { recalculate() }
-    for (rowIndex, view) in mounted {
-      (view as? any PreviewSectionViewport)?.visible(
-        in: viewport.offsetBy(dx: -padding, dy: -edges[rowIndex]))
-    }
+    if changed { edges = prefixSums(starting: padding, heights, spacing: spacing) }
+    for (rowIndex, view) in mounted { (view as? any PreviewSectionViewport)?.visible(in: viewport.offsetBy(dx: -padding, dy: -edges[rowIndex])) }
     requestLayout()
     return edges[index] + distance
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let total = (edges.last ?? 0) + padding - (heights.isEmpty ? 0 : spacing)
-    return CGSize(width: limit.width ?? bounds.width, height: max(0, total))
+    CGSize(width: limit.width ?? bounds.width, height: max(0, (edges.last ?? 0) + padding - (heights.isEmpty ? 0 : spacing)))
   }
-  override func placeContents() {
-    for (index, view) in mounted {
-      view.place(x: padding, y: edges[index], width: width, height: heights[index])
-    }
-  }
+  override func placeContents() { for (index, view) in mounted { view.place(x: padding, y: edges[index], width: width, height: heights[index]) } }
 }
 private final class MarkdownPreviewPane: WorkspaceSurface {
   private static let preference = "workspace.markdownContents"
-  private let sections = PreviewSections(frame: .zero)
-  private let contents = MarkdownContents(frame: .zero)
-  private let button = WorkspaceButton(
-    "Contents", symbol: "list.bullet.indent", id: "workspace.markdown.contents", iconOnly: true)
+  private let sections = PreviewSections(frame: .zero), contents = MarkdownContents(frame: .zero), popover = WorkspacePopover()
+  private let button = WorkspaceButton("Contents", symbol: "list.bullet.indent", id: "workspace.markdown.contents", iconOnly: true)
   private let loading = LoadingCaptionView(title: "Preparing Markdown…")
-  private let popover = WorkspacePopover()
-  private var expanded = UserDefaults.standard.bool(forKey: preference)
-  private var presented = false
-  private var hasHeadings = false
-  private var pending: Task<Void, Never>?
+  private var expanded = UserDefaults.standard.bool(forKey: preference), presented = false, hasHeadings = false, pending: Task<Void, Never>?
   private var narrow: Bool { bounds.width < 600 }
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -326,7 +231,7 @@ private final class MarkdownPreviewPane: WorkspaceSurface {
     button.invoke = { [weak self] in self?.toggle() }
     contents.selected = { [weak self] index in
       guard let self else { return }
-      if presented { popover.close(animated: WorkspaceTheme.animates) }
+      if presented { popover.closeAnimated() }
       sections.reveal(index)
     }
   }
@@ -348,37 +253,28 @@ private final class MarkdownPreviewPane: WorkspaceSurface {
       present(preview ?? Self.inline(text, renderer: renderer), lazy: preview != nil)
     }
   }
-  private static func inline(_ text: String, renderer: WorkspaceMarkdownRenderer?)
-    -> WorkspaceMarkdownPreview {
+  private static func inline(_ text: String, renderer: WorkspaceMarkdownRenderer?) -> WorkspaceMarkdownPreview {
     let outline = MarkdownOutline(text)
-    let groups = outline.sections.map {
-      WorkspaceMarkdownPreview.Group(id: $0.id, title: $0.title, level: $0.level)
-    }
-    return WorkspaceMarkdownPreview(groups: groups) { group, context in
+    return WorkspaceMarkdownPreview(groups: outline.sections.map { .init(id: $0.id, title: $0.title, level: $0.level) }) { group, context in
       let source = outline.sections[group.id].text
-      return renderer?.render(source, context)
-        ?? WorkspaceLabel(inline: FilePreviewView.inlineMarkdown(source))
+      return renderer?.render(source, context) ?? WorkspaceLabel(inline: FilePreviewView.inlineMarkdown(source))
     }
   }
   private func present(_ preview: WorkspaceMarkdownPreview, lazy: Bool) {
     loading.removeFromSuperview()
-    (sections.isHidden, hasHeadings, button.isEnabled) = (
-      false, !preview.headings.isEmpty, context.isEnabled)
+    (sections.isHidden, hasHeadings, button.isEnabled) = (false, !preview.headings.isEmpty, context.isEnabled)
     display(button, when: hasHeadings)
-    if !hasHeadings && presented { popover.close(animated: WorkspaceTheme.animates) }
+    if !hasHeadings && presented { popover.closeAnimated() }
     let viewContext = context
-    sections.show(count: preview.groups.count, spacing: lazy ? 0 : 16, maximumWidth: 800,
-      estimate: lazy ? 200 : nil, context: viewContext
-    ) { preview.render(preview.groups[$0], viewContext) }
+    sections.show(count: preview.groups.count, spacing: lazy ? 0 : 16, maximumWidth: 800, estimate: lazy ? 200 : nil, context: viewContext) { preview.render(preview.groups[$0], viewContext) }
     contents.show(preview.groups, context: viewContext)
     requestLayout()
   }
   private func toggle() {
     if narrow {
-      if presented { popover.close(animated: WorkspaceTheme.animates) } else {
+      if presented { popover.closeAnimated() } else {
         presented = true
-        popover.present(contents, size: CGSize(width: 320, height: 440), from: button,
-          animated: WorkspaceTheme.animates) { [weak self] in
+        popover.presentAnimated(contents, size: CGSize(width: 320, height: 440), from: button) { [weak self] in
           self?.presented = false
           self?.requestLayout()
         }
@@ -389,38 +285,31 @@ private final class MarkdownPreviewPane: WorkspaceSurface {
     }
     requestLayout()
   }
-  override func attached(_ visible: Bool) {
-    if !visible && presented { popover.close(animated: WorkspaceTheme.animates) }
-  }
+  override func attached(_ visible: Bool) { if !visible && presented { popover.closeAnimated() } }
   override func placeContents() {
     guard !sections.isHidden else {
       loading.place(in: bounds)
       if !presented { contents.removeFromSuperview() }
       return
     }
-    let top: CGFloat = hasHeadings ? max(34, button.intrinsicContentSize.height + 8) : 0
+    let top: CGFloat = hasHeadings ? max(34, button.intrinsicContentSize.height + 8) : 0, side = hasHeadings && !narrow && expanded
     position(button, leading: bounds.width - top - 10, top: 0, width: top, height: top)
-    if !narrow && presented { popover.close(animated: WorkspaceTheme.animates) }
-    let side = hasHeadings && !narrow && expanded
+    if !narrow && presented { popover.closeAnimated() }
     button.toggle(presented || side)
     button.setToolTip(presented || side ? "Hide the table of contents" : "Show the table of contents")
     let contentWidth = bounds.width - (side ? 260 : 0)
     position(sections, leading: 0, top: top, width: contentWidth, height: bounds.height - top)
     if !presented {
       display(contents, when: side)
-      if side {
-        position(contents, leading: contentWidth, top: top, width: 260, height: bounds.height - top)
-      }
+      if side { position(contents, leading: contentWidth, top: top, width: 260, height: bounds.height - top) }
     }
   }
 }
 private final class MarkdownContents: WorkspaceSurface {
-  private let title = WorkspaceLabel("On this page", style: .heading)
+  private let title = WorkspaceLabel("On this page", style: .heading), rows = PreviewSections(frame: .zero)
   private let field = WorkspaceInput("Filter headings", id: "workspace.markdown.contentsFilter")
   private let none = WorkspaceLabel("No matching headings", style: .small, secondary: true)
-  private let rows = PreviewSections(frame: .zero)
-  private var headings: [(index: Int, group: WorkspaceMarkdownPreview.Group)] = []
-  private var chosen: Int?
+  private var headings: [(index: Int, group: WorkspaceMarkdownPreview.Group)] = [], chosen: Int?
   var selected: ((Int) -> Void)?
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -436,13 +325,9 @@ private final class MarkdownContents: WorkspaceSurface {
   }
   private func filter() {
     let query = field.value.trimmingCharacters(in: .whitespaces).lowercased()
-    let visible = headings.filter {
-      query.isEmpty || ($0.group.title ?? "").lowercased().contains(query)
-    }
-    let base = headings.map(\.group.level).min() ?? 1
+    let visible = headings.filter { query.isEmpty || ($0.group.title ?? "").lowercased().contains(query) }, base = headings.map(\.group.level).min() ?? 1
     display(none, when: visible.isEmpty)
-    rows.show(count: visible.count, spacing: 2, padding: 0, estimate: 32, context: context) {
-      [weak self] index in
+    rows.show(count: visible.count, spacing: 2, padding: 0, estimate: 32, context: context) { [weak self] index in
       let item = visible[index]
       let button = WorkspaceButton(item.group.title ?? "") { [weak self] in
         self?.chosen = item.index
@@ -452,9 +337,7 @@ private final class MarkdownContents: WorkspaceSurface {
       (button.tag, button.isEnabled) = (item.index, self?.context.isEnabled == true)
       button.styleLeadingText(rtl: self?.rtl == true, wraps: true)
       button.toggle(self?.chosen == item.index)
-      return NativeStack(.vertical, insets: ContentInsets(
-          top: 3, leading: CGFloat(item.group.level - base) * 12, bottom: 3, trailing: 0),
-        views: [button])
+      return NativeStack(.vertical, insets: ContentInsets(top: 3, leading: CGFloat(item.group.level - base) * 12, bottom: 3, trailing: 0), views: [button])
     }
     requestLayout()
   }
@@ -466,27 +349,20 @@ private final class MarkdownContents: WorkspaceSurface {
     update(rows)
   }
   override func placeContents() {
-    let width = max(1, bounds.width - 24)
-    let (height, inputHeight) = (title.height(for: width), max(24, field.intrinsicContentSize.height))
+    let width = max(1, bounds.width - 24), (height, inputHeight) = (title.height(for: width), max(24, field.intrinsicContentSize.height)), top = height + inputHeight + 28
     title.place(x: 12, y: 12, width: width, height: height)
     field.place(x: 12, y: height + 20, width: width, height: inputHeight)
-    let top = height + inputHeight + 28
     rows.place(x: 12, y: top, width: width, height: bounds.height - top - 12)
     none.place(x: 12, y: top + 8, width: width, height: none.height(for: width))
   }
 }
 struct ImagePreview: SurfaceScreen {
-  let format: ImageFormat
-  let data: Data
-  let byteCount: UInt64
+  let format: ImageFormat, data: Data, byteCount: UInt64
   func render(in surface: ImagePreviewPane) { surface.show(self) }
 }
 final class ImagePreviewPane: WorkspaceSurface {
-  private let canvas = Checkerboard(frame: .zero)
-  private let size = WorkspaceLabel(style: .caption, secondary: true)
-  private let failure = WorkspaceStatus(frame: .zero)
-  private var decoded: (image: NativeImage, size: CGSize)?
-  private var bytes: Data?
+  private let canvas = Checkerboard(frame: .zero), size = WorkspaceLabel(style: .caption, secondary: true), failure = WorkspaceStatus(frame: .zero)
+  private var decoded: (image: NativeImage, size: CGSize)?, bytes: Data?
   override init(frame: CGRect) {
     super.init(frame: frame)
     canvas.identify(nil, label: "Image preview")
@@ -495,28 +371,20 @@ final class ImagePreviewPane: WorkspaceSurface {
   func show(_ preview: ImagePreview) {
     if bytes != preview.data { (bytes, decoded) = (preview.data, NativeImage.decode(preview.data)) }
     display(failure, when: decoded == nil)
-    display(size, when: decoded != nil)
-    display(canvas, when: decoded != nil)
+    display([size, canvas], when: decoded != nil)
     canvas.image = decoded?.image
-    if let decoded {
-      size.value = "\(Int(decoded.size.width)) x \(Int(decoded.size.height)) \(preview.format.rawValue)"
-    } else {
-      failure.show("Cannot Display Image", symbol: "photo.badge.exclamationmark",
-        detail: "This \(preview.format.rawValue) image could not be decoded.")
-    }
+    if let decoded { size.value = "\(Int(decoded.size.width)) x \(Int(decoded.size.height)) \(preview.format.rawValue)" }
+    else { failure.show("Cannot Display Image", symbol: "photo.badge.exclamationmark", detail: "This \(preview.format.rawValue) image could not be decoded.") }
   }
   override func placeContents() {
     guard let decoded else {
       failure.place(in: bounds)
       return
     }
-    let available = max(1, bounds.width - 48)
-    let captionHeight = size.height(for: available)
-    let (maxWidth, maxHeight) = (min(available, max(decoded.size.width, 64) * 4),
-      min(max(1, bounds.height - captionHeight - 56), 420))
+    let available = max(1, bounds.width - 48), captionHeight = size.height(for: available)
+    let (maxWidth, maxHeight) = (min(available, max(decoded.size.width, 64) * 4), min(max(1, bounds.height - captionHeight - 56), 420))
     let scale = min(maxWidth / max(1, decoded.size.width), maxHeight / max(1, decoded.size.height))
-    let (width, height) = (floor(decoded.size.width * scale), floor(decoded.size.height * scale))
-    let top = floor((bounds.height - height - 8 - captionHeight) / 2)
+    let (width, height) = (floor(decoded.size.width * scale), floor(decoded.size.height * scale)), top = floor((bounds.height - height - 8 - captionHeight) / 2)
     canvas.place(x: floor((bounds.width - width) / 2), y: top, width: width, height: height)
     size.place(x: 24, y: top + height + 8, width: available, height: captionHeight)
   }
@@ -534,10 +402,7 @@ private final class Checkerboard: NativeView {
     context.setFillColor(NativeColor.gray.withAlphaComponent(0.18).cgColor)
     let tile: CGFloat = 8
     for row in 0...Int(bounds.height / tile) {
-      for column in 0...Int(bounds.width / tile) where (row + column).isMultiple(of: 2) {
-        context.fill(
-          CGRect(x: CGFloat(column) * tile, y: CGFloat(row) * tile, width: tile, height: tile))
-      }
+      for column in 0...Int(bounds.width / tile) where (row + column).isMultiple(of: 2) { context.fill(CGRect(x: CGFloat(column) * tile, y: CGFloat(row) * tile, width: tile, height: tile)) }
     }
     context.interpolationQuality = .none
     image?.draw(in: bounds)

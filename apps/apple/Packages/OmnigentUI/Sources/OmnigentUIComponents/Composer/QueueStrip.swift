@@ -7,23 +7,19 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 struct QueueStrip {
   let queue: [QueuedMessage]
   let isRunning: Bool
   let canSteer: Bool
   let actions: ComposerExtraActions
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let host = QueueStripHost(frame: .zero)
     host.apply(self, in: context)
     return host
   }
-
   fileprivate func canReorder(_ message: QueuedMessage) -> Bool {
     actions.moveQueued != nil && queue.count > 1 && message.state != .sending
   }
-
   fileprivate func move(_ id: String, before target: String) -> Bool {
     guard let move = actions.moveQueued,
       let change = Self.reorder(queue, moving: id, before: target)
@@ -31,16 +27,14 @@ struct QueueStrip {
     move(IndexSet([change.from]), change.to)
     return true
   }
-
-  static func reorder(
-    _ queue: [QueuedMessage], moving id: String, before target: String
-  ) -> (from: Int, to: Int)? {
+  static func reorder(_ queue: [QueuedMessage], moving id: String, before target: String) -> (
+    from: Int, to: Int
+  )? {
     guard id != target, let from = queue.firstIndex(where: { $0.id == id }),
       let to = queue.firstIndex(where: { $0.id == target }), queue[from].state != .sending
     else { return nil }
     return (from, from < to ? to + 1 : to)
   }
-
   fileprivate func controls(for message: QueuedMessage) -> [QueuedMessageAction] {
     guard message.state != .sending else { return [] }
     var controls: [QueuedMessageAction] = []
@@ -56,16 +50,13 @@ struct QueueStrip {
     return controls
   }
 }
-
 final class QueueStripHost: NativeSlot {
   private let stack = NativeStack(spacing: Theme.Spacing.extraSmall)
   private let header = NativeSlot(frame: .zero)
-  private var cards: [String: NativeSlot] = [:]
-  private var model: QueueStrip?
+  private var (cards, model): ([String: NativeSlot], QueueStrip?) = ([:], nil)
   private var context = NativeViewContext()
   private var editing: String?
   private let draft = NativeValue.local("")
-
   func apply(_ next: QueueStrip, in context: NativeViewContext) {
     (model, self.context) = (next, context)
     if next.queue.isEmpty {
@@ -98,7 +89,6 @@ final class QueueStripHost: NativeSlot {
     stack.setViews(ordered)
     content = stack
   }
-
   private func row(_ message: QueuedMessage, model: QueueStrip) -> NativeView {
     let controls = model.controls(for: message)
     let items: [NativeView] =
@@ -115,8 +105,8 @@ final class QueueStripHost: NativeSlot {
     let text = NativeStack(spacing: Theme.Spacing.tiny)
     if !message.text.isEmpty {
       text.append(
-        contentLabel(message.text, font: context.font(.callout), lines: 2)
-          .named("queued-text-\(message.id)"))
+        contentLabel(message.text, font: context.font(.callout), lines: 2).named(
+          "queued-text-\(message.id)"))
     }
     if let extras = extras(message) { text.append(extras) }
     summary.append(text, share: 1)
@@ -125,7 +115,6 @@ final class QueueStripHost: NativeSlot {
       self?.menu(for: message, controls: controls) ?? []
     }
   }
-
   private func menu(for message: QueuedMessage, controls: [QueuedMessageAction]) -> [TabMenuEntry] {
     guard let model else { return [] }
     let locale = context.locale
@@ -158,7 +147,6 @@ final class QueueStripHost: NativeSlot {
     }
     return entries
   }
-
   private func drag(_ id: String, to point: CGPoint?, ended: Bool) {
     var target: String?
     for (key, card) in cards {
@@ -168,14 +156,12 @@ final class QueueStripHost: NativeSlot {
     }
     if ended, let target { _ = model?.move(id, before: target) }
   }
-
   private func surface(_ body: NativeView) -> NativeView {
     let stack = NativeStack(
       insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small), views: [body])
     stack.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
     return stack
   }
-
   private func button(
     _ kind: QueuedMessageAction, message: QueuedMessage, in values: NativeViewContext
   ) -> NativeView {
@@ -220,7 +206,6 @@ final class QueueStripHost: NativeSlot {
     return SizedContent(
       button, width: fit.width + 4, height: max(ComposerPlatform.queueButtonMinHeight, fit.height))
   }
-
   private func perform(_ action: QueuedMessageAction, id: String) {
     guard let model, let message = model.queue.first(where: { $0.id == id }),
       message.state != .sending
@@ -236,13 +221,12 @@ final class QueueStripHost: NativeSlot {
     case .remove: model.actions.removeQueued?(message)
     case .cancel, .save:
       guard editing == id, action == .cancel || canSave(message) else { return }
-      let text = draft.value.trimmingCharacters(in: .whitespacesAndNewlines)
+      let text = draft.value.trimmed
       editing = nil
       apply(model, in: context)
       if action == .save { model.actions.editQueued?(message, text) }
     }
   }
-
   private func editor(_ message: QueuedMessage) -> NativeView {
     let field = ContentField("Queued message", text: draft, lines: 1...6, in: context)
     field.onSubmit = { [weak self] in self?.perform(.save, id: message.id) }
@@ -255,21 +239,19 @@ final class QueueStripHost: NativeSlot {
     let actions = NativeStack(.horizontal, spacing: Theme.Spacing.small)
     actions.append(button(.cancel, message: message, in: context))
     actions.append(
-      ObservedContent(reading: { [weak self] in self?.canSave(message) ?? false }) {
-        [weak self] enabled in
-        self.map { $0.button(.save, message: message, in: $0.context.setting(\.isEnabled, enabled)) }
+      ObservedContent({ [weak self] in self?.canSave(message) ?? false }) { [weak self] enabled in
+        self.map {
+          $0.button(.save, message: message, in: $0.context.setting(\.isEnabled, enabled))
+        }
       })
     return surface(
       ContentPair(
         field.named("queued-editor-\(message.id)"), actions, minimumLeading: 144,
         spacing: Theme.Spacing.small))
   }
-
   private func canSave(_ message: QueuedMessage) -> Bool {
-    !draft.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      || !message.files.isEmpty || !message.mentions.isEmpty
+    !draft.value.trimmed.isEmpty || !message.files.isEmpty || !message.mentions.isEmpty
   }
-
   private func status(_ state: QueuedMessage.State) -> NativeView? {
     switch state {
     case .queued: nil
@@ -289,7 +271,6 @@ final class QueueStripHost: NativeSlot {
       }()
     }
   }
-
   private func extras(_ message: QueuedMessage) -> NativeView? {
     var items: [NativeView] = []
     if let first = message.files.first {
@@ -302,15 +283,14 @@ final class QueueStripHost: NativeSlot {
       items.append(label.named("queued-attachments-\(message.id)"))
     }
     for path in message.mentions {
-      items.append(contentCaption(path, symbol: path.hasSuffix("/") ? "folder" : "doc", in: context))
+      items.append(
+        contentCaption(path, symbol: path.hasSuffix("/") ? "folder" : "doc", in: context))
     }
     return items.isEmpty ? nil : FlowLayout(spacing: Theme.Spacing.small, views: items)
   }
 }
-
 enum QueuedMessageAction: Hashable {
   case edit, sendNow, retry, remove, save, cancel
-
   private var spec:
     (symbol: String?, title: String.LocalizationValue, help: String.LocalizationValue?, id: String)
   {
@@ -323,34 +303,25 @@ enum QueuedMessageAction: Hashable {
     case .cancel: (nil, "Cancel", nil, "edit-cancel")
     }
   }
-
   var symbol: String? { spec.symbol }
   func title(in locale: Locale) -> String { String(localized: spec.title, locale: locale) }
   func identifier(for id: String) -> String { "queued-\(spec.id)-\(id)" }
-
   func help(running: Bool, locale: Locale) -> String {
     let key = self == .sendNow && running ? "Send now and steer the running turn" : spec.help
     return key.map { String(localized: $0, locale: locale) } ?? title(in: locale)
   }
 }
-
 final class QueuedMessageHandle: NativeSlot {
   private weak var queueStack: NativeStack?
   private let change: (CGPoint?, Bool) -> Void
-
   init(in queueStack: NativeStack, change: @escaping (CGPoint?, Bool) -> Void) {
-    self.queueStack = queueStack
-    self.change = change
+    (self.queueStack, self.change) = (queueStack, change)
     super.init(frame: .zero)
     content = SizedContent(contentIcon("line.3.horizontal", size: 13), width: 24, height: 24)
     explain("Drag to reorder")
     describeContent("Reorder")
     addGestureRecognizer(ComposerPanGesture(target: self, action: #selector(dragged(_:))))
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   @objc private func dragged(_ gesture: ComposerPanGesture) {
     guard let queueStack else { return }
     switch gesture.state {

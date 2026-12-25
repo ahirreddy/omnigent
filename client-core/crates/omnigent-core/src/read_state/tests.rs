@@ -1,11 +1,15 @@
-//! Read state: unseen rules with the server authoritative, `viewer_*` decoding, and
-//! `PUT /v1/sessions/{id}/read-state`.
+//! Read state: unseen rules, `viewer_*` decoding, and `PUT /v1/sessions/{id}/read-state`.
 
-use super::SeenReason::{Opened, Viewing};
-use super::*;
-use crate::client::SessionError;
-use crate::client::sessions::ViewerRead;
-use crate::client::test_support::{Reply, RouteTransport, connected};
+use super::{
+    SeenReason::{Opened, Viewing},
+    *,
+};
+use crate::client::{
+    SessionError,
+    sessions::ViewerRead,
+    test_support::{Reply, RouteTransport, connected},
+};
+use crate::testing::{asserts, eqs, for_cases};
 use futures::executor::block_on;
 use serde_json::{Value, json};
 fn row(id: &str, updated_at: i64, read: Option<ViewerRead>) -> SessionSummary {
@@ -39,16 +43,12 @@ fn baseline_unread_running_suppression_explicit_unread_and_mark_seen() {
     obs(&mut state, "a", 100, Some(100), false);
     assert!(!state.is_unread("a"));
     obs(&mut state, "a", 160, Some(100), false);
-    assert!(state.is_unread("a"));
-    assert_eq!(
-        state.mark_seen("a", 150, Opened),
-        Some(mark("a", 160, false))
-    );
+    asserts! { state.is_unread("a"); state.mark_seen("a", 150, Opened) == Some(mark("a", 160, false)); }
     obs(&mut state, "a", 160, Some(100), false);
-    assert!(!state.is_unread("a") && state.mark_seen("a", 155, Viewing).is_none());
+    asserts! { !state.is_unread("a"); state.mark_seen("a", 155, Viewing).is_none(); }
     let mut legacy = ReadState::new();
     legacy.observe(&row("old", 500, None));
-    assert!(!legacy.server_tracks_reads() && legacy.unread_ids().is_empty());
+    asserts! { !legacy.server_tracks_reads(); legacy.unread_ids().is_empty(); }
     legacy.observe(&row("old", 600, None));
     assert_eq!(legacy.unread_ids(), BTreeSet::from(["old".into()]));
     state.clear();
@@ -56,14 +56,9 @@ fn baseline_unread_running_suppression_explicit_unread_and_mark_seen() {
     let written = state.mark_seen("a", 310, Opened).unwrap();
     state.mark_written(&written);
     obs(&mut state, "a", 320, Some(319), true);
-    assert!(state.is_unread("a") && state.mark_seen("a", 330, Viewing).is_none());
-    assert_eq!(
-        state.mark_seen("a", 330, Opened),
-        Some(mark("a", 330, false))
-    );
     obs(&mut state, "b", 100, Some(100), false);
-    assert_eq!(state.mark_unread("b"), Some(mark("b", 99, true)));
-    assert!(state.mark_seen("b", 120, Viewing).is_none() && state.is_unread("b"));
+    eqs! { state.mark_seen("a", 330, Opened) => Some(mark("a", 330, false)); state.mark_unread("b") => Some(mark("b", 99, true)); }
+    asserts! { state.is_unread("a"); state.mark_seen("a", 330, Viewing).is_none(); state.mark_seen("b", 120, Viewing).is_none(); state.is_unread("b"); }
 }
 
 #[test]
@@ -79,58 +74,32 @@ fn muted_projects_list_decoding_and_put_read_state() {
     (member.project_id, member.owner) = (project.id.clone(), Some("viewer".into()));
     state.observe(&member);
     state.set_projects(std::slice::from_ref(&project), Some("viewer"));
-    assert!(
-        !state.is_unread("member") && state.muted_unseen_ids() == BTreeSet::from(["member".into()])
-    );
-    assert_eq!(
-        state.mark_seen("member", 170, Opened),
-        Some(mark("member", 170, false))
-    );
-    assert!(state.muted_unseen_ids().is_empty());
+    asserts! { !state.is_unread("member"); state.muted_unseen_ids() == BTreeSet::from(["member".into()]); state.mark_seen("member", 170, Opened) == Some(mark("member", 170, false)); state.muted_unseen_ids().is_empty(); }
     let core = connected(RouteTransport::local());
-    for (extra, seen, unread) in [
-        (
-            r#"{"viewer_last_seen":40,"viewer_unread":false}"#,
-            Some(40),
-            false,
-        ),
-        ("{}", Some(40), false),
-        (
-            r#"{"viewer_last_seen":null,"viewer_unread":true}"#,
-            None,
-            true,
-        ),
-    ] {
+    for_cases! { (extra, seen, unread) in {
+        (r#"{"viewer_last_seen":40,"viewer_unread":false}"#, Some(40), false);
+        ("{}", Some(40), false);
+        (r#"{"viewer_last_seen":null,"viewer_unread":true}"#, None, true);
+    } {
         let mut v = json!({"id": "conv_a", "agent_id": "a", "status": "idle", "created_at": 1, "updated_at": 50, "title": "A"});
-        for (k, val) in serde_json::from_str::<Value>(extra)
-            .unwrap()
-            .as_object()
-            .unwrap()
-        {
-            v[k] = val.clone();
-        }
-        assert_eq!(
-            core.apply_session_rows(vec![v]).unwrap()[0].viewer_read,
-            Some(srv(seen, unread))
-        );
-    }
-    let path = "/v1/sessions/conv_a/read-state";
-    let tr = RouteTransport::local();
+        for (k, val) in serde_json::from_str::<Value>(extra).unwrap().as_object().unwrap() { v[k] = val.clone(); }
+        assert_eq!(core.apply_session_rows(vec![v]).unwrap()[0].viewer_read, Some(srv(seen, unread)));
+    } }
+    let (path, tr, item) = (
+        "/v1/sessions/conv_a/read-state",
+        RouteTransport::local(),
+        mark("conv_a", 1_717_000_000, false),
+    );
     tr.respond(Some("PUT"), path, None, Reply::json(204, ""));
     let core = connected(tr);
-    let item = mark("conv_a", 1_717_000_000, false);
-    assert_eq!(block_on(core.put_read_state(&item)), Ok(()));
+    let ok = block_on(core.put_read_state(&item));
     let body: Value =
         serde_json::from_slice(core.transport().writes()[0].body.as_deref().unwrap()).unwrap();
-    assert_eq!(body, json!({"last_seen": 1_717_000_000, "unread": false}));
     core.transport().respond(
         Some("PUT"),
         path,
         None,
         Reply::json(403, r#"{"detail":"Forbidden"}"#),
     );
-    assert_eq!(
-        block_on(core.put_read_state(&item)),
-        Err(SessionError::Forbidden)
-    );
+    eqs! { ok => Ok(()); body => json!({"last_seen": 1_717_000_000, "unread": false}); block_on(core.put_read_state(&item)) => Err(SessionError::Forbidden); }
 }

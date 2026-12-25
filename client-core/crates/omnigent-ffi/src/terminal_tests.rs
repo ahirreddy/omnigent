@@ -12,7 +12,7 @@ use super::*;
 use crate::engine::lock;
 use crate::events::CoreEvent;
 use crate::host::{SocketEnd, SocketMessage};
-use crate::test_support::{Harness, connected, json, offline_failure};
+use crate::test_support::{Harness, asserts, call, chk, connected, eqs, json, offline_failure};
 
 #[derive(Default)]
 struct Recorder {
@@ -71,10 +71,7 @@ fn attach_read_only_control_frames_reconnect_and_drop() {
     let (mut ro_h, ro_rec, ro_drv) = attached(Some(1));
     ro_drv.send_input(b"rm -rf".to_vec());
     ro_h.pump();
-    assert_eq!(
-        lock(&ro_rec.dropped).as_slice(),
-        &[(6, TerminalInputDropReason::ReadOnly)]
-    );
+    eqs! { lock(&ro_rec.dropped).as_slice() => &[(6, TerminalInputDropReason::ReadOnly)]; }
     assert!(lock(&ro_h.sockets.last().2.sent_binary).is_empty());
 
     let (mut h, rec, drv) = attached(Some(4));
@@ -86,29 +83,22 @@ fn attach_read_only_control_frames_reconnect_and_drop() {
         sink.message(SocketMessage::Text(text.into()));
     }
     h.pump();
-    assert_eq!(
-        (lock(&rec.clipboard).as_slice(), lock(&rec.notices).len()),
-        (&["hello".to_owned()][..], 1)
-    );
+    eqs! { (lock(&rec.clipboard).as_slice(), lock(&rec.notices).len()) => (&["hello".to_owned()][..], 1); }
 
     let before = h.sockets.count();
     sink.ended(SocketEnd::Failed {
         failure: offline_failure(),
     });
     h.pump();
-    assert!(matches!(
-        rec.last(),
-        TerminalAttachState::Reconnecting { .. }
-    ));
+    chk! { rec.last() => TerminalAttachState::Reconnecting { .. }; }
     drv.foreground();
     h.pump();
-    assert_eq!(h.sockets.count(), before + 1);
     let (_, sink2, _) = h.sockets.last();
     sink2.opened();
     h.pump();
-    assert_eq!(rec.resets.load(Ordering::SeqCst), 1);
     sink.message(SocketMessage::Binary(b"late".to_vec()));
     h.pump();
+    eqs! { (h.sockets.count(), rec.resets.load(Ordering::SeqCst)) => (before + 1, 1); }
     assert!(lock(&rec.output).is_empty());
 
     let before_drop = h.sockets.count();
@@ -128,33 +118,15 @@ fn rest_calls_and_activity_badge_lifecycle() {
     let list = "/v1/sessions/conv_a/resources/terminals";
     let term = r#"{"id":"terminal_main","type":"terminal","metadata":{"running":true}}"#;
     h.http.route(list, json(403, r#"{"detail":"no"}"#));
-    assert!(matches!(
-        h.call(|c| async move { c.list_terminals("conv_a".into()).await })
-            .unwrap_err(),
-        CoreError::Terminal {
-            kind: TerminalErrorKind::Forbidden,
-            ..
-        }
-    ));
+    chk! { call! { h, c => c.list_terminals("conv_a".into()).await }.unwrap_err() => CoreError::Terminal { kind: TerminalErrorKind::Forbidden, .. }; }
     h.http.route_method("POST", list, json(200, term));
-    assert_eq!(
-        h.call(|c| async move { c.create_terminal("conv_a".into(), "zsh".into()).await })
-            .unwrap()
-            .id,
-        "terminal_main"
-    );
     h.http.route_method(
         "DELETE",
         "/v1/sessions/conv_a/resources/terminals/terminal_main",
         json(404, r#"{"detail":"gone"}"#),
     );
-    assert!(
-        !h.call(|c| async move {
-            c.delete_terminal("conv_a".into(), "terminal_main".into())
-                .await
-        })
-        .unwrap()
-    );
+    eqs! { call! { h, c => c.create_terminal("conv_a".into(), "zsh".into()).await }.unwrap().id => "terminal_main"; }
+    asserts! { !call! { h, c => c.delete_terminal("conv_a".into(), "terminal_main".into()).await }.unwrap(); }
 
     h.writable_session("conv_a");
     h.http.ok(
@@ -163,8 +135,7 @@ fn rest_calls_and_activity_badge_lifecycle() {
     );
     h.open_live("conv_a");
     let (sink, _, _) = h.streams.last();
-    h.call(|c| async move { c.list_terminals("conv_a".into()).await })
-        .unwrap();
+    call! { h, c => c.list_terminals("conv_a".into()).await }.unwrap();
     let badges = |ev: &[CoreEvent]| -> Option<Vec<(String, TerminalStatus)>> {
         ev.iter().rev().find_map(|e| match e {
             CoreEvent::TerminalsChanged { terminals, .. } => Some(
@@ -180,13 +151,10 @@ fn rest_calls_and_activity_badge_lifecycle() {
     h.events.take();
     sink.chunk(pulse.to_vec());
     h.pump();
-    assert_eq!(
-        badges(&h.events.take()),
-        Some(vec![("terminal_main".into(), TerminalStatus::Active)])
-    );
+    let active = badges(&h.events.take());
     h.advance(1_500);
-    assert_eq!(
-        badges(&h.events.take()),
-        Some(vec![("terminal_main".into(), TerminalStatus::Idle)])
-    );
+    eqs! {
+        active => Some(vec![("terminal_main".into(), TerminalStatus::Active)]);
+        badges(&h.events.take()) => Some(vec![("terminal_main".into(), TerminalStatus::Idle)]);
+    }
 }

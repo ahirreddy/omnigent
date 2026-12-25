@@ -1,25 +1,18 @@
-// Protocol 1.2 browsing state: favicons, the back/forward list for session restore, audible state
-// and per-view mute. See DESIGN.md, "Browsing state (protocol 1.2)".
+// Protocol 1.2 browsing state: favicons, navigation history, audible state, and mute.
 #include "OWLBrowserClient.hpp"
+
+#include <functional>
 
 #include "OWLHost.hpp"
 #include "OWLJSON.hpp"
-#include <functional>
-
 #include "include/cef_navigation_entry.h"
 
 namespace owl {
 
 namespace {
 
-/// The bridge's isolated world (OWLBrowserInput.mm); page scripts cannot reach it.
-constexpr char kMediaWorld[] = "owl-browser-ui";
 constexpr char kMediaBinding[] = "owlMediaState";
 
-/// Reports whether any media element in the frame is playing with sound. Chromium does not tell
-/// CEF embedders when a page is audible, so the bridge watches media events (they are captured on
-/// the document, which isolated worlds share with the page). Web Audio and detached elements are
-/// not seen.
 constexpr char kMediaSource[] = R"JS((() => {
   if (globalThis.__owlMedia) return;
   const seen = new WeakSet();
@@ -54,7 +47,6 @@ constexpr char kMediaSource[] = R"JS((() => {
   globalThis.__owlMedia = { report };
 })())JS";
 
-/// Collects the back/forward list; CEF calls it once per entry, in order.
 class HistoryVisitor : public CefNavigationEntryVisitor {
  public:
   using Done = std::function<void(const std::string&)>;
@@ -65,9 +57,7 @@ class HistoryVisitor : public CefNavigationEntryVisitor {
     item->SetString("url", entry->GetURL());
     item->SetString("title", entry->GetTitle());
     entries_->SetDictionary(entries_->GetSize(), item);
-    if (current) {
-      current_ = index;
-    }
+    if (current) current_ = index;
     if (index == total - 1) {
       CefRefPtr<CefDictionaryValue> history = CefDictionaryValue::Create();
       history->SetInt("index", current_);
@@ -90,22 +80,10 @@ bool BrowserClient::ClientHandlesBrowsing() const {
   return Host::Get().config().client_minor >= OWL_PROTOCOL_MINOR_BROWSING;
 }
 
-void BrowserClient::InstallMediaBridge() {
-  CefRefPtr<CefDictionaryValue> binding = CefDictionaryValue::Create();
-  binding->SetString("name", kMediaBinding);
-  binding->SetString("executionContextName", kMediaWorld);
-  RunInternalDevTools("Runtime.addBinding", binding);
-  CefRefPtr<CefDictionaryValue> script = CefDictionaryValue::Create();
-  script->SetString("source", kMediaSource);
-  script->SetString("worldName", kMediaWorld);
-  script->SetBool("runImmediately", true);
-  RunInternalDevTools("Page.addScriptToEvaluateOnNewDocument", script);
-}
+void BrowserClient::InstallMediaBridge() { AddBridgeScript(kMediaBinding, kMediaSource); }
 
 void BrowserClient::SetAudioMuted(bool muted) {
-  if (!browser_) {
-    return;
-  }
+  if (!browser_) return;
   browser_->GetHost()->SetAudioMuted(muted);
   muted_ = muted;
   Emit(OWLMessageKindAudioStateChanged,
@@ -114,12 +92,8 @@ void BrowserClient::SetAudioMuted(bool muted) {
 
 void BrowserClient::EmitAudioState() {
   bool audible = false;
-  for (const auto& entry : audible_contexts_) {
-    audible = audible || entry.second;
-  }
-  if (audible == audible_) {
-    return;
-  }
+  for (const auto& [id, a] : audible_contexts_) audible = audible || a;
+  if (audible == audible_) return;
   audible_ = audible;
   Emit(OWLMessageKindAudioStateChanged,
        Encoder().Bool(OWLFieldAudible, audible_).Bool(OWLFieldMuted, muted_));
@@ -127,9 +101,7 @@ void BrowserClient::EmitAudioState() {
 
 bool BrowserClient::HandleMediaEvent(const std::string& method,
                                      CefRefPtr<CefDictionaryValue> event) {
-  if (!ClientHandlesBrowsing()) {
-    return false;
-  }
+  if (!ClientHandlesBrowsing()) return false;
   if (method == "Runtime.executionContextsCleared") {
     audible_contexts_.clear();
     EmitAudioState();
@@ -140,9 +112,7 @@ bool BrowserClient::HandleMediaEvent(const std::string& method,
     EmitAudioState();
     return true;
   }
-  if (event->GetString("name") != kMediaBinding) {
-    return false;
-  }
+  if (event->GetString("name") != kMediaBinding) return false;
   CefRefPtr<CefDictionaryValue> payload = ParseObject(event->GetString("payload").ToString());
   if (!payload) {
     Host::Get().ReportError(view_id_, OWLHostErrorMalformedMessage,
@@ -155,15 +125,11 @@ bool BrowserClient::HandleMediaEvent(const std::string& method,
 }
 
 void BrowserClient::EmitNavigationHistory() {
-  if (!browser_ || !ClientHandlesBrowsing()) {
-    return;
-  }
+  if (!browser_ || !ClientHandlesBrowsing()) return;
   CefRefPtr<BrowserClient> self(this);
   browser_->GetHost()->GetNavigationEntries(
       new HistoryVisitor([self](const std::string& json) {
-        if (json == self->last_history_json_) {
-          return;
-        }
+        if (json == self->last_history_json_) return;
         self->last_history_json_ = json;
         self->Emit(OWLMessageKindNavigationHistory, Encoder().String(OWLFieldJSON, json));
       }),
@@ -172,13 +138,9 @@ void BrowserClient::EmitNavigationHistory() {
 
 void BrowserClient::OnFaviconURLChange(CefRefPtr<CefBrowser>,
                                        const std::vector<CefString>& icon_urls) {
-  if (!ClientHandlesBrowsing()) {
-    return;
-  }
+  if (!ClientHandlesBrowsing()) return;
   std::vector<std::string> urls;
-  for (const CefString& url : icon_urls) {
-    urls.push_back(url.ToString());
-  }
+  for (const CefString& url : icon_urls) urls.push_back(url.ToString());
   Emit(OWLMessageKindFaviconURLChanged, Encoder().String(OWLFieldJSON, WriteJSON(StringList(urls))));
 }
 

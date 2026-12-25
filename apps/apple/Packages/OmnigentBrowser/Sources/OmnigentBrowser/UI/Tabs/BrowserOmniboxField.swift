@@ -1,5 +1,4 @@
 internal import OmnigentPlatform
-
 #if os(macOS)
   internal import AppKit
 #else
@@ -8,14 +7,15 @@ internal import OmnigentPlatform
 final class BrowserOmniboxField: NativeLayoutView {
   fileprivate let model: BrowserTabModel
   private let environment: BrowserEnvironment
-  fileprivate let field = OmniboxTextField("Search or enter address", id: "browser.omnibox")
-  fileprivate let capsule = NativeView()
-  fileprivate let icon = NativeIcon()
-  fileprivate let platform = OmniboxPlatformState()
-  private let suggestions = BrowserOmniboxSuggestionList()
+  fileprivate let field = OmniboxTextField("Search or enter address", id: "browser.omnibox"), capsule = NativeView(), icon = NativeIcon(), controls = NativeObservation()
+  #if os(macOS)
+    fileprivate let star = NativeButton.plain("", symbol: "star", id: "browser.bookmarkStar"), errorPopover = NativePopover()
+  #else
+    fileprivate let display = UIButton(), clear = NativeButton.plain("Clear", symbol: "xmark.circle.fill", id: "browser.omnibox.clear"), cancel = NativeButton.plain("Cancel", id: "browser.omnibox.cancel"), progress = BrowserLoadingProgress(identifier: "browser.progress"), loading = NativeObservation()
+    fileprivate var reload: BrowserNavigationButton?
+  #endif
+  private let suggestions = BrowserOmniboxSuggestionList(), address = NativeObservation(), requests = NativeObservation()
   private weak var overlayHost: NativeView?
-  private let address = NativeObservation()
-  private let requests = NativeObservation()
   private var requested: Int
   fileprivate var hasFocus = false
   private var changed = false
@@ -26,13 +26,8 @@ final class BrowserOmniboxField: NativeLayoutView {
     super.init(frame: .zero)
     addSubviews([capsule, icon, field])
     installPlatformChrome()
-    field.edit = { [weak self] in self?.editing($0) }
-    field.submit = { [weak self] in self?.submit() }
-    field.cancel = { [weak self] in self?.revert() }
-    field.focusChanged = { [weak self] in self?.changeFocus($0) }
-    field.moveSelection = { [weak self] in self?.suggestions.move($0) }
-    suggestions.choose = { [weak self] in self?.choose($0) }
-    attachmentDidChange = { [weak self] in self?.attach($0) }
+    (field.edit, field.submit, field.cancel, field.focusChanged, field.moveSelection) = ({ [weak self] in self?.editing($0) }, { [weak self] in self?.submit() }, { [weak self] in self?.revert() }, { [weak self] in self?.changeFocus($0) }, { [weak self] in self?.suggestions.move($0) })
+    (suggestions.choose, attachmentDidChange) = ({ [weak self] in self?.choose($0) }, { [weak self] in self?.attach($0) })
     address.bind { model.url } update: { [weak self] _ in self?.revert() }
     requests.bind { model.omniboxFocusRequest } update: { [weak self] request in
       guard let self, requested != request else { return }
@@ -50,7 +45,6 @@ final class BrowserOmniboxField: NativeLayoutView {
       dismissPlatformPopover()
       return
     }
-    // AppKit can give the first field the keyboard while ordering a new window.
     Task { [weak self, requested] in
       guard let self, isAttachedToWindow, self.requested == requested, !changed else { return }
       if requested > 0 && model.showsEmptyPage { focus() }
@@ -67,11 +61,7 @@ final class BrowserOmniboxField: NativeLayoutView {
     hasFocus = value
     if value {
       field.disableAutocorrect()
-      // Pointer click places the caret after focus moves, so select on the next turn.
-      Task { [weak self] in
-        guard let self, hasFocus, !changed else { return }
-        field.selectAllInput()
-      }
+      Task { [weak self] in if let self, hasFocus, !changed { field.selectAllInput() } }
     } else { revert() }
     editingChanged?(value)
     requestLayout()
@@ -82,21 +72,13 @@ final class BrowserOmniboxField: NativeLayoutView {
   }
   fileprivate func editing(_ text: String) {
     changed = true
-    suggestions.show(BrowserOmnibox.suggestions(
-        for: text, searchEngine: environment.settings.searchEngine,
-        history: environment.history(for: model.profileID),
-        bookmarks: environment.bookmarks(for: model.profileID),
-        openTabs: environment.openTabSummaries(excluding: model.id).filter {
-          $0.profileID == model.profileID
-        }))
+    suggestions.show(BrowserOmnibox.suggestions(for: text, searchEngine: environment.settings.searchEngine, history: environment.history(for: model.profileID), bookmarks: environment.bookmarks(for: model.profileID), openTabs: environment.openTabSummaries(excluding: model.id).filter { $0.profileID == model.profileID }))
     requestLayout()
     positionSuggestions()
   }
   private func revert() {
-    changed = false
+    (changed, field.value) = (false, model.url?.absoluteString == "about:blank" ? "" : (model.url?.absoluteString ?? ""))
     suggestions.show([])
-    let text = model.url?.absoluteString ?? ""
-    field.value = text == "about:blank" ? "" : text
     requestLayout()
   }
   fileprivate func resign() {
@@ -116,9 +98,7 @@ final class BrowserOmniboxField: NativeLayoutView {
   }
   private func choose(_ entry: BrowserOmniboxSuggestion) {
     resign()
-    if case .openTab(let id) = entry.kind, let switchTo = environment.onSwitchToTab {
-      switchTo(id)
-    } else {
+    if case .openTab(let id) = entry.kind, let switchTo = environment.onSwitchToTab { switchTo(id) } else {
       model.load(entry.url, typed: entry.kind == .navigate)
       revert()
     }
@@ -126,23 +106,17 @@ final class BrowserOmniboxField: NativeLayoutView {
   func positionSuggestions() {
     guard let overlayHost, !suggestions.isHidden else { return }
     let anchor = convert(capsule.frame, to: overlayHost)
-    let available = max(1, overlayHost.bounds.width - 8)
-    let width = min(
-      available, browserValue(mac: min(640, max(420, anchor.width)), touch: anchor.width))
-    let left = min(max(4, isLayoutRightToLeft ? anchor.maxX - width : anchor.minX),
-      overlayHost.bounds.width - width - 4)
-    let top = anchor.maxY + 4
-    let bottom = overlayHost.keyboardAdjustedBounds(in: overlayHost.bounds).maxY
-    let size = suggestions.contentSizeThatFits(width: width, height: max(0, bottom - top))
-    suggestions.place(in: CGRect(origin: CGPoint(x: left, y: top), size: size))
+    let width = min(max(1, overlayHost.bounds.width - 8), browserValue(mac: min(640, max(420, anchor.width)), touch: anchor.width))
+    let left = min(max(4, isLayoutRightToLeft ? anchor.maxX - width : anchor.minX), overlayHost.bounds.width - width - 4)
+    let (top, bottom) = (anchor.maxY + 4, overlayHost.keyboardAdjustedBounds(in: overlayHost.bounds).maxY)
+    suggestions.place(in: CGRect(origin: CGPoint(x: left, y: top), size: suggestions.contentSizeThatFits(width: width, height: max(0, bottom - top))))
   }
 }
 private final class OmniboxTextField: BrowserTextFieldBase {
   var edit: ((String) -> Void)?
-  var submit: (() -> Void)?
+  var submit, cancel: (() -> Void)?
   var focusChanged: ((Bool) -> Void)?
   var moveSelection: ((Int) -> Void)?
-  var cancel: (() -> Void)?
   init(_ placeholder: String, id: String) {
     super.init(frame: .zero)
     configurePlatformField(placeholder: placeholder, id: id)
@@ -150,22 +124,18 @@ private final class OmniboxTextField: BrowserTextFieldBase {
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
 }
 final class BrowserOmniboxSuggestionList: NativeBlurSurface {
-  private let contentStack = NativeStack(insets: ContentInsets(4))
+  private let contentStack = NativeStack(insets: ContentInsets(4)), rowHeight: CGFloat = browserValue(mac: 26, touch: 44)
   private lazy var scroll = NativeScrollPane(content: contentStack)
-  private var entries: [BrowserOmniboxSuggestion] = []
-  private var rows: [NativeButton] = []
+  private var entries: [BrowserOmniboxSuggestion] = [], rows: [NativeButton] = []
   var choose: ((BrowserOmniboxSuggestion) -> Void)?
   private(set) var selected = 0
-  private let rowHeight: CGFloat = browserValue(mac: 26, touch: 44)
   init() {
     super.init(style: .popover, cornerRadius: 10)
     (content, isHidden) = (scroll, true)
     identify("browser.omnibox.suggestions")
     applyPopoverShadow()
   }
-  var highlighted: BrowserOmniboxSuggestion? {
-    selected > 0 && entries.indices.contains(selected) ? entries[selected] : nil
-  }
+  var highlighted: BrowserOmniboxSuggestion? { selected > 0 && entries.indices.contains(selected) ? entries[selected] : nil }
   func move(_ delta: Int) {
     selected = min(max(0, selected + delta), max(0, entries.count - 1))
     highlight()
@@ -192,70 +162,33 @@ final class BrowserOmniboxSuggestionList: NativeBlurSurface {
     for (index, button) in rows.enumerated() {
       let active = index == selected
       button.configureAccessibility(selected: active)
-      button.setSurface(
-        background: active ? NativeColor.controlAccent.withAlphaComponent(0.18) : nil,
-        cornerRadius: 6)
+      button.setSurface(background: active ? NativeColor.controlAccent.withAlphaComponent(0.18) : nil, cornerRadius: 6)
     }
   }
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    CGSize(width: limit.width ?? 420, height: CGFloat(rows.count) * rowHeight + 8)
-  }
-  private static func icon(_ kind: BrowserOmniboxSuggestion.Kind) -> String {
-    switch kind {
-    case .navigate: "globe"
-    case .search: "magnifyingglass"
-    case .history: "clock"
-    case .bookmark: "star"
-    case .openTab: "square.on.square"
-    }
-  }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize { CGSize(width: limit.width ?? 420, height: CGFloat(rows.count) * rowHeight + 8) }
+  private static func icon(_ kind: BrowserOmniboxSuggestion.Kind) -> String { if case .openTab = kind { "square.on.square" } else { [BrowserOmniboxSuggestion.Kind.navigate: "globe", .search: "magnifyingglass", .history: "clock", .bookmark: "star"][kind] ?? "globe" } }
 }
 final class BrowserFindBar: NativeLayoutView {
   private let model: BrowserTabModel
-  private let field = NativeTextField("Find in page", id: "browser.find.field")
-  private let count = NativeLabel.browser(secondary: true)
-  private let match = NativeButton.plain("Match Case", symbol: "textformat")
-  private let done = NativeButton.plain("Done", id: "browser.find.done")
-  private let row = NativeStack(
-    .horizontal, spacing: 4, insets: ContentInsets(horizontal: 10, vertical: 0))
-  private let observation = NativeObservation()
-  private var focusRequest: Int?
-  private var selectAllRequest: Int?
-  private var query: String
-  private var caseSensitive: Bool
+  private let field = NativeTextField("Find in page", id: "browser.find.field"), count = NativeLabel.browser(secondary: true), match = NativeButton.plain("Match Case", symbol: "textformat"), done = NativeButton.plain("Done", id: "browser.find.done"), row = NativeStack(.horizontal, spacing: 4, insets: ContentInsets(horizontal: 10, vertical: 0)), observation = NativeObservation()
+  private var focusRequest, selectAllRequest: Int?
+  private var query: String, caseSensitive: Bool
   var commandsActive: Bool { didSet { if commandsActive != oldValue { update() } } }
   init(model: BrowserTabModel, commandsActive: Bool = true) {
-    (self.model, self.commandsActive, query, caseSensitive) = (
-      model, commandsActive, model.find.query, model.find.caseSensitive)
+    (self.model, self.commandsActive, query, caseSensitive) = (model, commandsActive, model.find.query, model.find.caseSensitive)
     super.init(frame: .zero)
     identify("browser.find")
     count.identify("browser.find.count")
     count.font = .monospacedDigit(size: 12)
-    let previous = NativeButton.plain("Previous", symbol: "chevron.up") {
-      Task { await model.findNext(forward: false) }
-    }
-    let nextMatch = NativeButton.plain("Next", symbol: "chevron.down") {
-      Task { await model.findNext() }
-    }
-    let slot: CGFloat = browserValue(mac: 28, touch: 44)
+    let previous = NativeButton.plain("Previous", symbol: "chevron.up") { Task { await model.findNext(forward: false) } }
+    let nextMatch = NativeButton.plain("Next", symbol: "chevron.down") { Task { await model.findNext() } }
     match.setToggleStyle()
     field.setReturnKey(search: true)
-    row.append(field, share: 1)
-    row.append(count)
-    for button in [previous, nextMatch, match] { row.append(button, fixed: slot) }
-    row.appendSpace()
-    row.append(done)
-    addSubview(row)
-    field.changed = { model.find.query = $0 }
-    field.submitted = { Task { await model.findNext() } }
-    field.began = { model.find.isFieldFocused = true }
-    field.ended = { model.find.isFieldFocused = false }
-    field.escaped = { [weak self] in if self?.commandsActive == true { model.hideFindBar() } }
+    addSubview(row.with(field, share: 1).with(count).with([previous, nextMatch, match], fixed: browserValue(mac: 28, touch: 44)).withSpace().with(done))
+    (field.changed, field.submitted, field.began, field.ended, field.escaped) = ({ model.find.query = $0 }, { Task { await model.findNext() } }, { model.find.isFieldFocused = true }, { model.find.isFieldFocused = false }, { [weak self] in if self?.commandsActive == true { model.hideFindBar() } })
     match.onPress = { model.find.caseSensitive.toggle() }
     done.onPress = { model.hideFindBar() }
-    attachmentDidChange = { [weak self] mounted in
-      if mounted { self?.update() } else { model.find.isFieldFocused = false }
-    }
+    attachmentDidChange = { [weak self] mounted in if mounted { self?.update() } else { model.find.isFieldFocused = false } }
     observation.observe { [weak self] in self?.update() }
   }
   private func update() {
@@ -269,15 +202,13 @@ final class BrowserFindBar: NativeLayoutView {
       }
       return
     }
-    field.value = query
+    (field.value, count.value) = (query, Self.matchText(query: query, result: find.result))
     if needsSearch { Task { [model] in await model.findNext() } }
-    count.value = Self.matchText(query: query, result: find.result)
     done.setEscapeKey(commandsActive)
     match.setSelected(caseSensitive)
     match.setTint(caseSensitive ? .controlAccent : .primaryLabel)
     requestLayout()
-    let needsFocus = focusRequest != find.focusRequest
-    let select = find.selectAllRequest > 0 && selectAllRequest != find.selectAllRequest
+    let (needsFocus, select) = (focusRequest != find.focusRequest, find.selectAllRequest > 0 && selectAllRequest != find.selectAllRequest)
     guard commandsActive, isAttachedToWindow else { return }
     (focusRequest, selectAllRequest) = (find.focusRequest, find.selectAllRequest)
     if needsFocus { field.focusIfVisible() }
@@ -285,65 +216,49 @@ final class BrowserFindBar: NativeLayoutView {
   }
   static func matchText(query: String, result: BrowserFindResult?) -> String {
     guard !query.isEmpty, let result else { return "" }
-    guard result.matchFound else { return "No matches" }
-    return result.matchCount.map { "\(result.activeMatch ?? 1) of \($0)" } ?? "Found"
+    return result.matchFound ? (result.matchCount.map { "\(result.activeMatch ?? 1) of \($0)" } ?? "Found") : "No matches"
   }
 }
 #if os(macOS)
-  private final class OmniboxPlatformState {
-    let star = NativeButton.plain("", symbol: "star", id: "browser.bookmarkStar")
-    let errorPopover = NativePopover()
-    let controls = NativeObservation()
-  }
   extension BrowserOmniboxField {
     fileprivate var canAcceptPlatformFocus: Bool { window != nil }
-    fileprivate func dismissPlatformPopover() { platform.errorPopover.close(animated: false) }
+    fileprivate func dismissPlatformPopover() { errorPopover.close(animated: false) }
     fileprivate func relinquishUnwantedMacFocus() {
       guard let window, !model.showsEmptyPage, field.currentEditor() != nil else { return }
       let page = model.tab?.keyboardView
       window.makeFirstResponder(commandsActive && page?.window === window ? page : nil)
     }
     fileprivate func installPlatformChrome() {
-      (field.isBordered, field.drawsBackground, field.focusRingType, field.lineBreakMode) = (
-        false, false, .none, .byTruncatingMiddle)
-      addSubview(platform.star)
-      platform.star.onPress = { [model] in model.toggleBookmark() }
-      platform.controls.observe { [weak self] in self?.updateMacControls() }
+      (field.isBordered, field.drawsBackground, field.focusRingType, field.lineBreakMode) = (false, false, .none, .byTruncatingMiddle)
+      star.onPress = { [model] in model.toggleBookmark() }
+      addSubview(star)
+      controls.observe { [weak self] in self?.updateMacControls() }
       onAppearanceChange { [weak self] in self?.requestLayout() }
     }
     private func updateMacControls() {
-      if let image = model.favicon?.image {
-        (icon.image, icon.contentTintColor) = (image, nil)
-      } else {
+      if let image = model.favicon?.image { (icon.image, icon.contentTintColor) = (image, nil) } else {
         let secure = model.url?.scheme == "https"
         icon.show(symbol: secure ? "lock.fill" : "globe", tintColor: .secondaryLabel)
         icon.configureAccessibility(label: secure ? "Secure" : "Page")
       }
-      platform.star.isHidden = model.url.map(BrowserHistoryStore.isRecordable) != true
       let saved = model.isBookmarked
-      platform.star.update(title: saved ? "Remove Bookmark" : "Bookmark This Page",
-        symbol: saved ? "star.fill" : "star")
-      platform.star.setTint(saved ? .controlAccent : .secondaryLabel)
+      star.isHidden = model.url.map(BrowserHistoryStore.isRecordable) != true
+      star.update(title: saved ? "Remove Bookmark" : "Bookmark This Page", symbol: saved ? "star.fill" : "star")
+      star.setTint(saved ? .controlAccent : .secondaryLabel)
       requestLayout()
     }
     fileprivate func showPlatformError(_ text: String) {
       let label = NativeLabel.browser(text, lines: 0)
-      platform.errorPopover.present(NativeStack(insets: .init(14), views: [label]),
-        size: CGSize(width: 268, height: label.height(for: 240) + 28), from: field)
+      errorPopover.present(NativeStack(insets: .init(14), views: [label]), size: CGSize(width: 268, height: label.height(for: 240) + 28), from: field)
     }
     fileprivate func arrangePlatformChrome(in rect: CGRect) {
-      let (rtl, height) = (isLayoutRightToLeft, min(30, rect.height))
+      let height = min(30, rect.height)
       capsule.place(x: 0, y: 0, width: rect.width, height: height)
-      capsule.setSurface(
-        background: NativeColor.primaryLabel.withAlphaComponent(hasFocus ? 0.11 : 0.07),
-        border: NativeColor.controlAccent.withAlphaComponent(0.6), borderWidth: hasFocus ? 1.5 : 0,
-        cornerRadius: height / 2)
-      icon.place(x: rtl ? rect.width - 26 : 10, y: height / 2 - 8, width: 16, height: 16)
-      let trailing: CGFloat = platform.star.isHidden ? 10 : 34
-      platform.star.place(x: rtl ? 4 : rect.width - 30, y: 0, width: 26, height: height)
-      let textHeight = ceil(field.intrinsicContentSize.height)
-      field.place(x: rtl ? trailing : 32, y: floor((height - textHeight) / 2),
-        width: max(1, rect.width - 32 - trailing), height: textHeight)
+      capsule.setSurface(background: NativeColor.primaryLabel.withAlphaComponent(hasFocus ? 0.11 : 0.07), border: NativeColor.controlAccent.withAlphaComponent(0.6), borderWidth: hasFocus ? 1.5 : 0, cornerRadius: height / 2)
+      icon.place(x: leadingX(in: rect, offset: 10, width: 16), y: height / 2 - 8, width: 16, height: 16)
+      star.place(x: leadingX(in: rect, offset: rect.width - 30, width: 26), y: 0, width: 26, height: height)
+      let (textHeight, textWidth) = (ceil(field.intrinsicContentSize.height), max(1, rect.width - (star.isHidden ? 42 : 66)))
+      field.place(x: leadingX(in: rect, offset: 32, width: textWidth), y: floor((height - textHeight) / 2), width: textWidth, height: textHeight)
     }
   }
   extension OmniboxTextField: NSTextFieldDelegate {
@@ -351,18 +266,10 @@ final class BrowserFindBar: NativeLayoutView {
       (placeholderString, bezelStyle, delegate) = (placeholder, .roundedBezel, self)
       identify(id, label: placeholder)
     }
-    fileprivate var value: String {
-      get { stringValue }
-      set { if newValue != stringValue { stringValue = newValue } }
-    }
+    fileprivate var value: String { get { stringValue } set { if newValue != stringValue { stringValue = newValue } } }
     fileprivate func selectAllInput() { selectText(nil) }
     fileprivate func resignInput() { if currentEditor() != nil { window?.makeFirstResponder(nil) } }
-    fileprivate func disableAutocorrect() {
-      if let editor = currentEditor() as? NSTextView {
-        (editor.isAutomaticTextReplacementEnabled, editor.isAutomaticSpellingCorrectionEnabled) = (
-          false, false)
-      }
-    }
+    fileprivate func disableAutocorrect() { if let editor = currentEditor() as? NSTextView { (editor.isAutomaticTextReplacementEnabled, editor.isAutomaticSpellingCorrectionEnabled) = (false, false) } }
     override func becomeFirstResponder() -> Bool {
       let accepted = super.becomeFirstResponder()
       if accepted { focusChanged?(true) }
@@ -374,8 +281,7 @@ final class BrowserFindBar: NativeLayoutView {
     }
     func controlTextDidBeginEditing(_ notification: Notification) { focusChanged?(true) }
     func controlTextDidChange(_ notification: Notification) { edit?(stringValue) }
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool
-    {
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
       guard !textView.hasMarkedText() else { return false }
       switch selector {
       case #selector(NSResponder.moveDown(_:)) where moveSelection != nil: moveSelection?(1)
@@ -388,97 +294,62 @@ final class BrowserFindBar: NativeLayoutView {
     }
   }
   extension BrowserOmniboxSuggestionList {
-    fileprivate func styleSuggestion(
-      _ button: NativeButton, entry: BrowserOmniboxSuggestion, symbol: String) {
-      (button.refusesFirstResponder, button.alignment, button.imagePosition, button.lineBreakMode) =
-        (true, .natural, .imageLeading, .byTruncatingTail)
-      button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-      let text = NSMutableAttributedString(
-        string: "  \(entry.title)", attributes: [.foregroundColor: NativeColor.primaryLabel])
-      text.append(.styled("   \(entry.subtitle)", font: .preferredFont(forTextStyle: .caption1),
-          color: .secondaryLabel))
+    fileprivate func styleSuggestion(_ button: NativeButton, entry: BrowserOmniboxSuggestion, symbol: String) {
+      (button.refusesFirstResponder, button.alignment, button.imagePosition, button.lineBreakMode, button.image) = (true, .natural, .imageLeading, .byTruncatingTail, NSImage(systemSymbolName: symbol, accessibilityDescription: nil))
+      let text = NSMutableAttributedString(string: "  \(entry.title)", attributes: [.foregroundColor: NativeColor.primaryLabel])
+      text.append(.styled("   \(entry.subtitle)", font: .preferredFont(forTextStyle: .caption1), color: .secondaryLabel))
       button.attributedTitle = text
     }
   }
 #else
-  private final class OmniboxPlatformState {
-    let display = UIButton()
-    var reload: BrowserNavigationButton?
-    let clear = NativeButton.plain(
-      "Clear", symbol: "xmark.circle.fill", id: "browser.omnibox.clear")
-    let cancel = NativeButton.plain("Cancel", id: "browser.omnibox.cancel")
-    let progress = BrowserLoadingProgress(identifier: "browser.progress")
-    let controls = NativeObservation()
-    let loading = NativeObservation()
-  }
   extension BrowserOmniboxField {
     fileprivate var canAcceptPlatformFocus: Bool { window?.isHidden == false }
     fileprivate func dismissPlatformPopover() {}
     fileprivate func relinquishUnwantedMacFocus() {}
-    fileprivate func showPlatformError(_ text: String) {
-      NativeViewContext(view: self).acknowledge("", message: text)
-    }
+    fileprivate func showPlatformError(_ text: String) { NativeViewContext(view: self).acknowledge("", message: text) }
     fileprivate func installPlatformChrome() {
       let reload = BrowserNavigationButton(model: model, action: .reload)
-      platform.reload = reload
-      (field.borderStyle, field.clearButtonMode, field.autocorrectionType,
-        field.autocapitalizationType, field.keyboardType, field.returnKeyType
-      ) = (.none, .never, .no, .none, .webSearch, .go)
+      self.reload = reload
+      (field.borderStyle, field.clearButtonMode, field.autocorrectionType, field.autocapitalizationType, field.keyboardType, field.returnKeyType) = (.none, .never, .no, .none, .webSearch, .go)
       field.configureAccessibility(label: "Search or enter address")
       icon.show(symbol: "magnifyingglass", tintColor: .secondaryLabel)
-      icon.contentMode = .center
-      (platform.display.isUserInteractionEnabled, platform.display.isAccessibilityElement) = (
-        false, false)
-      (capsule.backgroundColor, capsule.cornerConfiguration) = (.tertiarySystemFill, .capsule())
-      platform.clear.setTint(.secondaryLabel)
-      platform.clear.onPress = { [weak self] in
+      (icon.contentMode, display.isUserInteractionEnabled, display.isAccessibilityElement, capsule.backgroundColor, capsule.cornerConfiguration) = (.center, false, false, .tertiarySystemFill, .capsule())
+      clear.setTint(.secondaryLabel)
+      clear.onPress = { [weak self] in
         self?.field.value = ""
         self?.editing("")
       }
-      platform.cancel.onPress = { [weak self] in self?.resign() }
-      addSubviews([platform.display, reload, platform.clear, platform.cancel, platform.progress])
-      platform.controls.bind { [model] in model.url } update: { [weak self] url in
-        self?.platform.display.configuration = BrowserAddressDisplay(url: url).buttonConfiguration()
-      }
-      platform.loading.observe { [weak self] in
-        guard let self else { return }
-        platform.progress.update(loading: model.isLoading, progress: model.estimatedProgress)
-      }
+      cancel.onPress = { [weak self] in self?.resign() }
+      addSubviews([display, reload, clear, cancel, progress])
+      controls.bind { [model] in model.url } update: { [weak self] in self?.display.configuration = BrowserAddressDisplay(url: $0).buttonConfiguration() }
+      loading.observe { [weak self] in if let self { progress.update(loading: model.isLoading, progress: model.estimatedProgress) } }
     }
     fileprivate func arrangePlatformChrome(in rect: CGRect) {
       let (rtl, focused) = (isLayoutRightToLeft, hasFocus)
-      let extra = focused ? ceil(platform.cancel.intrinsicContentSize.width) + 8 : 0
+      let extra = focused ? ceil(cancel.intrinsicContentSize.width) + 8 : 0
       let width = max(1, rect.width - extra)
       capsule.place(x: rtl ? extra : 0, y: 0, width: width, height: 44)
-      platform.cancel.isHidden = !focused
-      platform.cancel.place(x: rtl ? 0 : width + 8, y: 0, width: max(0, extra - 8), height: 44)
-      (icon.isHidden, platform.display.isHidden) = (!focused, focused)
+      (cancel.isHidden, icon.isHidden, display.isHidden) = (!focused, !focused, focused)
+      cancel.place(x: rtl ? 0 : width + 8, y: 0, width: max(0, extra - 8), height: 44)
       icon.place(x: rtl ? capsule.frame.maxX - 40 : capsule.frame.minX, y: 0, width: 40, height: 44)
       field.place(x: capsule.frame.minX + 40, y: 0, width: max(1, width - 80), height: 44)
-      (field.textColor, field.placeholder) = (
-        focused ? .primaryLabel : .clear, focused ? "Search or enter address" : nil)
-      platform.display.place(in: field.frame)
-      let trailing = CGRect(
-        x: rtl ? capsule.frame.minX : capsule.frame.maxX - 40, y: 0, width: 40, height: 44)
-      platform.reload?.place(in: trailing)
-      platform.reload?.isHidden = focused
-      platform.clear.place(in: trailing)
-      platform.clear.isHidden = !focused || field.value.isEmpty
-      platform.progress.place(
-        x: capsule.frame.minX + 20, y: 41.5, width: max(0, width - 40), height: 2.5)
+      (field.textColor, field.placeholder) = (focused ? .primaryLabel : .clear, focused ? "Search or enter address" : nil)
+      display.place(in: field.frame)
+      let trailing = CGRect(x: rtl ? capsule.frame.minX : capsule.frame.maxX - 40, y: 0, width: 40, height: 44)
+      reload?.place(in: trailing)
+      reload?.isHidden = focused
+      clear.isHidden = !focused || field.value.isEmpty
+      clear.place(in: trailing)
+      progress.place(x: capsule.frame.minX + 20, y: 41.5, width: max(0, width - 40), height: 2.5)
     }
   }
   extension OmniboxTextField: UITextFieldDelegate {
     fileprivate func configurePlatformField(placeholder: String, id: String) {
-      (self.placeholder, font, adjustsFontForContentSizeCategory, borderStyle, delegate) = (
-        placeholder, .preferredFont(forTextStyle: .body), true, .roundedRect, self)
+      (self.placeholder, font, adjustsFontForContentSizeCategory, borderStyle, delegate) = (placeholder, .preferredFont(forTextStyle: .body), true, .roundedRect, self)
       addTarget(self, action: #selector(valueChanged), for: .editingChanged)
       identify(id, label: placeholder)
     }
-    fileprivate var value: String {
-      get { text ?? "" }
-      set { if newValue != text { text = newValue } }
-    }
+    fileprivate var value: String { get { text ?? "" } set { if newValue != text { text = newValue } } }
     fileprivate func selectAllInput() { selectAll(nil) }
     fileprivate func resignInput() { resignFirstResponder() }
     fileprivate func disableAutocorrect() {}
@@ -490,9 +361,7 @@ final class BrowserFindBar: NativeLayoutView {
       } + (super.keyCommands ?? [])
     }
     @objc private func handleKey(_ command: UIKeyCommand) {
-      if command.input == UIKeyCommand.inputEscape {
-        cancel?()
-      } else { moveSelection?(command.input == UIKeyCommand.inputDownArrow ? 1 : -1) }
+      if command.input == UIKeyCommand.inputEscape { cancel?() } else { moveSelection?(command.input == UIKeyCommand.inputDownArrow ? 1 : -1) }
     }
     @objc private func valueChanged() { edit?(value) }
     func textFieldDidBeginEditing(_ textField: UITextField) { focusChanged?(true) }
@@ -503,14 +372,10 @@ final class BrowserFindBar: NativeLayoutView {
     }
   }
   extension BrowserOmniboxSuggestionList {
-    fileprivate func styleSuggestion(
-      _ button: NativeButton, entry: BrowserOmniboxSuggestion, symbol: String) {
+    fileprivate func styleSuggestion(_ button: NativeButton, entry: BrowserOmniboxSuggestion, symbol: String) {
       button.contentHorizontalAlignment = .leading
       if var config = button.configuration {
-        (config.image, config.imagePadding, config.title, config.subtitle,
-          config.titleLineBreakMode, config.subtitleLineBreakMode) = (
-          UIImage(systemName: symbol), 8, entry.title, entry.subtitle, .byTruncatingTail,
-          .byTruncatingTail)
+        (config.image, config.imagePadding, config.title, config.subtitle, config.titleLineBreakMode, config.subtitleLineBreakMode) = (UIImage(systemName: symbol), 8, entry.title, entry.subtitle, .byTruncatingTail, .byTruncatingTail)
         button.configuration = config
       }
       button.setTint(.primaryLabel)

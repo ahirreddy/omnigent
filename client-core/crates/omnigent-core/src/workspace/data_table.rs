@@ -23,25 +23,14 @@ const SNIFF_RECORDS: usize = 20;
 const UTF8: &str = "utf-8";
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "WorkspaceDataColumnType"))] pub enum DataColumnType => "What a column holds, inferred from its non-empty cells." {
-        Number => "Every cell is a number, `1,234.5` or `25%` included.",
-        Date => "Every cell is an ISO date or date and time.",
-        Text => "Anything else.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "WorkspaceDataColumnType"))] pub enum DataColumnType { Number, Date, Text }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SpreadsheetFormat { Xlsx, Parquet }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct DataTable => "A delimited file as the table preview shows it." {
-        pub header: Vec<String> => "Column names: the first record, with `column N` for columns past it.",
-        pub rows: Vec<Vec<String>> => "The kept rows, each padded to the header's width.",
-        pub total_rows: usize => "Data rows in the content, kept or not.",
-        pub total_columns: usize => "Fields in the content's widest row, kept or not.",
-        pub column_types: Vec<DataColumnType> => "Each column's type.",
-        pub delimiter: char => "The delimiter, for example `,`.",
-        pub encoding: String => "How the bytes were decoded, for example `utf-8` or `windows-1252`.",
-        pub description: String => "The format or a non-UTF-8 encoding the summary names, for example `windows-1252` or `Parquet`; empty for UTF-8 delimited text.",
-        pub text_cut: bool => "Text past the budget was cut from a column name or the first row.",
-        pub truncated: bool => "The server sent only the start of the file, so `total_rows` is a lower bound.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct DataTable {
+        pub header: Vec<String>, pub rows: Vec<Vec<String>>, pub total_rows: usize, pub total_columns: usize,
+        pub column_types: Vec<DataColumnType>, pub delimiter: char, pub encoding: String, pub description: String, pub text_cut: bool, pub truncated: bool,
     }
 }
 
@@ -78,13 +67,6 @@ impl DataTable {
             }
         }
         ranks
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SpreadsheetFormat => "A binary data file the apps read into the table preview (web `isSpreadsheetPath`)." {
-        Xlsx => "An Excel workbook (`.xlsx`): a table per visible sheet.",
-        Parquet => "A Parquet file: one table.",
     }
 }
 
@@ -154,13 +136,10 @@ fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
 }
 
 fn windows_1252(byte: u8) -> char {
-    const HIGH: [char; 32] = [
-        '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}',
-        '\u{2021}', '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}', '\u{17d}',
-        '\u{8f}', '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}',
-        '\u{2014}', '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{9d}', '\u{17e}',
-        '\u{178}',
-    ];
+    const HIGH: [char; 32] = crate::macros::table! {
+        '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}', '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}', '\u{17d}', '\u{8f}',
+        '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}', '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{9d}', '\u{17e}', '\u{178}',
+    };
     match byte {
         0x80..=0x9F => HIGH
             .get(usize::from(byte - 0x80))
@@ -374,12 +353,15 @@ fn cut_to_budget(cells: Vec<String>, budget: usize) -> Vec<String> {
         .collect()
 }
 
-#[derive(Debug, Clone, Copy)]
-struct RecordOptions {
-    keep_records: usize,
-    keep_chars: usize,
-    scan_records: usize,
-    keep_fields: usize,
+pub_structs! {
+    #[derive(Debug, Clone, Copy)] struct RecordOptions { keep_records: usize, keep_chars: usize, scan_records: usize, keep_fields: usize }
+    #[derive(Debug, Default)] struct Records { kept: Vec<Vec<String>>, count: usize, widest: usize, field_counts: Vec<usize> }
+    #[allow(clippy::struct_excessive_bools, reason = "the parser's independent flags, as the web's parser keeps them")] #[derive(Debug, Default)] struct RecordReader {
+        options: RecordOptions, out: Records, field_count: usize, kept_chars: usize, record_chars: usize,
+        record_overflowed: bool, keeping: bool, fields: Vec<String>, field: String, field_chars: usize,
+        field_has_chars: bool, record_has_content: bool,
+    }
+    #[derive(Debug, PartialEq, Eq)] struct CellNumber { negative: bool, digits: String, magnitude: i64 }
 }
 
 impl Default for RecordOptions {
@@ -393,49 +375,12 @@ impl Default for RecordOptions {
     }
 }
 
-#[derive(Debug, Default)]
-struct Records {
-    kept: Vec<Vec<String>>,
-    count: usize,
-    widest: usize,
-    field_counts: Vec<usize>,
-}
-
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "the parser's independent flags, as the web's parser keeps them"
-)]
-#[derive(Debug)]
-struct RecordReader {
-    options: RecordOptions,
-    out: Records,
-    field_count: usize,
-    kept_chars: usize,
-    record_chars: usize,
-    record_overflowed: bool,
-    keeping: bool,
-    fields: Vec<String>,
-    field: String,
-    field_chars: usize,
-    field_has_chars: bool,
-    record_has_content: bool,
-}
-
 impl RecordReader {
     fn new(options: RecordOptions) -> Self {
         Self {
-            options,
-            out: Records::default(),
-            field_count: 0,
-            kept_chars: 0,
-            record_chars: 0,
-            record_overflowed: false,
             keeping: options.keep_records > 0,
-            fields: Vec::new(),
-            field: String::new(),
-            field_chars: 0,
-            field_has_chars: false,
-            record_has_content: false,
+            options,
+            ..Self::default()
         }
     }
 
@@ -585,13 +530,6 @@ pub fn compare_cells(a: &str, b: &str, column_type: DataColumnType) -> Ordering 
         },
         DataColumnType::Text => natural_compare(a, b),
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct CellNumber {
-    negative: bool,
-    digits: String,
-    magnitude: i64,
 }
 
 fn cell_number(value: &str) -> Option<CellNumber> {

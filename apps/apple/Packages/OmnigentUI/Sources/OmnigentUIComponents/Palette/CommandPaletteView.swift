@@ -7,7 +7,6 @@ import QuartzCore
 #else
   public import UIKit
 #endif
-
 private enum PaletteListSectionID: Hashable {
   case group(Int, String)
   case status
@@ -16,13 +15,11 @@ private enum PaletteListRowID: Hashable {
   case entry(String)
   case status
 }
-@MainActor
-private final class PaletteResultsList {
+@MainActor private final class PaletteResultsList {
   private let list: NativeListView<PaletteListSectionID, PaletteListRowID>
   private let measureResult = PaletteResultRowView(frame: .zero)
   private let measureStatus = PaletteStatusRowView(frame: .zero)
-  private var results: PaletteResultList?
-  private var entriesByID: [String: PaletteEntry] = [:]
+  private var (results, entriesByID): (PaletteResultList?, [String: PaletteEntry]) = (nil, [:])
   private var selectionColor: NativeColor = .clear
   var view: NativeView { list }
   init() {
@@ -109,8 +106,7 @@ private final class PaletteResultsList {
       return ceil(measureStatus.preferredSize(in: .init(width: width)).height)
     }
   }
-  @discardableResult
-  private func activateEntry(_ id: String) -> Bool {
+  @discardableResult private func activateEntry(_ id: String) -> Bool {
     guard let entry = entriesByID[id], entry.isEnabled, let results else { return false }
     results.activate(entry)
     return true
@@ -317,8 +313,6 @@ private final class PaletteResultArea: NativeLayoutView {
     super.init(frame: .zero)
     addSubviews([resultsView, emptyView])
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   override func arrange(in rect: CGRect) {
     resultsView.place(in: rect)
     guard !emptyView.isHidden else { return }
@@ -330,8 +324,7 @@ private final class PaletteResultArea: NativeLayoutView {
 }
 private final class PaletteResultRowView: NativeLayoutView {
   private let icon = NativeIcon(pointSize: 16, tintColor: .primaryLabel)
-  private let name = NativeLabel(lines: 0)
-  private let breadcrumb = NativeLabel(secondary: true, lines: 1)
+  private let (name, breadcrumb) = (NativeLabel(lines: 0), NativeLabel(secondary: true, lines: 1))
   private let detail = NativeLabel(secondary: true, lines: 2)
   private let shortcut = NativeLabel(secondary: true, lines: 1)
   private let line: NativeStack
@@ -383,7 +376,9 @@ private final class PaletteResultRowView: NativeLayoutView {
     configureAccessibility(
       id: "palette-result-\(next.id)", label: next.accessibilityLabel, role: .button,
       isElement: true, selected: selected)
-    updateEnabledAccessibility(next.isEnabled)
+    #if os(iOS)
+      setAccessibilityActive(next.isEnabled)
+    #endif
     mark(selected, color: selectionColor)
     entry = next
     invalidateMeasurement()
@@ -393,16 +388,8 @@ private final class PaletteResultRowView: NativeLayoutView {
     configureAccessibility(selected: selected)
   }
   #if os(macOS)
-    private func updateEnabledAccessibility(_ enabled: Bool) {}
     override func accessibilityPerformPress() -> Bool { activate?() ?? false }
   #else
-    private func updateEnabledAccessibility(_ enabled: Bool) {
-      if enabled {
-        accessibilityTraits.remove(.notEnabled)
-      } else {
-        accessibilityTraits.insert(.notEnabled)
-      }
-    }
     override func accessibilityActivate() -> Bool { activate?() ?? false }
   #endif
 }
@@ -609,8 +596,9 @@ private final class RecentSessionsListView: NativeSlot {
       list.makeRow = { [weak self] _ in
         let button = RecentSessionButton()
         button.choose = { [weak self, weak button] commit in
-          guard let self, let id = button?.session?.id, let entry = rowsByID[id], let source
-          else { return }
+          guard let self, let id = button?.session?.id, let entry = rowsByID[id], let source else {
+            return
+          }
           source.select(entry.index)
           if commit { source.commit() }
         }
@@ -736,8 +724,9 @@ private final class RecentSessionsPanel: NativeLayoutView {
       (title, isBordered, target, action) = ("", false, self, #selector(activate))
       onHover { [weak self] inside in if inside { self?.choose?(false) } }
     }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    @available(*, unavailable) required init?(coder: NSCoder) {
+      fatalError("init(coder:) is unavailable")
+    }
     func update(_ row: RecentSessionRow, selected: Bool) {
       let changed = session != row
       guard changed || self.selected != selected else { return }

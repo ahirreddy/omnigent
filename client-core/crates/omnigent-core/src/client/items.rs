@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use omnigent_protocol::sessions::{ItemPage, SessionSnapshot};
 use omnigent_protocol::{ConversationItem, FromWire};
 
-use super::requests::{page_query, validate_identifier};
+use super::requests::{
+    malformed, page_query, session_not_found, session_path, validate_identifier,
+};
 use super::sessions::{DEFAULT_PAGE_LIMIT, SessionSummary};
 use super::{ClientCore, ClientEvent, SessionError, lock};
 use crate::decisions::Decision;
@@ -18,33 +20,24 @@ fn launch_of(summary: Option<&SessionSummary>) -> Option<SandboxLaunch> {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HistoryPage => "One page of history." {
-        pub items: Vec<ConversationItem> => "Items, oldest first, repeated ids dropped.",
-        pub next_cursor: Option<String> => "The `after` cursor for the next (older) page.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HistoryPage => "One page of conversation history." {
+        pub items: Vec<ConversationItem>, pub next_cursor: Option<String>,
     }
     #[derive(Debug, Clone, PartialEq)] pub struct ConversationPage => "A session's metadata plus its newest history." {
-        pub revision: u64 => "Increases with every conversation page this core returns.",
-        pub summary: SessionSummary => "The session's summary.",
-        pub snapshot: SessionSnapshot => "The snapshot as read (`include_items=false`, so its own `items` are empty).",
-        pub items: Vec<ConversationItem> => "The newest history, oldest first.",
-        pub next_cursor: Option<String> => "The cursor for older history.",
-        pub decisions: Vec<Decision> => "Pending decision cards, carried by this session (a card may target a child).",
+        pub revision: u64, pub summary: SessionSummary, pub snapshot: SessionSnapshot,
+        pub items: Vec<ConversationItem>, pub next_cursor: Option<String>, pub decisions: Vec<Decision>,
     }
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// One page of history, newest first on the wire and returned oldest first.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`], [`SessionError::InvalidPageLimit`] and [`SessionError::InvalidPagination`] before any request; the read errors; [`SessionError::MalformedResponse`] for an item that does not decode (it is never reported as an empty page); [`SessionError::InvalidPagination`].
     pub async fn history_page(
         &self,
         session_id: &str,
         after: Option<&str>,
         limit: u32,
     ) -> Result<HistoryPage, SessionError> {
-        let result = self.history(session_id, after, limit).await;
-        self.dispatch();
-        result
+        dispatch!(self, self.history(session_id, after, limit).await)
     }
 
     async fn history(
@@ -53,22 +46,14 @@ impl<T: HttpTransport> ClientCore<T> {
         after: Option<&str>,
         limit: u32,
     ) -> Result<HistoryPage, SessionError> {
-        validate_identifier(session_id)?;
+        let path = session_path(session_id, "/items")?;
         let query = page_query(after, limit)?;
-        let path = format!("/v1/sessions/{session_id}/items");
-        let response = match self.read(self.prepare("GET", &path, &query, None)?).await {
-            Err(SessionError::HttpStatus { status: 404 }) => {
-                return Err(SessionError::SessionNotFound {
-                    session_id: session_id.to_owned(),
-                });
-            }
-            other => other?,
-        };
-        let page = ItemPage::from_json(&response.body).map_err(|error| {
-            SessionError::MalformedResponse {
-                detail: format!("{path}: {error}"),
-            }
-        })?;
+        let response = self
+            .read(self.prepare("GET", &path, &query, None)?)
+            .await
+            .map_err(session_not_found(session_id))?;
+        let page = ItemPage::from_json(&response.body)
+            .map_err(|error| malformed(&path)(error.to_string()))?;
         let next_cursor = page
             .next_cursor(after)
             .map_err(|_| SessionError::InvalidPagination)?
@@ -84,21 +69,15 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The conversation's metadata (`include_items=false`) and its newest `limit` items.
-    /// # Errors
-    /// As [`Self::history_page`], plus the snapshot read's errors.
     pub async fn conversation_page(
         &self,
         session_id: &str,
         limit: u32,
     ) -> Result<ConversationPage, SessionError> {
-        let result = self.conversation(session_id, limit).await;
-        self.dispatch();
-        result
+        dispatch!(self, self.conversation(session_id, limit).await)
     }
 
     /// [`Self::conversation_page`] with the default page size.
-    /// # Errors
-    /// As [`Self::conversation_page`].
     pub async fn conversation_snapshot(
         &self,
         session_id: &str,

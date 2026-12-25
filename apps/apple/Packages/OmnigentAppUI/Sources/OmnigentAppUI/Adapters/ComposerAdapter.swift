@@ -121,8 +121,9 @@ enum ComposerAdapter {
     reconnect: (@MainActor () -> Void)? = nil, prompts: (@MainActor () -> [String])? = nil
   ) -> ComposerExtraActions {
     let drain = asyncAction { await composer.drainQueue(isRunning: isRunning()) }
-    let recallPrevious: (@MainActor () -> String?)? =
-      if let prompts { { prompts().last } } else { nil }
+    let recallPrevious: (@MainActor () -> String?)? = prompts.map { prompts in
+      { @MainActor in prompts().last }
+    }
     var extras = ComposerExtraActions(
       selectApprovalMode: asyncAction { await composer.selectApprovalMode($0.id) },
       editQueued: { message, text in
@@ -249,11 +250,10 @@ enum ComposerAdapter {
       ? "Session offline \u{2014} reconnect below to continue" : nil
   }
   static func configurationBusyReason(_ store: ConversationStore) -> String? {
-    switch store.header?.status {
-    case .running: "The agent is working. Wait for the reply or stop it to change these."
-    case .needsResponse: "A request is waiting for you. Answer it to change these."
-    case .idle, nil: nil
-    }
+    store.header?.status == .running
+      ? "The agent is working. Wait for the reply or stop it to change these."
+      : store.header?.status == .needsResponse
+        ? "A request is waiting for you. Answer it to change these." : nil
   }
   static func configuration(_ composer: ComposerStore, settings: OmnigentCoreFFI.SessionSettings?)
     -> ComposerConfiguration?
@@ -349,29 +349,25 @@ enum ComposerAdapter {
     let rows = panel.rows.map { row -> McpServersPanelState.Row in
       let live = row.live
       let symbol: McpServersPanelState.Symbol =
-        switch live?.status {
-        case "failed": .failed
-        case "pending": .connecting
-        case "needs-auth": .needsSignIn
-        default:
-          if row.account == .signInRequired {
-            .needsSignIn
-          } else if row.account == .unavailable {
-            .unavailable
-          } else {
-            (live.map { $0.status == "connected" } ?? (row.account == .connected))
-              ? .connected : .idle
-          }
-        }
+        live?.status == "failed"
+        ? .failed
+        : live?.status == "pending"
+          ? .connecting
+          : live?.status == "needs-auth"
+            ? .needsSignIn
+            : row.account == .signInRequired
+              ? .needsSignIn
+              : row.account == .unavailable
+                ? .unavailable
+                : (live.map { $0.status == "connected" } ?? (row.account == .connected))
+                  ? .connected : .idle
       var state = McpServersPanelState.Row(
         id: row.key, name: row.name, detail: row.description, symbol: symbol)
       if let account = row.account {
         let label =
-          switch account {
-          case .connected: "Connected"
-          case .signInRequired: "Sign-in required"
-          case .unavailable: "Not available to your account"
-          }
+          account == .connected
+          ? "Connected"
+          : account == .signInRequired ? "Sign-in required" : "Not available to your account"
         (state.account, state.accountTone) = (
           (live == nil ? "" : "Account: ") + label,
           account == .signInRequired ? .warning : .secondary
@@ -379,24 +375,15 @@ enum ComposerAdapter {
       }
       if let live {
         let label =
-          switch live.status {
-          case "connected": "Connected"
-          case "failed": "Failed"
-          case "needs-auth": "Needs sign-in"
-          case "pending": "Connecting\u{2026}"
-          case "disabled": "Disabled"
-          case "not-loaded": "Not loaded"
-          default: live.status
-          }
+          [
+            "connected": "Connected", "failed": "Failed", "needs-auth": "Needs sign-in",
+            "pending": "Connecting\u{2026}", "disabled": "Disabled", "not-loaded": "Not loaded",
+          ][live.status] ?? live.status
         state.live =
           "In this session: "
           + (live.status == "failed" ? (live.error.map { "\(label): \($0)" } ?? label) : label)
         state.liveTone =
-          switch live.status {
-          case "failed": .failure
-          case "needs-auth": .warning
-          default: .secondary
-          }
+          live.status == "failed" ? .failure : live.status == "needs-auth" ? .warning : .secondary
       }
       let liveTrouble = live.map { reconnectableMcpStatuses.contains($0.status) } ?? false
       if row.account == .signInRequired {
@@ -509,11 +496,9 @@ enum ConnectionReason {
     case .Transport(_, let message): sentence(message)
     case .HttpStatus(let status, _): "The server answered HTTP \(status)."
     case .Link(let kind, let message, _):
-      switch kind {
-      case .endOfStream, .socketClosed: "The server closed the connection."
-      case .stalled: "The server stopped responding."
-      default: sentence(message)
-      }
+      kind == .endOfStream || kind == .socketClosed
+        ? "The server closed the connection."
+        : kind == .stalled ? "The server stopped responding." : sentence(message)
     default: sentence(error.message)
     }
   }

@@ -7,7 +7,6 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 class InboxAutoSizedRow: NativeSlot {
   #if os(macOS)
     private lazy var measuredHeight = heightAnchor.constraint(equalToConstant: 1)
@@ -34,10 +33,16 @@ class InboxAutoSizedRow: NativeSlot {
     func notifyHeightChanged() { onHeightChange?() }
   #endif
   var onHeightChange: (() -> Void)?
+  static func detailColumn(_ views: [NativeView]) -> NativeStack {
+    NativeStack(
+      spacing: Theme.Spacing.small,
+      insets: .init(
+        top: 0, leading: Theme.Spacing.medium, bottom: Theme.Spacing.small,
+        trailing: Theme.Spacing.medium), views: views)
+  }
 }
 final class InboxSummaryButton: InteractiveRowButton {
-  private let face = InboxSummaryFace(frame: .zero)
-  private let tile = NativeView(frame: .zero)
+  private let (face, tile) = (InboxSummaryFace(frame: .zero), NativeView(frame: .zero))
   private let glyph = NativeIcon()
   private let initials = NativeLabel("", font: .systemFont(ofSize: 11, weight: .bold), lines: 1)
   private var contentHeight: CGFloat = 58
@@ -105,8 +110,8 @@ final class InboxSummaryButton: InteractiveRowButton {
       id: "inbox-toggle-\(item.id)",
       label: ([author].compactMap(\.self) + summary.lines).joined(separator: ", "),
       value: feed.expanded.contains(item.id)
-        ? String(localized: "Expanded") : String(localized: "Collapsed"),
-      role: .button, isElement: true, selected: isRowSelected)
+        ? String(localized: "Expanded") : String(localized: "Collapsed"), role: .button,
+      isElement: true, selected: isRowSelected)
     let id = item.id
     setCustomAccessibilityActions(
       InboxItemAction.options(for: item, actions: feed.actions).map { option in
@@ -210,11 +215,7 @@ final class InboxApprovalRowView: InboxAutoSizedRow {
     insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
   private let summary = DecisionApprovalSummaryView(frame: .zero)
   private let commands = InboxDetailCommands(frame: .zero)
-  private let column = NativeStack(
-    spacing: Theme.Spacing.small,
-    insets: .init(
-      top: 0, leading: Theme.Spacing.medium, bottom: Theme.Spacing.small,
-      trailing: Theme.Spacing.medium))
+  private lazy var column = Self.detailColumn([card, commands])
   private var row: InboxRow?
   static func inlineSummary(for item: InboxItem, environment: NativeViewContext) -> DecisionSummary?
   {
@@ -240,7 +241,6 @@ final class InboxApprovalRowView: InboxAutoSizedRow {
       card.configureAccessibility(role: .group, isElement: true)
       summary.configureAccessibility(role: .group, isElement: true)
     #endif
-    column.setViews([card, commands])
     content = column
   }
   func show(
@@ -267,9 +267,9 @@ final class InboxApprovalRowView: InboxAutoSizedRow {
     )
     let request = DecisionSummaryRow(
       card: decision, phase: item.phase,
-      context: [item.agentName, item.sessionTitle].filter { !$0.isEmpty }
-        .joined(separator: " \u{00B7} "),
-      canRespond: item.canApprove && next.actions.respond != nil, showsActions: true,
+      context: [item.agentName, item.sessionTitle].filter { !$0.isEmpty }.joined(
+        separator: " \u{00B7} "), canRespond: item.canApprove && next.actions.respond != nil,
+      showsActions: true,
       act: { [weak self] response in
         guard let row = self?.row, row.item.canApprove, let card = row.item.decision else { return }
         row.actions.respond?(card, response)
@@ -291,11 +291,7 @@ final class InboxReplyRowView: InboxAutoSizedRow {
   private let editor = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .end)
   private let notice = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
   private let commands = InboxDetailCommands(frame: .zero)
-  private let column = NativeStack(
-    spacing: Theme.Spacing.small,
-    insets: .init(
-      top: 0, leading: Theme.Spacing.medium, bottom: Theme.Spacing.small,
-      trailing: Theme.Spacing.medium))
+  private lazy var column = Self.detailColumn([full, editor, notice, commands])
   private var row: InboxRow?
   fileprivate var environment = NativeViewContext()
   #if os(macOS)
@@ -323,7 +319,6 @@ final class InboxReplyRowView: InboxAutoSizedRow {
     notice.append(glyph)
     notice.append(status, share: 1)
     (notice.isHidden, full.isHidden) = (true, true)
-    column.setViews([full, editor, notice, commands])
     content = column
     attachmentDidChange = { [weak self] attached in
       guard let self else { return }
@@ -622,8 +617,7 @@ private final class InboxReplyTextInput: NativeLayoutView {
         super.init(frame: frame, textContainer: textContainer)
         delegate = self
       }
-      @available(*, unavailable)
-      required init?(coder: NSCoder) { nil }
+      @available(*, unavailable) required init?(coder: NSCoder) { nil }
       func textViewDidChange(_ textView: UITextView) { owner?.textDidChange() }
       func textView(
         _ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String

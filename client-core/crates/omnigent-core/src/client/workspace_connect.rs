@@ -1,7 +1,9 @@
-use base64::Engine as _;
-use serde_json::Value;
+use std::collections::BTreeSet;
 
-use super::requests::validate_identifier;
+use base64::Engine as _;
+use serde_json::{Value, json};
+
+use super::requests::{malformed_detail, rejected, session_path};
 use super::{ClientCore, SessionError, lock};
 use crate::http::{HttpHeader, HttpTransport};
 
@@ -9,19 +11,36 @@ pub(super) const SERVICE: &str = "omnigent.api.workspace.v1alpha1.WorkspaceServi
 const MAX_BLOB: usize = 10 * 1024 * 1024;
 
 pub(super) fn malformed(detail: impl Into<String>) -> SessionError {
-    SessionError::MalformedResponse {
-        detail: detail.into(),
-    }
+    malformed_detail(detail)
 }
 
 pub(super) fn refused(message: impl Into<String>) -> SessionError {
-    SessionError::Rejected {
-        status: 422,
-        message: message.into(),
-    }
+    rejected(422, message)
 }
 
 impl<T: HttpTransport> ClientCore<T> {
+    pub(super) async fn workspace_capabilities(
+        &self,
+        session: &str,
+        epoch: Option<u64>,
+    ) -> Result<BTreeSet<String>, SessionError> {
+        let epoch = epoch.unwrap_or_else(|| lock(&self.state).epoch);
+        match self
+            .workspace_unary_read_at_epoch(session, "GetCapabilities", &json!({}), epoch)
+            .await
+        {
+            Ok(value) => serde_json::from_value(
+                value
+                    .get("capabilities")
+                    .cloned()
+                    .unwrap_or_else(|| json!([])),
+            )
+            .map_err(|error| malformed(format!("GetCapabilities: {error}"))),
+            Err(SessionError::HttpStatus { status: 404 | 501 }) => Ok(BTreeSet::new()),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(super) async fn workspace_unary_read(
         &self,
         session: &str,
@@ -40,8 +59,7 @@ impl<T: HttpTransport> ClientCore<T> {
         body: &Value,
         epoch: u64,
     ) -> Result<Value, SessionError> {
-        validate_identifier(session)?;
-        let path = format!("/v1/sessions/{session}/workspace/{SERVICE}/{method}");
+        let path = session_path(session, &format!("/workspace/{SERVICE}/{method}"))?;
         let mut request = self.prepare("POST", &path, &[], Some(body))?;
         if request.epoch != epoch {
             return Err(SessionError::NotConnected);
@@ -58,9 +76,8 @@ impl<T: HttpTransport> ClientCore<T> {
             }
             other => other?,
         };
-        serde_json::from_slice(&response.body).map_err(|error| SessionError::MalformedResponse {
-            detail: format!("{method}: {error}"),
-        })
+        serde_json::from_slice(&response.body)
+            .map_err(|error| malformed(format!("{method}: {error}")))
     }
 
     pub(super) async fn workspace_text_stream(
@@ -69,8 +86,7 @@ impl<T: HttpTransport> ClientCore<T> {
         method: &str,
         body: &Value,
     ) -> Result<String, SessionError> {
-        let bytes = self.workspace_stream(session, method, body, None).await?;
-        decode_text(&bytes)
+        decode_text(&self.workspace_stream(session, method, body, None).await?)
     }
 
     pub(super) async fn workspace_stream(
@@ -80,8 +96,7 @@ impl<T: HttpTransport> ClientCore<T> {
         body: &Value,
         authorized_epoch: Option<u64>,
     ) -> Result<Vec<u8>, SessionError> {
-        validate_identifier(session)?;
-        let path = format!("/v1/sessions/{session}/workspace/{SERVICE}/{method}");
+        let path = session_path(session, &format!("/workspace/{SERVICE}/{method}"))?;
         let mut prepared = self.prepare("POST", &path, &[], Some(body))?;
         if authorized_epoch.is_some_and(|epoch| epoch != prepared.epoch) {
             return Err(SessionError::NotConnected);

@@ -3,7 +3,6 @@
   import Darwin
   import OmnigentPlatform
   import os
-
   struct MacSidebarTable: NativeControlConfiguration {
     typealias Control = NSScrollView
     var quickActions = true
@@ -14,7 +13,6 @@
     let cancel: () -> Void
     var sessionInputs: MacSidebarSessionInputs?
     func makeCoordinator() -> Coordinator { Coordinator() }
-
     func makeControl(context: Context) -> NSScrollView {
       let table = MacSidebarListView()
       (
@@ -40,18 +38,15 @@
       ) = (false, true, true, table)
       return scroll
     }
-
     func refresh(_ scroll: NSScrollView, context: Context) {
       guard let table = scroll.documentView as? MacSidebarListView else { return }
       table.deleteSelection = delete
       table.cancelSelection = cancel
       context.coordinator.update(self, environment: context.environment, table: table)
     }
-
     static func releaseControl(_ scroll: NSScrollView, coordinator: Coordinator) {
       coordinator.ageTimer?.invalidate()
     }
-
     @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
       private let sectionLayouts = SidebarSectionLayouts()
       private(set) var outline = MacSidebarOutline()
@@ -65,7 +60,6 @@
       private var applying = false
       private var sessionUpdates = MacSidebarSessionUpdates()
       var ageTimer: Timer?
-
       func update(
         _ list: MacSidebarTable, environment: NativeViewContext, table: MacSidebarListView
       ) {
@@ -92,11 +86,12 @@
           guard self.outline.ids.indices.contains(index) else { return }
           if self.configureExisting(
             rowView.view(atColumn: 0) as? NSTableCellView, at: index, in: table, affected: affected)
-          { resized.insert(index) }
+          {
+            resized.insert(index)
+          }
         }
         if !resized.isEmpty { table.noteHeightOfRows(withIndexesChanged: resized) }
       }
-
       private func configureExisting(
         _ view: NSTableCellView?, at index: Int, in table: NSTableView,
         affected: MacSidebarSessionUpdates.Changes
@@ -125,7 +120,6 @@
         }
         return false
       }
-
       private func syncSelection(
         _ destination: SidebarDestination?, in table: NSTableView, shifted: Bool
       ) {
@@ -141,24 +135,22 @@
           selected.map { IndexSet(integer: $0) } ?? [], byExtendingSelection: false)
         if let selected { table.scrollRowToVisible(selected) }
       }
-
       func numberOfRows(in tableView: NSTableView) -> Int { outline.ids.count }
       func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
         outline.destinations.indices.contains(row) && outline.destinations[row] != nil
       }
-
       func tableViewSelectionDidChange(_ notification: Notification) {
         guard !applying, let table = notification.object as? NSTableView else { return }
         committedRow = table.selectedRow
         if outline.destinations.indices.contains(committedRow),
           let destination = outline.destinations[committedRow]
-        { select(destination) }
+        {
+          select(destination)
+        }
       }
-
       func tableView(
         _ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int
       ) -> String? { outline[row].title }
-
       func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int)
         -> NSView?
       {
@@ -206,13 +198,11 @@
         }
         return nil
       }
-
       private func configureHeading(_ cell: MacSidebarHeadingCell, at index: Int) {
         if let source = outline[index].heading?() {
           cell.show(source, environment: environment, fontSize: navigationFonts.badge)
         }
       }
-
       private func configureProject(_ cell: MacSidebarProjectCell, at index: Int) {
         if let folder = outline[index].projectFolder {
           cell.bind(
@@ -221,7 +211,6 @@
           ) { [weak self] id in self?.select(.project(id)) }
         }
       }
-
       private func configureNavigation(
         _ cell: MacSidebarNavigationCell, at index: Int, in table: NSTableView
       ) {
@@ -235,7 +224,6 @@
           }
         }
       }
-
       func configureSession(
         _ cell: MacSidebarSessionCell, at index: Int, in table: NSTableView,
         affected: MacSidebarSessionUpdates.Changes = .all
@@ -268,15 +256,13 @@
         }
         ageTimer?.tolerance = 5
       }
-
-      func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int)
-        -> (any NSPasteboardWriting)?
-      {
+      func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (
+        any NSPasteboardWriting
+      )? {
         let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false)
         return (cell as? MacSidebarProjectCell)?.dragWriter()
           ?? (cell as? MacSidebarSessionCell)?.dragWriter()
       }
-
       @objc func click(_ table: NSTableView) {
         let index = table.clickedRow
         guard outline.ids.indices.contains(index), outline.destinations[index] == nil,
@@ -286,14 +272,14 @@
         else { return }
         _ = cell.accessibilityPerformPress()
       }
-
       @objc func doubleClick(_ table: NSTableView) {
         if outline.ids.indices.contains(table.clickedRow),
           let destination = outline.destinations[table.clickedRow]
-        { rename([destination]) }
+        {
+          rename([destination])
+        }
       }
     }
-
     enum RowID: Hashable {
       case navigation(SidebarNavigationItem)
       case heading(String)
@@ -302,7 +288,6 @@
       case session(String)
       case noProjects, gridsHeading, paging, empty
     }
-
     struct Row {
       let id: RowID
       var destination: SidebarDestination?
@@ -317,41 +302,41 @@
       var session: (@MainActor () -> SidebarSessionSource)?
     }
   }
-
   final class MacSidebarListView: NSTableView {
     let projectActivity = MacSidebarProjectActivity()
     var deleteSelection: () -> Void = {}
     var cancelSelection: () -> Void = {}
-
     override func viewWillDraw() {
       super.viewWillDraw()
       if unsafe window?.isVisible == true { SidebarRowShownSignpost.rowsShown(numberOfRows) }
     }
-
     override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?)
       -> Bool
     {
       if responder is MacSessionFamilyButton || responder is MacSidebarHeadingButton
         || responder is MacSidebarTitleField
-      { return true }
+      {
+        return true
+      }
       if let button = responder as? NSButton,
         unsafe button.superview is MacSidebarSessionControls || button.superview is SidebarMoreView
-          || button.superview is SidebarPagingView
-          || button.superview is MacSidebarPlaceholderCell
-      { return true }
+          || button.superview is SidebarPagingView || button.superview is MacSidebarPlaceholderCell
+      {
+        return true
+      }
       return super.validateProposedFirstResponder(responder, for: event)
     }
-
     override func menu(for event: NSEvent) -> NSMenu? {
       let index = row(at: convert(event.locationInWindow, from: nil))
       if index >= 0,
         let cell = view(atColumn: 0, row: index, makeIfNecessary: false)
           as? MacSidebarNavigationCell,
         let menu = cell.button.gridMenu() ?? cell.button.gadgetMenu()
-      { return menu }
+      {
+        return menu
+      }
       return super.menu(for: event)
     }
-
     override func keyDown(with event: NSEvent) {
       guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else {
         super.keyDown(with: event)
@@ -365,7 +350,6 @@
       default: super.keyDown(with: event)
       }
     }
-
     private func step(_ direction: Int) {
       var row = selectedRow == -1 ? (direction > 0 ? 0 : numberOfRows - 1) : selectedRow + direction
       while row >= 0, row < numberOfRows {
@@ -377,7 +361,6 @@
         row += direction
       }
     }
-
     func updateRows(from old: [MacSidebarTable.RowID], to new: [MacSidebarTable.RowID]) {
       guard !old.isEmpty else {
         reloadData()
@@ -401,10 +384,9 @@
       if origin != clip.bounds.origin { clip.scroll(to: origin) }
       scrollView.reflectScrolledClipView(clip)
     }
-
-    private func scrollAnchor(in old: [MacSidebarTable.RowID], changes: NativeTableRowDiff)
-      -> (id: MacSidebarTable.RowID, offset: CGFloat)?
-    {
+    private func scrollAnchor(in old: [MacSidebarTable.RowID], changes: NativeTableRowDiff) -> (
+      id: MacSidebarTable.RowID, offset: CGFloat
+    )? {
       let visible = visibleRect
       guard visible.minY > bounds.minY, visible.height > 0 else { return nil }
       let shown = rows(in: visible)
@@ -414,7 +396,9 @@
       else { return nil }
       if let kept = (first..<min(old.count, NSMaxRange(shown))).first(where: {
         !changes.removed.contains($0)
-      }) { return (old[kept], visible.minY - rect(ofRow: kept).minY) }
+      }) {
+        return (old[kept], visible.minY - rect(ofRow: kept).minY)
+      }
       guard let range = changes.removed.rangeView.first(where: { $0.contains(first) }) else {
         return nil
       }
@@ -422,26 +406,21 @@
       return old.indices.contains(neighbor) ? (old[neighbor], 0) : nil
     }
   }
-
   struct MacSidebarOutline {
     typealias Row = MacSidebarTable.Row
     private(set) var ids: [MacSidebarTable.RowID] = []
     private(set) var destinations: [SidebarDestination?] = []
     private var sections: [(start: Int, row: @MainActor (Int) -> Row)] = []
     private var sectionAtRow: [Int] = []
-
     init(_ rows: [Row] = []) { append(rows) }
     @MainActor var rows: LazyMapCollection<Range<Int>, Row> { ids.indices.lazy.map { self[$0] } }
-
     @MainActor subscript(index: Int) -> Row {
       let section = sections[sectionAtRow[index]]
       return section.row(index - section.start)
     }
-
     mutating func append(_ rows: [Row]) {
       append(rows, id: \.id, destination: \.destination, row: { $0 })
     }
-
     mutating func append<Element>(
       _ entries: [Element], id: (Element) -> MacSidebarTable.RowID,
       destination: (Element) -> SidebarDestination?, row: @escaping @MainActor (Element) -> Row
@@ -455,7 +434,6 @@
       }
     }
   }
-
   struct MacSidebarSessionInputs: Equatable {
     var state: SidebarViewState
     var selection: SidebarDestination?
@@ -476,17 +454,14 @@
     let harness: HarnessIconStyle
     let search: String
   }
-
   struct MacSidebarSessionUpdates {
     enum Changes {
       case all, familyDisclosure
       case navigation(from: SidebarDestination?, to: SidebarDestination?)
-
       func updatingMembership(_ changed: Bool) -> Self {
         if changed, case .navigation = self { return .all }
         return self
       }
-
       @MainActor func includes(
         _ index: Int, in outline: MacSidebarOutline, cell: MacSidebarSessionCell
       ) -> Bool {
@@ -498,7 +473,6 @@
         }
       }
     }
-
     private struct Appearance: Equatable {
       let theme: OmnigentTheme
       let scheme: InterfaceScheme
@@ -518,7 +492,6 @@
     private var inputs: MacSidebarSessionInputs?
     private var appearance: Appearance?
     private(set) var closedProjectRevision = 0
-
     mutating func affected(
       _ next: MacSidebarSessionInputs?, environment: NativeViewContext, quickActions: Bool
     ) -> Changes {
@@ -540,7 +513,9 @@
         || previous.state.rowInfo != next.state.rowInfo
         || previous.actions.rowSource != next.actions.rowSource
         || previous.actions.canCreateInProject != next.actions.canCreateInProject
-      { closedProjectRevision &+= 1 }
+      {
+        closedProjectRevision &+= 1
+      }
       if previous.state.collapsedFamilies != next.state.collapsedFamilies {
         previous.state.collapsedFamilies = next.state.collapsedFamilies
         return previous == next ? .familyDisclosure : .all
@@ -550,11 +525,9 @@
       return previous == next ? .navigation(from: old, to: next.selection) : .all
     }
   }
-
   final class MacSidebarTitleField: NSTextField, NSTextFieldDelegate {
     let sessionID: String
     private var rename: InlineRename?
-
     init(sessionID: String, rename: InlineRename) {
       (self.sessionID, self.rename) = (sessionID, rename)
       super.init(frame: .zero)
@@ -568,7 +541,6 @@
       configureAccessibility(id: "session-row-rename-field", label: "Title", isElement: true)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
     func update(_ value: InlineRename) {
       guard rename != nil else { return }
       rename = value
@@ -576,7 +548,6 @@
         stringValue = value.text.wrappedValue
       }
     }
-
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       guard unsafe window != nil else { return }
@@ -589,7 +560,6 @@
         }
       }
     }
-
     func retire() {
       (rename, delegate) = (nil, nil)
       removeFromSuperview()
@@ -600,7 +570,6 @@
     func controlTextDidEndEditing(_ notification: Notification) {
       finish(text: stringValue, cancel: false)
     }
-
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool
     {
       let cancel = selector == #selector(NSResponder.cancelOperation(_:))
@@ -618,7 +587,6 @@
       }
       return true
     }
-
     private func finish(text: String, cancel: Bool) {
       guard let value = rename else { return }
       rename = nil
@@ -630,14 +598,11 @@
       }
     }
   }
-
-  @MainActor
-  enum SidebarRowShownSignpost {
+  @MainActor enum SidebarRowShownSignpost {
     private nonisolated static let logger = Logger(
       subsystem: "ai.omnigent.performance", category: "sidebar")
     private nonisolated static let signposter = OSSignposter(logger: logger)
     private static var markedRows = 0
-
     static func rowsShown(_ rows: Int) {
       guard rows >= max(1, markedRows * 2) else { return }
       markedRows = rows

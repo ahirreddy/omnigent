@@ -11,19 +11,12 @@
 
 namespace rb {
 
-Json HostStateJson(const HostState& state) {
-  Json json = Json::MakeObject();
-  json.Set("pid", state.pid);
-  json.Set("socket", state.socket);
-  json.Set("cdp_port", state.cdp_port);
-  json.Set("version", state.version);
-  json.Set("profile", state.profile);
-  json.Set("started_at", state.started_at);
-  Json encoder = Json::MakeObject();
-  encoder.Set("path", state.encoder_path);
-  encoder.Set("kind", state.encoder_kind);
-  json.Set("encoder", encoder);
-  return json;
+Json HostStateJson(const HostState& s) {
+  return Json::Object{
+      {"pid", s.pid}, {"socket", s.socket}, {"cdp_port", s.cdp_port}, {"version", s.version},
+      {"profile", s.profile}, {"started_at", s.started_at},
+      {"encoder", Json::Object{{"path", s.encoder_path}, {"kind", s.encoder_kind}}},
+  };
 }
 
 std::string Rfc3339Utc(int64_t unix_seconds) {
@@ -46,9 +39,7 @@ bool MakePrivateDirectories(const std::string& path, std::string* error) {
       *error = "cannot create " + prefix + ": " + std::strerror(errno);
       return false;
     }
-    if (slash == std::string::npos) {
-      break;
-    }
+    if (slash == std::string::npos) break;
   }
   struct stat info{};
   if (stat(path.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) {
@@ -63,9 +54,7 @@ bool MakePrivateDirectories(const std::string& path, std::string* error) {
 }
 
 int AcquireProfileLock(const std::string& profile_dir, std::string* error) {
-  if (!MakePrivateDirectories(profile_dir, error)) {
-    return -1;
-  }
+  if (!MakePrivateDirectories(profile_dir, error)) return -1;
   const std::string path = profile_dir + "/host.lock";
   const int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
   if (fd < 0) {
@@ -84,35 +73,33 @@ int AcquireProfileLock(const std::string& profile_dir, std::string* error) {
 
 bool WriteHostState(const std::string& profile_dir, const HostState& state, std::string* error) {
   const std::string path = profile_dir + "/host.json";
-  const std::string temporary = path + ".tmp." + std::to_string(getpid());
+  const std::string tmp = path + ".tmp." + std::to_string(getpid());
   const std::string text = HostStateJson(state).Dump() + "\n";
-  const int fd = open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
   if (fd < 0) {
-    *error = "cannot create " + temporary + ": " + std::strerror(errno);
+    *error = "cannot create " + tmp + ": " + std::strerror(errno);
     return false;
   }
   size_t written = 0;
   while (written < text.size()) {
-    const ssize_t count = write(fd, text.data() + written, text.size() - written);
-    if (count < 0 && errno == EINTR) {
-      continue;
-    }
-    if (count < 0) {
-      *error = "cannot write " + temporary + ": " + std::strerror(errno);
+    const ssize_t n = write(fd, text.data() + written, text.size() - written);
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0) {
+      *error = "cannot write " + tmp + ": " + std::strerror(errno);
       close(fd);
-      unlink(temporary.c_str());
+      unlink(tmp.c_str());
       return false;
     }
-    written += static_cast<size_t>(count);
+    written += static_cast<size_t>(n);
   }
   if (fsync(fd) != 0 || close(fd) != 0) {
-    *error = "cannot flush " + temporary + ": " + std::strerror(errno);
-    unlink(temporary.c_str());
+    *error = "cannot flush " + tmp + ": " + std::strerror(errno);
+    unlink(tmp.c_str());
     return false;
   }
-  if (rename(temporary.c_str(), path.c_str()) != 0) {
-    *error = "cannot rename " + temporary + " to " + path + ": " + std::strerror(errno);
-    unlink(temporary.c_str());
+  if (rename(tmp.c_str(), path.c_str()) != 0) {
+    *error = "cannot rename " + tmp + " to " + path + ": " + std::strerror(errno);
+    unlink(tmp.c_str());
     return false;
   }
   return true;

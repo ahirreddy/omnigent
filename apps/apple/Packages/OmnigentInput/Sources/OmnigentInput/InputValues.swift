@@ -30,26 +30,17 @@ nonisolated public struct InputModifiers: OptionSet, Hashable, Sendable {
 
 /// Pointer event kind matching the OWL wire protocol.
 nonisolated public enum PointerEventKind: UInt64, Hashable, Sendable {
-  case move = 1
-  case press = 2
-  case release = 3
-  case wheel = 4
-  case leave = 5
+  case move = 1, press = 2, release = 3, wheel = 4, leave = 5
 }
 
 /// Mouse button matching `cef_mouse_button_type_t`.
 nonisolated public enum PointerButton: UInt64, Hashable, Sendable {
-  case left = 0
-  case middle = 1
-  case right = 2
+  case left = 0, middle = 1, right = 2
 }
 
 /// Key event kind matching `cef_key_event_type_t`.
 nonisolated public enum KeyEventKind: UInt64, Hashable, Sendable {
-  case rawKeyDown = 0
-  case keyDown = 1
-  case keyUp = 2
-  case char = 3
+  case rawKeyDown = 0, keyDown = 1, keyUp = 2, char = 3
 }
 
 /// Pointer event in view coordinates (points, top-left origin).
@@ -68,7 +59,6 @@ nonisolated public struct PointerInput: Equatable, Sendable {
   public var deltaX: Double
   /// Vertical scroll delta in points.
   public var deltaY: Double
-
   /// Creates a pointer event.
   public init(
     kind: PointerEventKind, location: CGPoint, button: PointerButton = .left, clickCount: Int = 1,
@@ -93,7 +83,6 @@ nonisolated public struct NativeKeyInput: Equatable, Sendable {
   public var character: UInt16
   /// First unmodified UTF-16 unit.
   public var unmodifiedCharacter: UInt16
-
   /// Creates a key event.
   public init(
     kind: KeyEventKind, nativeKeyCode: UInt16, modifiers: InputModifiers = [],

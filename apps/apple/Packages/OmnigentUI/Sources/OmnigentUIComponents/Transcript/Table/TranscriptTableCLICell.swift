@@ -4,7 +4,6 @@ import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
-  import Observation
 
   final class TranscriptTableCLICell: TranscriptNativeCellView, TranscriptTableCell {
     private(set) var kind: TranscriptTableCellKind?
@@ -215,7 +214,6 @@ import OmnigentPlatform
       return (document.height + bandPadding + CLIMetrics.blockGap).rounded(.up)
     }
   }
-
   extension TranscriptTableCLICell {
     func refreshActions() {
       guard isHovered, let block, let message = block.message, let values = style.environment.values
@@ -328,7 +326,6 @@ import OmnigentPlatform
         actions.map { NativeMenuItem(title: $0.title, perform: $0.perform) })
     }
   }
-
   final class TranscriptTableCLIClusterView: TranscriptFlippedView {
     let actions = TranscriptMessageActionsView()
     private var fill = NSColor.clear
@@ -351,7 +348,6 @@ import OmnigentPlatform
       }
     }
   }
-
   extension TranscriptTableCLICell {
     func placeOverflows(_ document: CLITextDocument) {
       if overflowsDocument !== document {
@@ -379,8 +375,7 @@ import OmnigentPlatform
     }
     func removeOverflows() {
       for view in overflowViews { view.removeFromSuperview() }
-      overflowViews = []
-      overflowsDocument = nil
+      (overflowViews, overflowsDocument) = ([], nil)
     }
     // swiftlint:disable:next discouraged_optional_collection
     override func accessibilityChildren() -> [Any]? {
@@ -417,12 +412,10 @@ import OmnigentPlatform
         convert(rect.offsetBy(dx: textFrame.minX, dy: textFrame.minY), to: nil))
     }
   }
-
   final class TranscriptTableCLIFillView: TranscriptFlippedView {
     var color = NSColor.clear { didSet { if color != oldValue { setSurface(background: color) } } }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
   }
-
   final class TranscriptTableCLIDecorationsView: TranscriptFlippedView {
     private let root = CALayer()
     private(set) var shown: [CLITextDecoration] = []
@@ -430,8 +423,7 @@ import OmnigentPlatform
     init() {
       super.init(frame: .zero)
       root.isGeometryFlipped = true
-      layer = root
-      wantsLayer = true
+      (layer, wantsLayer) = (root, true)
     }
     required init?(coder: NSCoder) { nil }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -469,14 +461,20 @@ import OmnigentPlatform
         image.frame = CGRect(
           x: 0, y: drawing.topInset, width: drawing.width,
           height: max(0, drawing.size.height - drawing.topInset))
-        image.contents = drawing.surface
-        image.contentsScale = drawing.scale
+        (image.contents, image.contentsScale) = (drawing.surface, drawing.scale)
         clip.addSublayer(image)
         return clip
       }
     }
   }
-
+  extension MessageTextRasterStyle {
+    fileprivate static func clear(link: CGColor = CGColor(gray: 0, alpha: 0)) -> Self {
+      let none = CGColor(gray: 0, alpha: 0)
+      return Self(
+        codeSurface: none, codeHeader: none, separator: none, border: none, quoteBar: none,
+        link: link, codeRadius: 0)
+    }
+  }
   @MainActor final class CLIGlyphDrawings {
     static let shared = CLIGlyphDrawings()
     struct Key: Hashable {
@@ -492,17 +490,12 @@ import OmnigentPlatform
       drawings.value(for: key) {
         let text = CLITextBuilder.glyphs(
           key.glyph, lines: key.lines, color: key.color, style: key.style)
-        let clear = CGColor(gray: 0, alpha: 0)
         return MessageTextRaster.make(
           MessageTextRun(text: text, topInset: 0, links: []), width: max(key.width, 1),
-          scale: key.scale,
-          style: MessageTextRasterStyle(
-            codeSurface: clear, codeHeader: clear, separator: clear, border: clear, quoteBar: clear,
-            link: clear, codeRadius: 0))
+          scale: key.scale, style: .clear())
       }
     }
   }
-
   @MainActor final class TranscriptTableCLIStyle {
     let environment: TranscriptTableEnvironment
     let textStyle: TranscriptTableTextStyle
@@ -533,10 +526,7 @@ import OmnigentPlatform
         var style = MessageTextStyle(environment: values, code: MessageCodeFont())
         style.link = text.palette.link.color.resolved(in: values)
         palette = MessageTextPalette(style)
-        let clear = CGColor(gray: 0, alpha: 0)
-        rasterStyle = MessageTextRasterStyle(
-          codeSurface: clear, codeHeader: clear, separator: clear, border: clear, quoteBar: clear,
-          link: text.palette.link.platformColor.cgColor, codeRadius: 0)
+        rasterStyle = .clear(link: text.palette.link.platformColor.cgColor)
       }
       (self.text, self.isEnabled, rendering, layoutWidth, self.maxWidth) = (
         text, isEnabled, appearance.outputRendering, values.layoutWidth, maxWidth
@@ -575,7 +565,6 @@ import OmnigentPlatform
         raster: drawsAhead ? rasterStyle : nil)
     }
   }
-
   nonisolated final class TranscriptTableCLIRegionElement: NSAccessibilityElement {
     enum Role {
       case line(String)
@@ -616,14 +605,13 @@ import OmnigentPlatform
       return true
     }
   }
-
   final class TranscriptCLIWorkingCell: TranscriptNativeCellView, TranscriptTableCell {
     private let style: TranscriptTableCLIStyle
     private let caption = NSTextView()
     private let indicator = LoopingLayerHost()
     private var working: TranscriptTableFooter.Working?
     private let clock = TranscriptSecondClock()
-    private var observing = false
+    private let observer = TranscriptObservation()
     var kind: TranscriptTableCellKind? { .cliText(.footer) }
     init(style: TranscriptTableCLIStyle) {
       self.style = style
@@ -661,20 +649,10 @@ import OmnigentPlatform
     }
     private func refresh() {
       guard let working, let shown, let text = style.text else { return }
-      let values: NativeViewContext?
-      if isAttachedToWindow, !observing {
-        observing = true
-        values = withObservationTracking {
-          style.environment.values
-        } onChange: { [weak self] in
-          Task { @MainActor in
-            guard let self else { return }
-            self.observing = false
-            if self.isAttachedToWindow { self.refreshReportingHeight() }
-          }
-        }
-      } else {
-        values = style.environment.values
+      let values = observer.track(when: isAttachedToWindow) {
+        style.environment.values
+      } onChange: { [weak self] in
+        if let self, isAttachedToWindow { refreshReportingHeight() }
       }
       guard let values else { return }
       let line = CLIWorkingLine.line(
@@ -725,9 +703,8 @@ import OmnigentPlatform
 #else
   import UIKit
 
-  final class TranscriptCollectionCLIMessage: TranscriptNativeCellView,
-    TranscriptCollectionFlashRow, TranscriptCollectionMessageActions, UITextViewDelegate,
-    UIContextMenuInteractionDelegate
+  final class TranscriptCollectionCLIMessage: TranscriptNativeCellView, TranscriptFlashRow,
+    TranscriptCollectionMessageActions, UITextViewDelegate, UIContextMenuInteractionDelegate
   {
     let style: TranscriptCollectionTextStyle
     let textView = MessageTextSelectionView(usingTextLayoutManager: true)
@@ -796,10 +773,7 @@ import OmnigentPlatform
       showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
       if let flashView { insertSubview(flashView, aboveSubview: band) }
     }
-    func endMessageSelection() {
-      textView.selectedRange = NSRange(location: 0, length: 0)
-      if textView.isFirstResponder { textView.resignFirstResponder() }
-    }
+    func endMessageSelection() { textView.clearSelection() }
     override func didLeaveScreen() {
       super.didLeaveScreen()
       endMessageSelection()
@@ -814,23 +788,13 @@ import OmnigentPlatform
     }
     func textView(
       _ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction
-    ) -> UIAction? {
-      guard case .link(let url) = textItem.content else { return defaultAction }
-      return UIAction { [weak self] _ in self?.openLink(url) }
-    }
+    ) -> UIAction? { linkPrimaryAction(for: textItem, defaultAction: defaultAction) }
     func textView(
       _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
     ) -> UIMenu? {
-      guard let selectionDocument, range.length > 0 else { return nil }
-      let custom = selectionMenu(for: selectionDocument.messageCopyText(in: range), range: range)
-      guard !custom.isEmpty else { return nil }
-      return UIMenu(
-        children: Array(suggestedActions.prefix(1)) + [
-          UIMenu(options: .displayInline, children: custom)
-        ] + suggestedActions.dropFirst())
+      selectionEditMenu(for: range, in: selectionDocument, suggestedActions: suggestedActions)
     }
   }
-
   struct TranscriptCollectionCLIStyle: Equatable {
     struct Version: Hashable {
       let id: String
@@ -874,14 +838,12 @@ import OmnigentPlatform
       return block
     }
   }
-
   struct TranscriptCollectionCLIMessageLayout {
     let column: TranscriptTableCLIColumn
     let document: CLITextDocument
     let verticalPadding: CGFloat
     var height: CGFloat { ceil(document.height + 2 * verticalPadding + CLIMetrics.blockGap) }
   }
-
   extension TranscriptCollectionTextStyle {
     func cliMessage(_ row: TranscriptTableRow, version: Int) -> TranscriptTableCLIText? {
       guard let cli, !cli.showsVoiceOverActions, case .block(let entry) = row.content,
@@ -913,9 +875,7 @@ import OmnigentPlatform
         verticalPadding: block.kind == .prompt ? CLIMetrics.bandPadding : 0)
     }
   }
-
-  final class TranscriptCollectionCLIFooter: TranscriptNativeCellView, TranscriptCollectionFlashRow
-  {
+  final class TranscriptCollectionCLIFooter: TranscriptNativeCellView, TranscriptFlashRow {
     let style: TranscriptCollectionTextStyle
     private let label = NativeLabel()
     private var styleSerial = -1

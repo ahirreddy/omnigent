@@ -1,6 +1,5 @@
 internal import CoreGraphics
 internal import OmnigentPlatform
-
 #if os(macOS)
   internal import AppKit
 #else
@@ -10,22 +9,15 @@ final class BrowserDrawLayer: BrowserToolLayer {
   private let canvas: BrowserDesignCanvas
   private lazy var dock = BrowserDrawDock(tools: tools) { [weak self] in self?.send() }
   fileprivate var draft: NativeTextField?
-  private var origin = CGPoint.zero
-  private var following: Task<Void, Never>?
+  private var origin = CGPoint.zero, following: Task<Void, Never>?
   override init(model: BrowserTabModel) {
     canvas = BrowserDesignCanvas(tools: model.designTools)
     super.init(model: model)
     addSubviews([canvas, dock])
-    input.handlers = BrowserDesignInputHandlers(press: { [weak self] in self?.begin(at: $0) },
-      drag: { [weak self] in if let self { tools.continueMark(to: pagePoint($0)) } },
-      release: { [weak self] in if let self { tools.endMark(at: pagePoint($0)) } },
-      escape: { [weak self] in self?.cancel() },
-      scrolled: { [tools] in Task { await tools.refreshViewport() } },
-      undo: tools.undo, previousTool: tools.switchToPreviousShape)
+    input.handlers = BrowserDesignInputHandlers(press: { [weak self] in self?.begin(at: $0) }, drag: { [weak self] in if let self { tools.continueMark(to: pagePoint($0)) } }, release: { [weak self] in if let self { tools.endMark(at: pagePoint($0)) } }, escape: { [weak self] in self?.cancel() }, scrolled: { [tools] in Task { await tools.refreshViewport() } }, undo: tools.undo, previousTool: tools.switchToPreviousShape)
     state.observe { [weak self] in
       guard let self else { return }
-      input.configure(model: model, aims: !tools.isPreparing,
-        scrolls: browserValue(mac: false, touch: true), draws: true)
+      input.configure(model: model, aims: !tools.isPreparing, scrolls: browserValue(mac: false, touch: true), draws: true)
       if tools.isPreparing { removeDraft() }
       colorDraft()
     }
@@ -41,9 +33,7 @@ final class BrowserDrawLayer: BrowserToolLayer {
       }
     }
   }
-  private func pagePoint(_ point: CGPoint) -> CGPoint {
-    tools.pagePoint(point, viewWidth: bounds.width)
-  }
+  private func pagePoint(_ point: CGPoint) -> CGPoint { tools.pagePoint(point, viewWidth: bounds.width) }
   private func begin(at point: CGPoint) {
     commit()
     guard !tools.isPreparing else { return }
@@ -52,25 +42,17 @@ final class BrowserDrawLayer: BrowserToolLayer {
       return
     }
     let field = NativeTextField("Type, then Return", id: "browser.design.textMark", verbatim: false)
-    (origin, draft, field.font) = (point, field, .systemFont(ofSize: 15, weight: .semibold))
-    field.submitted = { [weak self] in self?.commit() }
-    field.escaped = { [weak self] in self?.cancel() }
-    field.ended = { [weak self, weak field] in
-      if self?.draft === field { self?.commit(returnFocus: false) }
-    }
+    (origin, draft, field.font, field.submitted, field.escaped) = (point, field, .systemFont(ofSize: 15, weight: .semibold), { [weak self] in self?.commit() }, { [weak self] in self?.cancel() })
+    field.ended = { [weak self, weak field] in if self?.draft === field { self?.commit(returnFocus: false) } }
     addSubview(field)
     positionDraft()
     colorDraft()
     field.focus()
   }
-  private func colorDraft() {
-    draft?.textField.textColor = NativeColor(cgColor: (tools.colors[.text] ?? .red).cgColor)
-  }
+  private func colorDraft() { draft?.textField.textColor = NativeColor(cgColor: (tools.colors[.text] ?? .red).cgColor) }
   private func positionDraft() {
-    let (height, width): (CGFloat, CGFloat) = (
-      browserValue(mac: 26, touch: 44), min(220, bounds.width))
-    draft?.place(x: min(origin.x, bounds.width - width),
-      y: max(0, min(bounds.height - height, origin.y - 12)), width: width, height: height)
+    let (height, width): (CGFloat, CGFloat) = (browserValue(mac: 26, touch: 44), min(220, bounds.width))
+    draft?.place(x: min(origin.x, bounds.width - width), y: max(0, min(bounds.height - height, origin.y - 12)), width: width, height: height)
   }
   private func removeDraft(returnFocus: Bool = false) {
     guard let field = draft else { return }
@@ -83,9 +65,7 @@ final class BrowserDrawLayer: BrowserToolLayer {
     tools.addText(draft.value, at: pagePoint(origin))
     removeDraft(returnFocus: returnFocus)
   }
-  private func cancel() {
-    if draft == nil { tools.close() } else { removeDraft(returnFocus: true) }
-  }
+  private func cancel() { if draft == nil { tools.close() } else { removeDraft(returnFocus: true) } }
   fileprivate func send() {
     commit()
     Task { [tools] in await tools.sendDrawing() }
@@ -93,16 +73,12 @@ final class BrowserDrawLayer: BrowserToolLayer {
   override func arrange(in rect: CGRect) {
     input.place(in: rect)
     canvas.place(in: rect)
-    let size = dock.contentSizeThatFits(width: max(0, rect.width - 24))
-    dock.place(x: floor(rect.midX - size.width / 2),
-      y: isCompactWidth ? max(0, rect.height - size.height - 12) : 12, width: size.width,
-      height: size.height)
+    placeCentered(dock, in: rect, inset: 24) { isCompactWidth ? max(0, rect.height - $0.height - 12) : 12 }
     positionDraft()
   }
 }
 final class BrowserDesignCanvas: NativeLayoutView {
-  private let tools: BrowserDesignTools
-  private let observation = NativeObservation()
+  private let tools: BrowserDesignTools, observation = NativeObservation()
   init(tools: BrowserDesignTools) {
     self.tools = tools
     super.init(frame: .zero)
@@ -117,32 +93,18 @@ final class BrowserDesignCanvas: NativeLayoutView {
     guard let drawing = currentCGContext(), bounds.width > 0 else { return }
     drawing.saveGState()
     defer { drawing.restoreGState() }
-    drawing.concatenate(
-      tools.shownViewport(viewWidth: bounds.width).transform(toWidth: bounds.width))
+    drawing.concatenate(tools.shownViewport(viewWidth: bounds.width).transform(toWidth: bounds.width))
     BrowserDesignMarkDrawing.draw(tools.marks, in: drawing)
     if let mark = tools.drawing { BrowserDesignMarkDrawing.draw([mark], in: drawing) }
   }
 }
 final class BrowserDrawDock: BrowserDesignBar {
-  private let tools: BrowserDesignTools
-  private let observation = NativeObservation()
-  private let shapes = NativeSegmentsBase()
-  private let swatch = BrowserDesignSwatch()
-  private let palette = NativePopover()
-  private let undo = NativeButton.plain(
-    "Undo", symbol: "arrow.uturn.backward", id: "browser.design.undo")
-  private let note = NativeTextField(
-    "Add a note for the agent", id: "browser.design.note", verbatim: false)
-  private let send = NativeButton.bordered(
-    "Send to Agent", role: .primary, id: "browser.design.send")
-  private let close: NativeButton
+  private let tools: BrowserDesignTools, observation = NativeObservation(), shapes = NativeSegmentsBase(), swatch = BrowserDesignSwatch(), palette = NativePopover(), undo = NativeButton.plain("Undo", symbol: "arrow.uturn.backward", id: "browser.design.undo"), note = NativeTextField("Add a note for the agent", id: "browser.design.note", verbatim: false), send = NativeButton.bordered("Send to Agent", role: .primary, id: "browser.design.send"), close: NativeButton
   init(tools: BrowserDesignTools, send perform: @escaping @MainActor () -> Void) {
     (self.tools, close) = (tools, Self.closeButton(.draw, close: tools.close))
     super.init(content: nil)
     shapes.identify("browser.design.shape", label: "Shape")
-    shapes.configureSymbolSegments(
-      BrowserDesignMarkKind.allCases.map { ($0.systemImage, $0.title) }, target: self,
-      action: #selector(selectShape))
+    shapes.configureSymbolSegments(BrowserDesignMarkKind.allCases.map { ($0.systemImage, $0.title) }, target: self, action: #selector(selectShape))
     swatch.button.onPress = { [weak self] in
       guard let self else { return }
       let colors = BrowserDesignPalette(selection: tools.color) { [weak self] in
@@ -151,10 +113,10 @@ final class BrowserDrawDock: BrowserDesignBar {
       }
       palette.toggle({ colors }, size: colors.intrinsicContentSize, from: swatch)
     }
-    (undo.onPress, send.onPress, note.escaped) = (tools.undo, perform, tools.close)
+    undo.onPress = { tools.undo() }
+    send.onPress = { perform() }
+    (note.escaped, note.changed, note.submitted) = (tools.close, { tools.note = $0 }, { if tools.drawingBlocked == nil { perform() } })
     undo.setHelp("Undo the last mark")
-    note.changed = { tools.note = $0 }
-    note.submitted = { if tools.drawingBlocked == nil { perform() } }
     contentView.addSubviews([shapes, swatch, undo, note, send, close])
     attachmentDidChange = { [weak self] in if !$0 { self?.palette.close(animated: false) } }
     observation.observe { [weak self] in self?.apply() }
@@ -166,8 +128,7 @@ final class BrowserDrawDock: BrowserDesignBar {
   private func apply() {
     shapes.chosenSegment = BrowserDesignMarkKind.allCases.firstIndex(of: tools.shape) ?? 0
     swatch.show(tools.color, label: "Color for \(tools.shape.title): \(tools.color.title)")
-    (undo.isEnabled, note.value, note.isEnabled, send.isEnabled) = (
-      tools.undoBlocked == nil, tools.note, !tools.isPreparing, tools.drawingBlocked == nil)
+    (undo.isEnabled, note.value, note.isEnabled, send.isEnabled) = (tools.undoBlocked == nil, tools.note, !tools.isPreparing, tools.drawingBlocked == nil)
     send.setTitle(tools.isPreparing ? "Capturing…" : "Send to Agent")
     send.setHelp(tools.drawingBlocked ?? "Send the marked-up page to the session's agent")
     requestLayout()
@@ -176,23 +137,19 @@ final class BrowserDrawDock: BrowserDesignBar {
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let maxWidth: CGFloat = browserValue(mac: 580, touch: 690)
     let width = min(limit.width ?? maxWidth, maxWidth)
-    let small = isCompactWidth || width < browserValue(mac: 470, touch: 560)
-    return CGSize(width: width,
-      height: small ? browserValue(mac: 82, touch: 112) : browserValue(mac: 42, touch: 56))
+    return CGSize(width: width, height: (isCompactWidth || width < browserValue(mac: 470, touch: 560)) ? browserValue(mac: 82, touch: 112) : browserValue(mac: 42, touch: 56))
   }
   override func arrange(in rect: CGRect) {
     super.arrange(in: rect)
-    let (rtl, small) = (isLayoutRightToLeft, compact)
-    let (side, closeWidth, height, gap): (CGFloat, CGFloat, CGFloat, CGFloat) = (
-      browserValue(mac: 26, touch: 42), browserValue(mac: 26, touch: 50),
-      browserValue(mac: 28, touch: 44), small ? 4 : 8)
+    let small = compact
+    let (side, closeWidth): (CGFloat, CGFloat) = (browserValue(mac: 26, touch: 42), browserValue(mac: 26, touch: 50))
+    let (height, gap): (CGFloat, CGFloat) = (browserValue(mac: 28, touch: 44), small ? 4 : 8)
     let width = max(0, rect.width - 24)
-    let shape = max(
-      0, min(browserValue(mac: 142, touch: 172), width - side * 2 - closeWidth - gap * 3))
+    let shape = max(0, min(browserValue(mac: 142, touch: 172), width - side * 2 - closeWidth - gap * 3))
     let sendWidth = min(width * 0.55, max(108, ceil(send.intrinsicContentSize.width) + 6))
     var (offset, top): (CGFloat, CGFloat) = (12, small ? 8 : floor((rect.height - height) / 2))
     func item(_ child: NativeView, _ span: CGFloat) {
-      child.place(x: rtl ? rect.width - offset - span : offset, y: top, width: span, height: height)
+      child.place(x: leadingX(in: rect, offset: offset, width: span), y: top, width: span, height: height)
       offset += span + gap
     }
     item(shapes, shape)
@@ -203,16 +160,14 @@ final class BrowserDrawDock: BrowserDesignBar {
       item(close, closeWidth)
       (offset, top) = (12, rect.height - height - 8)
     }
-    let reserve = small ? 0 : closeWidth + gap
-    item(note, max(0, rect.width - offset - 12 - sendWidth - gap - reserve))
+    item(note, max(0, rect.width - offset - 12 - sendWidth - gap - (small ? 0 : closeWidth + gap)))
     item(send, sendWidth)
     if !small { item(close, closeWidth) }
   }
 }
 final class BrowserDesignSwatch: NativeLayoutView {
   let button = NativeButton.plain("")
-  private let fill = NativeView()
-  private let ring = NativeView()
+  private let fill = NativeView(), ring = NativeView()
   init() {
     super.init(frame: .zero)
     fill.setInteractionEnabled(false)
@@ -221,9 +176,7 @@ final class BrowserDesignSwatch: NativeLayoutView {
   }
   func show(_ color: BrowserDesignMarkColor, label: String, selected: Bool = false) {
     ring.isHidden = !selected
-    fill.setSurface(
-      background: NativeColor(cgColor: color.cgColor), border: .separator, borderWidth: 1,
-      cornerRadius: 8)
+    fill.setSurface(background: NativeColor(cgColor: color.cgColor), border: .separator, borderWidth: 1, cornerRadius: 8)
     ring.setSurface(border: .controlAccent, borderWidth: 2, cornerRadius: 12)
     button.configureAccessibility(label: label, selected: selected)
     button.setToolTip(label)
@@ -235,8 +188,7 @@ final class BrowserDesignSwatch: NativeLayoutView {
   }
 }
 final class BrowserDesignPalette: NativeLayoutView {
-  private let row = NativeStack(.horizontal, spacing: 4, insets: ContentInsets(8), alignment: .fill)
-  private let side: CGFloat = browserValue(mac: 26, touch: 36)
+  private let row = NativeStack(.horizontal, spacing: 4, insets: ContentInsets(8), alignment: .fill), side: CGFloat = browserValue(mac: 26, touch: 36)
   init(selection: BrowserDesignMarkColor, choose: @escaping (BrowserDesignMarkColor) -> Void) {
     super.init(frame: .zero)
     addSubview(row)
@@ -247,26 +199,16 @@ final class BrowserDesignPalette: NativeLayoutView {
       row.append(swatch, fixed: side)
     }
   }
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    CGSize(
-      width: 12 + CGFloat(BrowserDesignMarkColor.allCases.count) * (side + 4), height: 16 + side)
-  }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize { CGSize(width: 12 + CGFloat(BrowserDesignMarkColor.allCases.count) * (side + 4), height: 16 + side) }
 }
 struct BrowserDesignInputHandlers {
-  var move: (CGPoint) -> Void = { _ in }
-  var press: (CGPoint) -> Void = { _ in }
-  var drag: (CGPoint) -> Void = { _ in }
-  var release: (CGPoint) -> Void = { _ in }
-  var escape: () -> Void = {}
-  var scrolled: () -> Void = {}
-  var undo: () -> Void = {}
-  var previousTool: () -> Void = {}
+  var move: (CGPoint) -> Void = { _ in }, press: (CGPoint) -> Void = { _ in }, drag: (CGPoint) -> Void = { _ in }, release: (CGPoint) -> Void = { _ in }
+  var escape: () -> Void = {}, scrolled: () -> Void = {}, undo: () -> Void = {}, previousTool: () -> Void = {}
 }
 #if os(macOS)
   extension BrowserDrawLayer {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-      if draft != nil, event.charactersIgnoringModifiers == "\r",
-        event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command {
+      if draft != nil, event.charactersIgnoringModifiers == "\r", event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command {
         send()
         return true
       }
@@ -275,26 +217,21 @@ struct BrowserDesignInputHandlers {
   }
   typealias BrowserDesignInputLayer = BrowserDesignInputView
   final class BrowserDesignInputView: NSView {
-    var handlers = BrowserDesignInputHandlers()
-    var cursor = NSCursor.crosshair
-    weak var scrollTarget: NSView?
-    weak var pageKeyboard: NSView?
+    var handlers = BrowserDesignInputHandlers(), cursor = NSCursor.crosshair
+    weak var scrollTarget, pageKeyboard: NSView?
     private var tracking: NSTrackingArea?
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     func configure(model: BrowserTabModel, aims: Bool, scrolls: Bool, draws: Bool = false) {
-      (scrollTarget, pageKeyboard) = (
-        scrolls ? model.tab?.platformView : nil, model.tab?.keyboardView)
+      (scrollTarget, pageKeyboard) = (scrolls ? model.tab?.platformView : nil, model.tab?.keyboardView)
       let next: NSCursor = aims ? .crosshair : .arrow
       if cursor != next {
         cursor = next
         window?.invalidateCursorRects(for: self)
       }
     }
-    func releaseFocus() {
-      if let window, window.firstResponder === self { window.makeFirstResponder(pageKeyboard) }
-    }
+    func releaseFocus() { if let window, window.firstResponder === self { window.makeFirstResponder(pageKeyboard) } }
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       window?.makeFirstResponder(self)
@@ -302,9 +239,7 @@ struct BrowserDesignInputHandlers {
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
       if let tracking { removeTrackingArea(tracking) }
-      let area = NSTrackingArea(
-        rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect, .cursorUpdate],
-        owner: self)
+      let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect, .cursorUpdate], owner: self)
       addTrackingArea(area)
       tracking = area
     }
@@ -331,36 +266,24 @@ struct BrowserDesignInputHandlers {
   }
 #else
   extension BrowserDrawLayer {
-    override var keyCommands: [UIKeyCommand]? {
+    override var keyCommands: [UIKeyCommand] {
       let base = super.keyCommands ?? []
-      guard draft != nil else { return base }
-      return [UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(sendFromKey))]
-        + base
+      return draft == nil ? base : [UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(sendFromKey))] + base
     }
     @objc private func sendFromKey() { send() }
   }
   typealias BrowserDesignInputLayer = BrowserDesignTouchView
   final class BrowserDesignTouchView: UIView, UIPencilInteractionDelegate {
-    var handlers = BrowserDesignInputHandlers()
-    var scrolls = false
-    var draws = false
+    var handlers = BrowserDesignInputHandlers(), scrolls = false, draws = false
     weak var page: UIView?
-    private let tapRecognizer = UITapGestureRecognizer()
-    private let aimRecognizer = UIPanGestureRecognizer()
-    private let scrollRecognizer = UIPanGestureRecognizer()
-    private let hoverRecognizer = UIHoverGestureRecognizer()
+    private let tapRecognizer = UITapGestureRecognizer(), aimRecognizer = UIPanGestureRecognizer(), scrollRecognizer = UIPanGestureRecognizer(), hoverRecognizer = UIHoverGestureRecognizer()
     private var lastAim: CGPoint?
     override init(frame: CGRect) {
       super.init(frame: frame)
-      (backgroundColor, isMultipleTouchEnabled) = (.clear, true)
-      tapRecognizer.addTarget(self, action: #selector(tapped(_:)))
-      aimRecognizer.addTarget(self, action: #selector(aimed(_:)))
-      aimRecognizer.maximumNumberOfTouches = 1
-      scrollRecognizer.addTarget(self, action: #selector(scrolled(_:)))
-      scrollRecognizer.allowedScrollTypesMask = .all
-      hoverRecognizer.addTarget(self, action: #selector(hovered(_:)))
-      for recognizer in [tapRecognizer, aimRecognizer, scrollRecognizer, hoverRecognizer] {
-        addGestureRecognizer(recognizer)
+      (backgroundColor, isMultipleTouchEnabled, aimRecognizer.maximumNumberOfTouches, scrollRecognizer.allowedScrollTypesMask) = (.clear, true, 1, .all)
+      [(tapRecognizer, #selector(tapped(_:))), (aimRecognizer, #selector(aimed(_:))), (scrollRecognizer, #selector(scrolled(_:))), (hoverRecognizer, #selector(hovered(_:)))].forEach {
+        $0.addTarget(self, action: $1)
+        addGestureRecognizer($0)
       }
       addInteraction(UIPencilInteraction(delegate: self))
     }
@@ -377,17 +300,12 @@ struct BrowserDesignInputHandlers {
     }
     var pencilOnly: Bool { draws && UIPencilInteraction.prefersPencilOnlyDrawing }
     func applyTouchTypes() {
-      aimRecognizer.allowedTouchTypes = Self.types(
-        pencilOnly ? [.pencil] : [.direct, .pencil, .indirectPointer])
-      scrollRecognizer.allowedTouchTypes = Self.types(
-        pencilOnly ? [.direct] : [.direct, .indirectPointer])
-      (scrollRecognizer.minimumNumberOfTouches, scrollRecognizer.isEnabled) = (
-        pencilOnly ? 1 : 2, scrolls || pencilOnly)
+      aimRecognizer.allowedTouchTypes = Self.types(pencilOnly ? [.pencil] : [.direct, .pencil, .indirectPointer])
+      scrollRecognizer.allowedTouchTypes = Self.types(pencilOnly ? [.direct] : [.direct, .indirectPointer])
+      (scrollRecognizer.minimumNumberOfTouches, scrollRecognizer.isEnabled) = (pencilOnly ? 1 : 2, scrolls || pencilOnly)
     }
     // swiftlint:disable legacy_objc_type
-    private static func types(_ kinds: [UITouch.TouchType]) -> [NSNumber] {
-      kinds.map { NSNumber(value: $0.rawValue) }
-    }
+    private static func types(_ kinds: [UITouch.TouchType]) -> [NSNumber] { kinds.map { NSNumber(value: $0.rawValue) } }
     // swiftlint:enable legacy_objc_type
     @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
       guard recognizer.state == .ended else { return }
@@ -397,8 +315,7 @@ struct BrowserDesignInputHandlers {
     }
     @objc private func aimed(_ recognizer: UIPanGestureRecognizer) {
       let (point, translation) = (recognizer.location(in: self), recognizer.translation(in: self))
-      let target = recognizer.state == .began
-        ? CGPoint(x: point.x - translation.x, y: point.y - translation.y) : point
+      let target = recognizer.state == .began ? CGPoint(x: point.x - translation.x, y: point.y - translation.y) : point
       switch (recognizer.state, draws) {
       case (.began, true): handlers.press(target)
       case (.changed, true): handlers.drag(target)
@@ -415,26 +332,14 @@ struct BrowserDesignInputHandlers {
       recognizer.setTranslation(.zero, in: self)
       guard let scrollView = pageScrollView else { return }
       let inset = scrollView.adjustedContentInset
-      let maxX = scrollView.contentSize.width - scrollView.bounds.width + inset.right
-      let maxY = scrollView.contentSize.height - scrollView.bounds.height + inset.bottom
-      scrollView.setContentOffset(CGPoint(
-          x: min(max(scrollView.contentOffset.x - delta.x, -inset.left), max(maxX, -inset.left)),
-          y: min(max(scrollView.contentOffset.y - delta.y, -inset.top), max(maxY, -inset.top))),
-        animated: false)
+      let (maxX, maxY) = (scrollView.contentSize.width - scrollView.bounds.width + inset.right, scrollView.contentSize.height - scrollView.bounds.height + inset.bottom)
+      scrollView.setContentOffset(CGPoint(x: min(max(scrollView.contentOffset.x - delta.x, -inset.left), max(maxX, -inset.left)), y: min(max(scrollView.contentOffset.y - delta.y, -inset.top), max(maxY, -inset.top))), animated: false)
       handlers.scrolled()
       if !draws { handlers.move(recognizer.location(in: self)) }
     }
-    @objc private func hovered(_ recognizer: UIHoverGestureRecognizer) {
-      if recognizer.state == .began || recognizer.state == .changed {
-        handlers.move(recognizer.location(in: self))
-      }
-    }
-    var pageScrollView: UIScrollView? {
-      guard let page else { return nil }
-      return (page as? UIScrollView) ?? page.subviews.lazy.compactMap { $0 as? UIScrollView }.first
-    }
-    func pencilInteraction(
-      _ interaction: UIPencilInteraction, didReceiveTap _: UIPencilInteraction.Tap) {
+    @objc private func hovered(_ recognizer: UIHoverGestureRecognizer) { if recognizer.state == .began || recognizer.state == .changed { handlers.move(recognizer.location(in: self)) } }
+    var pageScrollView: UIScrollView? { page.flatMap { ($0 as? UIScrollView) ?? $0.subviews.lazy.compactMap { $0 as? UIScrollView }.first } }
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap _: UIPencilInteraction.Tap) {
       switch UIPencilInteraction.preferredTapAction {
       case .switchEraser: handlers.undo()
       case .switchPrevious: handlers.previousTool()
@@ -442,9 +347,7 @@ struct BrowserDesignInputHandlers {
       }
     }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-      if presses.contains(where: { $0.key?.keyCode == .keyboardEscape }) {
-        handlers.escape()
-      } else { super.pressesBegan(presses, with: event) }
+      if presses.contains(where: { $0.key?.keyCode == .keyboardEscape }) { handlers.escape() } else { super.pressesBegan(presses, with: event) }
     }
   }
 #endif

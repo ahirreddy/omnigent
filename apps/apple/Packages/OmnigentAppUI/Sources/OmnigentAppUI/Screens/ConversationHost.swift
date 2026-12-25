@@ -64,7 +64,27 @@ final class ConversationHost: NativeSlot {
       guard let self, attached != visible else { return }
       attached = visible
       if visible {
-        observeSession()
+        let (store, composer) = (self.input.conversation, self.input.conversation.composer)
+        var initial = true
+        running.bind(
+          { store.isRunning },
+          update: { isRunning in
+            if !initial { Task { await composer.drainQueue(isRunning: isRunning) } }
+            initial = false
+          })
+        configuration.bind(
+          { composer.configurationLoadID },
+          update: { [weak self] _ in
+            self?.settings?.cancel()
+            self?.settings = Task {
+              await composer.loadConfiguration()
+              guard !Task.isCancelled else { return }
+              if let agentID = composer.configuration?.agentId {
+                await store.loadAgentInfo(agentID: agentID)
+              }
+              if !Task.isCancelled { await composer.loadSkills() }
+            }
+          })
         refresh()
       } else {
         configuration.cancel()
@@ -104,18 +124,14 @@ final class ConversationHost: NativeSlot {
     composer.searchMentions = chat.workspace.map(ConversationContainer.mentionSearch)
     SessionToolsAdapter.watchForks(store, routes: chat.toolRoutes)
     tasks.update(chat, in: context)
-    submission.bind {
-      store.isRunning
-    } update: { [weak self] running in
-      let work: (@MainActor (Bool) async -> Void)? =
-        if running { { _ in await composer.watchRunningSubmissionModes() } } else { nil }
-      self?.modes.update(work, attached: running, in: context)
-    }
-    terminal.bind {
-      chat.terminals?.terminals.harness
-    } update: { _ in
-      chat.attachHarness()
-    }
+    submission.bind(
+      { store.isRunning },
+      update: { [weak self] running in
+        let work: (@MainActor (Bool) async -> Void)? =
+          if running { { _ in await composer.watchRunningSubmissionModes() } } else { nil }
+        self?.modes.update(work, attached: running, in: context)
+      })
+    terminal.bind({ chat.terminals?.terminals.harness }, update: { _ in chat.attachHarness() })
     prLinks.bind { [panel = chat.panel] () -> Bool in
       guard let panel, panel.referenceInfo == nil else { return false }
       if ComposerAdapter.quickAnswer(store)?.answer.contains("#") == true { return true }
@@ -160,61 +176,35 @@ final class ConversationHost: NativeSlot {
       return (chat.screen(state), local, state.terminalAvailable, chat.composerWatch)
     } deliver: { [weak self] screen, local, available, watchComposer in
       guard let self else { return }
-      observeQueue(chat, terminalAvailable: available, in: local)
+      queueChanges.bind(
+        { () -> QueueRead? in
+          guard !local.isTabContentHidden,
+            !(available && local.offersTerminalView && chat.modeRoute.mode == .terminal),
+            chat.conversation.composer.tracksNativeQueue,
+            chat.connectionHealth?.reachability.isDisrupted != true
+          else { return nil }
+          return QueueRead(
+            owner: ObjectIdentifier(chat.conversation), running: chat.conversation.isRunning,
+            waiting: chat.conversation.composer.nativeQueue?.items.isEmpty == false,
+            reconnections: chat.connectionHealth?.reconnections ?? 0)
+        },
+        update: { [weak self] read in
+          guard let self, activeQueue != read else { return }
+          let previous = activeQueue
+          activeQueue = read
+          queueWatch.update(nil, attached: false, in: local)
+          guard let read else { return }
+          let queueChanged =
+            previous?.owner == read.owner && previous?.reconnections == read.reconnections
+            && previous?.waiting != read.waiting
+          queueWatch.update(
+            { resumed in
+              if resumed || !queueChanged { await chat.conversation.composer.refreshNativeQueue() }
+              await chat.watchNativeQueue(chat.local.legacyQueue)
+            }, attached: true, in: local)
+        })
       watch.update(watchComposer, attached: true, in: local)
       body.mount(screen, in: local)
-    }
-  }
-  private func observeQueue(
-    _ chat: ConversationContainer, terminalAvailable: Bool, in context: NativeViewContext
-  ) {
-    queueChanges.bind { () -> QueueRead? in
-      guard !context.isTabContentHidden,
-        !(terminalAvailable && context.offersTerminalView && chat.modeRoute.mode == .terminal),
-        chat.conversation.composer.tracksNativeQueue,
-        chat.connectionHealth?.reachability.isDisrupted != true
-      else { return nil }
-      return QueueRead(
-        owner: ObjectIdentifier(chat.conversation), running: chat.conversation.isRunning,
-        waiting: chat.conversation.composer.nativeQueue?.items.isEmpty == false,
-        reconnections: chat.connectionHealth?.reconnections ?? 0)
-    } update: { [weak self] read in
-      guard let self, activeQueue != read else { return }
-      let previous = activeQueue
-      activeQueue = read
-      queueWatch.update(nil, attached: false, in: context)
-      guard let read else { return }
-      let queueChanged =
-        previous?.owner == read.owner && previous?.reconnections == read.reconnections
-        && previous?.waiting != read.waiting
-      queueWatch.update(
-        { resumed in
-          if resumed || !queueChanged { await chat.conversation.composer.refreshNativeQueue() }
-          await chat.watchNativeQueue(chat.local.legacyQueue)
-        }, attached: true, in: context)
-    }
-  }
-  private func observeSession() {
-    let (store, composer) = (input.conversation, input.conversation.composer)
-    var initial = true
-    running.bind {
-      store.isRunning
-    } update: { isRunning in
-      if !initial { Task { await composer.drainQueue(isRunning: isRunning) } }
-      initial = false
-    }
-    configuration.bind {
-      composer.configurationLoadID
-    } update: { [weak self] _ in
-      self?.settings?.cancel()
-      self?.settings = Task {
-        await composer.loadConfiguration()
-        guard !Task.isCancelled else { return }
-        if let agentID = composer.configuration?.agentId {
-          await store.loadAgentInfo(agentID: agentID)
-        }
-        if !Task.isCancelled { await composer.loadSkills() }
-      }
     }
   }
   private func stop() {
@@ -369,22 +359,19 @@ private final class HarnessPane: NativeSlot {
     in context: NativeViewContext
   ) {
     let next: TerminalSurfaceController? =
-      switch key {
-      case .agent: input.surface
-      case .shell(let id): controller ?? input.attachShell(id)
-      }
+      if case .shell(let id) = key { controller ?? input.attachShell(id) } else { input.surface }
     if next !== controller || content == nil {
       controller = next
       focus.cancel()
       if let next {
         content = SessionTerminalView(controller: next, opener: input.opener)
         var initial = true
-        focus.bind {
-          next.hasKeyboardFocus
-        } update: { [weak split = input.split] hasFocus in
-          if !initial, hasFocus { split?.focus(key) }
-          initial = false
-        }
+        focus.bind(
+          { next.hasKeyboardFocus },
+          update: { [weak split = input.split] hasFocus in
+            if !initial, hasFocus { split?.focus(key) }
+            initial = false
+          })
       } else {
         let label = contentCaption("Terminal Unavailable", symbol: "apple.terminal", in: context)
         if key == .agent { label.identify("terminal-split-agent-unavailable") }
@@ -406,17 +393,33 @@ struct ClaudeTerminalQueue: Equatable {
       ScreenLine($0, faint: &faint)
     }
     let lines = rendered.map(\.text)
+    let hintText = "ctrl+x ctrl+s to send now"
     guard let bottom = Self.lastRule(in: lines[...]),
       let top = Self.lastRule(in: lines[..<bottom.lowerBound]),
       lines[top].elementsEqual(lines[bottom]),
-      let hint = Self.actionHintStart(in: lines[..<top.lowerBound])
+      let latestPrompt = lines[..<top.lowerBound].lastIndex(where: { $0.hasPrefix("❯") }),
+      let hint = lines[(latestPrompt + 1)..<top.lowerBound].indices.last(where: { index in
+        let first = lines[index]
+        guard !first.isEmpty, hintText.hasPrefix(first) else { return false }
+        return Self.displayEnd(
+          of: hintText, in: lines[index..<top.lowerBound].prefix { !$0.isEmpty })
+          != nil
+      })
     else {
       (ids, canSubmit) = ([], false)
       return
     }
     let editor = top.upperBound..<bottom.lowerBound
     let prompt = lines[editor].filter { !$0.isEmpty }
-    let empty = prompt == ["❯"] || Self.isPlaceholder(prompt, in: rendered[editor])
+    let placeholder = "❯ Press up to edit queued messages"
+    let firstLine = prompt.first?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
+    let isPlaceholder =
+      ((prompt.count == 1 && firstLine.hasPrefix("❯ Press up") && firstLine.hasSuffix("…")
+        && placeholder.hasPrefix(firstLine.dropLast()))
+        || Self.displayEnd(of: placeholder, in: prompt) == prompt.endIndex)
+      && ["", "❯", "P", "❯P"].contains(
+        rendered[editor].map(\.regular).joined().filter { !$0.isWhitespace })
+    let empty = prompt == ["❯"] || isPlaceholder
     var (remaining, matches) = (lines[..<hint], [String]())
     for row in pending.reversed() {
       while remaining.last?.isEmpty == true { remaining = remaining.dropLast() }
@@ -450,27 +453,6 @@ struct ClaudeTerminalQueue: Equatable {
       text.append(contentsOf: line[start...])
       if !faint { regular.append(contentsOf: line[start...]) }
       text = text.trimmingCharacters(in: .whitespaces)
-    }
-  }
-  private static func isPlaceholder(_ prompt: [String], in rows: ArraySlice<ScreenLine>) -> Bool {
-    let placeholder = "❯ Press up to edit queued messages"
-    let line = prompt.first?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
-    let clipped =
-      prompt.count == 1 && line.hasPrefix("❯ Press up") && line.hasSuffix("…")
-      && placeholder.hasPrefix(line.dropLast())
-    guard clipped || displayEnd(of: placeholder, in: prompt) == prompt.endIndex else {
-      return false
-    }
-    let regular = rows.map(\.regular).joined().filter { !$0.isWhitespace }
-    return ["", "❯", "P", "❯P"].contains(regular)
-  }
-  private static func actionHintStart(in lines: ArraySlice<String>) -> Int? {
-    let hint = "ctrl+x ctrl+s to send now"
-    guard let latestPrompt = lines.lastIndex(where: { $0.hasPrefix("❯") }) else { return nil }
-    return lines[(latestPrompt + 1)...].indices.last { index in
-      let first = lines[index]
-      guard !first.isEmpty, hint.hasPrefix(first) else { return false }
-      return displayEnd(of: hint, in: lines[index...].prefix { !$0.isEmpty }) != nil
     }
   }
   private static func displayEnd<Lines: Collection>(of text: String, in lines: Lines) -> Lines
@@ -528,7 +510,25 @@ extension ConversationContainer {
     let action =
       queue.scope == "pending"
       ? terminalSubmission(local.legacyQueue) : (all ? queue.items.first?.action : input.action)
-    let reason = submissionBlocker(queue, input: input, action: action)
+    let reason: String? = {
+      if let reason = ComposerAdapter.availability(conversation).reason { return reason }
+      if composer.nativeQueueIsStale { return "Waiting for the queue to reconnect" }
+      if composer.startingQueueAction != nil { return "Starting queued input…" }
+      guard action == nil else { return nil }
+      if queue.scope == "first", input.id != queue.items.first?.id {
+        return "Only the first queued message can start now"
+      }
+      guard queue.scope == "pending" else { return "Waiting for the agent to allow Submit now" }
+      guard usesClaudeTerminal else { return "This host doesn’t offer Submit now" }
+      let presentation = local.legacyQueue
+      if !presentation.pressedIDs.isEmpty { return "Submit now requested" }
+      guard let connection = harnessSurface?.connection,
+        case .attached(let readOnly) = connection.state
+      else { return "Waiting for Claude’s terminal to connect" }
+      if readOnly { return "The terminal is read-only" }
+      return presentation.visible?.ids == queue.items.map(\.id)
+        ? "Waiting for an empty terminal prompt" : "Waiting for Claude to confirm the queue"
+    }()
     return PendingSubmission(startsAll: all && queue.items.count > 1, unavailableReason: reason) {
       guard reason == nil, let action, isSessionOwner, composer.nativeQueue == queue,
         !composer.nativeQueueIsStale, composer.startingQueueAction == nil,
@@ -537,27 +537,6 @@ extension ConversationContainer {
       else { return }
       composerActions.extras.startHarnessQueue?(action)
     }
-  }
-  private func submissionBlocker(_ queue: HarnessQueue, input: HarnessQueueItem, action: String?)
-    -> String?
-  {
-    if let reason = ComposerAdapter.availability(conversation).reason { return reason }
-    if conversation.composer.nativeQueueIsStale { return "Waiting for the queue to reconnect" }
-    if conversation.composer.startingQueueAction != nil { return "Starting queued input…" }
-    guard action == nil else { return nil }
-    if queue.scope == "first", input.id != queue.items.first?.id {
-      return "Only the first queued message can start now"
-    }
-    guard queue.scope == "pending" else { return "Waiting for the agent to allow Submit now" }
-    guard usesClaudeTerminal else { return "This host doesn’t offer Submit now" }
-    let presentation = local.legacyQueue
-    if !presentation.pressedIDs.isEmpty { return "Submit now requested" }
-    guard let connection = harnessSurface?.connection,
-      case .attached(let readOnly) = connection.state
-    else { return "Waiting for Claude’s terminal to connect" }
-    if readOnly { return "The terminal is read-only" }
-    return presentation.visible?.ids == queue.items.map(\.id)
-      ? "Waiting for an empty terminal prompt" : "Waiting for Claude to confirm the queue"
   }
   private func terminalSubmission(_ presentation: ClaudeQueuePresentation) -> String? {
     let composer = conversation.composer

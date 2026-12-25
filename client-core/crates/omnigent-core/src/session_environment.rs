@@ -7,33 +7,13 @@ use crate::deeplink::LOOPBACK_HOSTS;
 use crate::macros::pub_enums;
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SessionEnvironment => "A session's environment." {
-        LocalMachine => "No host: the server runs it itself (\"Local machine\").",
-        ThisMachine => "The host on the device showing the list (\"This Mac\").",
-        Remote => "Another machine.",
-        Sandbox { label: String => "The label." } => "A managed sandbox, named by provider (\"Modal Sandbox\").",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SessionEnvironment { LocalMachine, ThisMachine, Remote, Sandbox { label: String } }
 }
 
 /// The new-session label of a sandbox provider: "Modal Sandbox", or "New Sandbox" for none.
 #[must_use]
 pub fn sandbox_label(provider: Option<&str>) -> String {
-    let Some(provider) = provider.filter(|provider| !provider.is_empty()) else {
-        return "New Sandbox".to_owned();
-    };
-    let name = match provider {
-        "modal" => "Modal".to_owned(),
-        "lakebox" => "Databricks".to_owned(),
-        "daytona" => "Daytona".to_owned(),
-        "e2b" => "E2B".to_owned(),
-        other => {
-            let mut characters = other.chars();
-            characters.next().map_or_else(String::new, |first| {
-                first.to_uppercase().chain(characters).collect()
-            })
-        }
-    };
-    format!("{name} Sandbox")
+    crate::sandbox::sandbox_option_label(provider)
 }
 
 /// Whether `server_url` is on this machine (a loopback host).
@@ -134,27 +114,21 @@ pub fn session_environment(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{asserts, eqs, for_cases};
 
     #[test]
     fn config_host_id_environment_and_sandbox_labels() {
         let id = "ab12cd34ef56ab12cd34ef56ab12cd34";
-        for yaml in [
-            format!("# top\n\nhost:\n\n  # the id\n  host_id: {id}\n"),
-            format!("server: x\nhost:\n  name: my-mac\n  host_id: {id}\nother: 1\n"),
-            "host:\n  host_id: 'host_AB12CD34-EF56-AB12-CD34-EF56AB12CD34' # old\n".into(),
-            format!("host: {{name: box, host_id: \"{id}\"}}\n"),
-        ] {
-            assert_eq!(host_id_from_config(&yaml).as_deref(), Some(id));
-        }
-        for bad in [
-            "host:\n  name: my-mac\n".into(),
-            "other:\n  host_id: abc\n".into(),
-            "host:\n  host_id: not-a-uuid\n".into(),
-            format!("x:\n  host:\n    host_id: {id}\n"),
-            format!("host:\n  name: a\n  extra:\n    host_id: {id}\n"),
-        ] {
-            assert_eq!(host_id_from_config(&bad), None);
-        }
+        for_cases! { yaml in {
+            format!("# top\n\nhost:\n\n  # the id\n  host_id: {id}\n");
+            format!("server: x\nhost:\n  name: my-mac\n  host_id: {id}\nother: 1\n");
+            "host:\n  host_id: 'host_AB12CD34-EF56-AB12-CD34-EF56AB12CD34' # old\n".into();
+            format!("host: {{name: box, host_id: \"{id}\"}}\n");
+        } { assert_eq!(host_id_from_config(&yaml).as_deref(), Some(id)); }}
+        for_cases! { bad in {
+            "host:\n  name: my-mac\n".into(); "other:\n  host_id: abc\n".into(); "host:\n  host_id: not-a-uuid\n".into();
+            format!("x:\n  host:\n    host_id: {id}\n"); format!("host:\n  name: a\n  extra:\n    host_id: {id}\n");
+        } { assert_eq!(host_id_from_config(&bad), None); }}
         let host = |hid: &str, st: &str, sb: Option<&str>| CreationHost {
             host_id: hid.into(),
             name: hid.into(),
@@ -168,31 +142,23 @@ mod tests {
             host("box", "online", Some("modal")),
         ];
         let this = this_machine_host_id(None, true, &hosts);
-        assert_eq!(this, Some("mac"));
+        let one = [host("mac", "online", None), host("old", "offline", None)];
+        let two = [host("a", "online", None), host("b", "online", None)];
         let modal = SessionEnvironment::Sandbox {
             label: "Modal Sandbox".into(),
         };
-        for (hid, want) in [
-            (None, SessionEnvironment::LocalMachine),
-            (Some("mac"), SessionEnvironment::ThisMachine),
-            (Some("other"), SessionEnvironment::Remote),
-            (Some("unknown"), SessionEnvironment::Remote),
-            (Some("box"), modal),
-        ] {
-            assert_eq!(session_environment(hid, &hosts, this), want);
+        for_cases! { (hid, want) in {
+            (None, SessionEnvironment::LocalMachine); (Some("mac"), SessionEnvironment::ThisMachine);
+            (Some("other"), SessionEnvironment::Remote); (Some("unknown"), SessionEnvironment::Remote); (Some("box"), modal);
+        } { assert_eq!(session_environment(hid, &hosts, this), want); }}
+        eqs! {
+            this => Some("mac");
+            this_machine_host_id(None, false, &one) => None; this_machine_host_id(None, true, &two) => None; this_machine_host_id(Some("b"), false, &two) => Some("b");
+            sandbox_label(Some("e2b")) => "E2B Sandbox"; sandbox_label(Some("acme")) => "Acme Sandbox"; sandbox_label(None) => "New Sandbox";
         }
-        let one = [host("mac", "online", None), host("old", "offline", None)];
-        let two = [host("a", "online", None), host("b", "online", None)];
-        assert_eq!(this_machine_host_id(None, false, &one), None);
-        assert_eq!(this_machine_host_id(None, true, &two), None);
-        assert_eq!(this_machine_host_id(Some("b"), false, &two), Some("b"));
-        assert!(
-            server_is_local("http://127.0.0.1:6767")
-                && server_is_local("http://localhost:6767/omni")
-        );
-        assert!(!server_is_local("https://omni.example.com") && !server_is_local("not a url"));
-        assert_eq!(sandbox_label(Some("e2b")), "E2B Sandbox");
-        assert_eq!(sandbox_label(Some("acme")), "Acme Sandbox");
-        assert_eq!(sandbox_label(None), "New Sandbox");
+        asserts! {
+            server_is_local("http://127.0.0.1:6767"); server_is_local("http://localhost:6767/omni");
+            !server_is_local("https://omni.example.com"); !server_is_local("not a url");
+        }
     }
 }

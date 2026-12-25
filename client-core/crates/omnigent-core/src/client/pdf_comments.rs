@@ -10,21 +10,14 @@ const PAGE_STRIDE: f64 = 1_000_000.0;
 const FRACTION_STEPS: f64 = 10_000.0;
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PdfCommentRect"))] pub struct PdfRect => "A rectangle on a page: fractions of its width and height, from its top left corner." {
-        pub x: f64 => "Left edge.",
-        pub y: f64 => "Top edge.",
-        pub w: f64 => "Width.",
-        pub h: f64 => "Height.",
+    #[derive(Debug, Clone, Copy, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PdfCommentRect"))] pub struct PdfRect => "Normalized page rectangle (top-left origin)." {
+        pub x: f64, pub y: f64, pub w: f64, pub h: f64,
     }
-    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PdfCommentAnchor"))] pub struct PdfAnchor => "A PDF selection a comment is on." {
-        pub page: u32 => "The 1-based page.",
-        pub rects: Vec<PdfRect> => "The selected lines on that page.",
-        pub text: String => "The selected text.",
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PdfCommentAnchor"))] pub struct PdfAnchor => "PDF selection a comment anchors to." {
+        pub page: u32, pub rects: Vec<PdfRect>, pub text: String,
     }
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct EncodedPdfAnchor => "What a new PDF comment stores: its offsets and anchor." {
-        pub start_index: u64 => "Where it sorts: by page, then from the top, then from the left.",
-        pub end_index: u64 => "The start plus the text's length in UTF-16 units, as the web counts it.",
-        pub anchor_content: String => "The prefixed anchor.",
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct EncodedPdfAnchor => "Encoded PDF comment anchor and sort offsets." {
+        pub start_index: u64, pub end_index: u64, pub anchor_content: String,
     }
 }
 

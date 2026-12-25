@@ -17,7 +17,6 @@ extension NativeViewContext {
     get { self[HostsSessionChromeOption.self] }
     set { self[HostsSessionChromeOption.self] = newValue }
   }
-
   /// Publishes the selected session’s title and status to the window header.
   public var sessionTitle: (@MainActor (String, String) -> Void)? {
     get { self[SessionTitleKey.self] }
@@ -36,7 +35,6 @@ public struct SessionChrome {
   let inspectorTab: NativeValue<InspectorTab>
   let fork: NativeValue<ForkViewState?>
   var harnessMenus: SessionHarnessMenus?
-
   /// Creates session chrome configuration.
   public init(
     state: ConversationViewState, extras: ConversationExtras, actions: ConversationActions,
@@ -106,7 +104,6 @@ extension SessionChrome {
     }
   }
 }
-
 extension SessionRowMenu.Entry {
   var toolbarItem: TabMenuEntry {
     switch self {
@@ -145,10 +142,8 @@ public final class SessionChromeView: NativeSlot {
   private var forkID: String?
   private var sharing = false
   private var viewingLogs = false
-
   /// The context for nested panes whose toolbar and inspector are hosted here.
   public private(set) var childContext = NativeViewContext()
-
   /// Wraps a conversation or tab group with its toolbar and inspector.
   public init(content main: NativeView, ownsSession: Bool = false) {
     self.ownsSession = ownsSession
@@ -164,7 +159,6 @@ public final class SessionChromeView: NativeSlot {
     }
   }
   required init?(coder: NSCoder) { nil }
-
   /// Applies the selected session and an optional window-wide panel binding.
   public func update(
     _ chrome: SessionChrome?, panelShown: NativeValue<Bool>? = nil, in context: NativeViewContext
@@ -177,7 +171,6 @@ public final class SessionChromeView: NativeSlot {
     }
     watch()
   }
-
   private struct Display: Equatable {
     var mode: SessionViewMode?
     var panel: Bool
@@ -249,8 +242,7 @@ public final class SessionChromeView: NativeSlot {
         update: { input.update($0, in: context) }, make: { input.makeView(in: context) })
       overview.isHidden = false
     } else {
-      overview.content = nil
-      overview.isHidden = true
+      (overview.content, overview.isHidden) = (nil, true)
     }
     row.requestLayout()
     if contentIsAttached { syncSheet(fork: display.fork) }
@@ -264,7 +256,6 @@ public final class SessionChromeView: NativeSlot {
     }
   }
 }
-
 extension SessionChromeView {
   private func syncSheet(fork: ForkViewState?) {
     if sheet != nil, sheetSession != chrome?.state.header.id || forkID != nil && forkID != fork?.id
@@ -333,7 +324,6 @@ extension SessionChromeView {
     (sheetSession, forkID, sharing, viewingLogs) = (nil, nil, false, false)
   }
 }
-
 extension SessionChromeView {
   private enum Prompt { case rename, delete, stop, leave }
   private func prompt(_ prompt: Prompt, _ session: SessionSummary) {
@@ -431,8 +421,7 @@ extension SessionChromeView {
   }
   private func sessionMenu(_ summary: SessionSummary, _ chrome: SessionChrome) -> SessionRowMenu {
     var actions = chrome.extras.sessionActions
-    actions.share = nil
-    actions.moveToNest = nil
+    (actions.share, actions.moveToNest) = (nil, nil)
     if chrome.extras.share != nil {
       let present: @MainActor (SessionSummary) -> Void = { [weak self] _ in self?.share() }
       actions.share = present
@@ -450,7 +439,6 @@ extension SessionChromeView {
     return menu
   }
 }
-
 struct SessionOriginBar {
   enum Relation {
     case subagentOf
@@ -494,7 +482,6 @@ struct SessionOriginBar {
     return stack
   }
 }
-
 nonisolated enum SessionOrigin {
   static func disclosureKey(_ rowID: String) -> String { "origin-\(rowID)" }
   static func preview(_ text: String) -> String {
@@ -507,7 +494,6 @@ nonisolated enum SessionOrigin {
     return title.isEmpty ? "Untitled session" : title
   }
 }
-
 struct SessionOriginLine {
   let sessionID: String
   var verb = "From"
@@ -540,7 +526,6 @@ struct SessionOriginLine {
     return line.named(identifier)
   }
 }
-
 struct SessionOriginHeader {
   let sessionID: String
   let collapse: @MainActor () -> Void
@@ -555,7 +540,6 @@ struct SessionOriginHeader {
       ])
   }
 }
-
 struct CollapsedSessionMessage {
   let sessionID: String
   let preview: String
@@ -570,7 +554,6 @@ struct CollapsedSessionMessage {
     return line.named("collapsed-session-message")
   }
 }
-
 extension MessageRowView {
   var speaker: String {
     if row.originSessionId != nil { return "Another session said" }
@@ -582,7 +565,6 @@ extension MessageRowView {
 nonisolated public struct ChatTasksPreviewState: Hashable, Sendable {
   /// The words that lead a task waiting for the user.
   public static let waitingForYou = "Waiting for you"
-
   /// Tasks finished, failed ones included.
   public var finished: Int
   /// All the tasks.
@@ -591,12 +573,10 @@ nonisolated public struct ChatTasksPreviewState: Hashable, Sendable {
   public var text: String?
   /// The plan's name, which the preview's tooltip shows.
   public var planName: String?
-
   /// Creates a task preview state.
   public init(finished: Int, total: Int, text: String?, planName: String?) {
     (self.finished, self.total) = (finished, total)
-    self.text = text
-    self.planName = planName
+    (self.text, self.planName) = (text, planName)
   }
   var isWaiting: Bool { text?.hasPrefix("\(Self.waitingForYou):") == true }
   var accessibilityLabel: String {
@@ -605,7 +585,6 @@ nonisolated public struct ChatTasksPreviewState: Hashable, Sendable {
     return "Tasks\(plan), \(finished) of \(total) finished\(rest)"
   }
 }
-
 struct ChatTasksPreviewBar {
   let read: @MainActor () -> ChatTasksPreviewState?
   let open: @MainActor () -> Void

@@ -15,19 +15,16 @@ import QuartzCore
   var width: CGFloat { get }
   func makeView(reusing previous: NativeView?) -> NativeView
 }
-
 protocol TranscriptFigureContent: TranscriptTablePieceContent {
   var isFigure: Bool { get }
   var figureContext: NativeViewContext? { get }
   func makeView(in context: NativeViewContext, reusing previous: NativeView?) -> NativeView
 }
-
 extension TranscriptFigureContent {
   func makeView(reusing previous: NativeView?) -> NativeView {
     makeView(in: figureContext ?? NativeViewContext(), reusing: previous)
   }
 }
-
 extension MarkdownView {
   func reusing(_ previous: NativeView?, in context: NativeViewContext) -> NativeView {
     guard let view = previous as? NativeMarkdownContent else { return makeView(in: context) }
@@ -35,7 +32,6 @@ extension MarkdownView {
     return view
   }
 }
-
 private struct RequestPresentation: Equatable {
   let values: NativeViewContext
   let code = MessageCodeFont()
@@ -59,7 +55,6 @@ private struct RequestPresentation: Equatable {
       && left.conversationActions.menuSignature == right.conversationActions.menuSignature
   }
 }
-
 private struct AnswerPresentation: Equatable {
   let actions: TranscriptActionSource
   let values: NativeViewContext
@@ -92,7 +87,6 @@ private struct AnswerPresentation: Equatable {
       && left.chatPullRequestScope == right.chatPullRequestScope
   }
 }
-
 final class TranscriptPieceSlot: NativeSlot {
   private let observation = NativeObservation()
   private var measured: CGSize?
@@ -220,7 +214,6 @@ final class TranscriptPieceSlot: NativeSlot {
     }
   }
 }
-
 @MainActor final class TranscriptHostedContent {
   private(set) var view: TranscriptPieceSlot?
   private(set) var height: CGFloat = 0
@@ -252,7 +245,6 @@ final class TranscriptPieceSlot: NativeSlot {
     height = 0
   }
 }
-
 #if os(macOS)
   struct TranscriptTableBlockRoot: TranscriptFigureContent {
     var block: MarkdownBlock?
@@ -289,7 +281,6 @@ final class TranscriptPieceSlot: NativeSlot {
       return NativeSlot(frame: .zero)
     }
   }
-
   class TranscriptTablePieceView<Root: TranscriptTablePieceContent>: NativeLayoutView {
     var sizeChanged: (() -> Void)?
     private(set) var rootView: Root
@@ -311,14 +302,12 @@ final class TranscriptPieceSlot: NativeSlot {
     var idealSize: CGSize { contents.size() }
     var idealHeight: CGFloat { idealSize.height }
   }
-
   protocol TranscriptTableBlockSurface: NSView {
     var piece: Int { get }
     var markdownTable: MarkdownTable? { get }
     var idealHeight: CGFloat { get }
     var sizeChanged: (() -> Void)? { get set }
   }
-
   final class TranscriptTableBlockView: TranscriptTablePieceView<TranscriptTableBlockRoot>,
     TranscriptTableBlockSurface
   {
@@ -350,7 +339,6 @@ final class TranscriptPieceSlot: NativeSlot {
       present(root)
     }
   }
-
   class TranscriptTablePanel: NSView {
     enum Surface {
       case card
@@ -385,7 +373,6 @@ final class TranscriptPieceSlot: NativeSlot {
       )
     }
   }
-
   final class TranscriptTableGridView: TranscriptTablePanel, TranscriptTableBlockSurface {
     private weak var style: TranscriptTableTextStyle?
     let gridContainer = TranscriptTablePanel(.grid)
@@ -423,8 +410,7 @@ final class TranscriptPieceSlot: NativeSlot {
       let textWidth = message.textWidth(style.metrics(width: width), layoutWidth: style.layoutWidth)
       grid.show(
         .table(table), rowID: message.row.id, piece: piece, width: textWidth, deferFields: true)
-      _ = grid.idealHeight
-      style.spareGrid = grid
+      (_, style.spareGrid) = (grid.idealHeight, grid)
       return true
     }
     func recycle() {
@@ -470,7 +456,6 @@ final class TranscriptPieceSlot: NativeSlot {
       return gridFrame.maxY + inset
     }
   }
-
   final class TranscriptTableFittedCell: NativeLayoutView, TranscriptTableCell {
     private(set) var shown: TranscriptTableShown?
     private(set) var kind: TranscriptTableCellKind?
@@ -516,7 +501,6 @@ final class TranscriptPieceSlot: NativeSlot {
     func idealHeight(at width: CGFloat) -> CGFloat
     func didLeaveScreen()
   }
-
   extension TranscriptCollectionRowView { var shownID: String? { shown?.id } }
   @MainActor final class TranscriptCollectionRowHost: TranscriptCollectionRowView {
     let view = TranscriptPieceSlot(frame: .zero)
@@ -547,7 +531,6 @@ final class TranscriptPieceSlot: NativeSlot {
     }
     func didLeaveScreen() {}
   }
-
   final class TranscriptCollectionCell: UICollectionViewCell {
     private(set) var host: (any TranscriptCollectionRowView)?
     override init(frame: CGRect) {
@@ -576,7 +559,6 @@ final class TranscriptPieceSlot: NativeSlot {
       _ layoutAttributes: UICollectionViewLayoutAttributes
     ) -> UICollectionViewLayoutAttributes { layoutAttributes }
   }
-
   final class TranscriptCollectionLayout: UICollectionViewLayout {
     weak var owner: TranscriptCollectionController?
     override var collectionViewContentSize: CGSize {
@@ -618,7 +600,6 @@ final class TranscriptPieceSlot: NativeSlot {
       return attributes
     }
   }
-
   final class TranscriptCollectionView: UICollectionView {
     weak var owner: TranscriptCollectionController?
     override func layoutSubviews() {
@@ -633,14 +614,11 @@ final class TranscriptPieceSlot: NativeSlot {
       }
     }
   }
-
   extension TranscriptTableHeader {
     var usesNativeCollectionHeader: Bool {
       usesNativeHistoryCell || (isCLI && plan != nil && superseded == nil && empty == nil)
     }
   }
-
-  typealias TranscriptCollectionHostedContent = TranscriptHostedContent
   final class TranscriptCollectionLoadingCaption: NativeLayoutView {
     private let indicator = UIActivityIndicatorView(style: .medium)
     private let label = NativeLabel(EmptyTranscriptView.loadingTitle, secondary: true)
@@ -686,7 +664,6 @@ final class TranscriptPieceSlot: NativeSlot {
     }
   }
 #endif
-
 @MainActor @Observable final class TranscriptCollectionRowEnvironment {
   private let source: TranscriptTableEnvironment
   @ObservationIgnored private var isMounted = false
@@ -711,7 +688,9 @@ final class TranscriptPieceSlot: NativeSlot {
     withObservationTracking {
       _ = source.values
     } onChange: { [weak self] in
-      MainActor.assumeIsolated { if let self, self.isMounted { self.withMutation(keyPath: \.values) {} } }
+      MainActor.assumeIsolated {
+        if let self, self.isMounted { self.withMutation(keyPath: \.values) {} }
+      }
     }
   }
   func prepare() {

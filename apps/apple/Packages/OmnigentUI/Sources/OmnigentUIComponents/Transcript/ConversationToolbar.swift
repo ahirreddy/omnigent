@@ -19,48 +19,28 @@ extension NativeViewContext {
     get { self[TabCarriesViewSwitchOption.self] }
     set { self[TabCarriesViewSwitchOption.self] = newValue }
   }
-
   private enum HostsConversationToolbarOption: NativeContextKey { static let defaultValue = false }
   private enum TabCarriesViewSwitchOption: NativeContextKey {
     static let defaultValue = defaultTabCarriesViewSwitch
   }
 }
-
-final class ConversationToolbarItems {
+struct ConversationToolbarItems {
   let state: ConversationViewState
   let extras: ConversationExtras
   let offersTerminal: Bool
   let tabsInTitlebar: Bool
   let isRegular: Bool
-  let hasHinge: Bool
-  let usesVerticalSessionToolbar: Bool
-  let harnessMenus: SessionHarnessMenus?
-  let tabCarriesViewSwitch: Bool
+  var hasHinge = false
+  var usesVerticalSessionToolbar = false
+  var harnessMenus: SessionHarnessMenus?
+  var tabCarriesViewSwitch = false
   let mode: NativeValue<SessionViewMode>
   let showsInspector: NativeValue<Bool>
-  let dockedOverview: NativeValue<Bool>?
+  var dockedOverview: NativeValue<Bool>?
   let showsInfo: NativeValue<Bool>
   let showShare: @MainActor () -> Void
+  var creatorAction: TabMenuEntry.Item?
   let titleMenu: @MainActor () -> [TabMenuEntry]
-  let creatorAction: TabMenuEntry.Item?
-  init(
-    state: ConversationViewState, extras: ConversationExtras, offersTerminal: Bool,
-    tabsInTitlebar: Bool, isRegular: Bool, hasHinge: Bool = false,
-    usesVerticalSessionToolbar: Bool = false, harnessMenus: SessionHarnessMenus? = nil,
-    tabCarriesViewSwitch: Bool = false, mode: NativeValue<SessionViewMode>,
-    showsInspector: NativeValue<Bool>, dockedOverview: NativeValue<Bool>? = nil,
-    showsInfo: NativeValue<Bool>, showShare: @escaping @MainActor () -> Void,
-    creatorAction: TabMenuEntry.Item? = nil, titleMenu: @escaping @MainActor () -> [TabMenuEntry]
-  ) {
-    (self.state, self.extras, self.offersTerminal) = (state, extras, offersTerminal)
-    (self.tabsInTitlebar, self.isRegular, self.hasHinge) = (tabsInTitlebar, isRegular, hasHinge)
-    self.usesVerticalSessionToolbar = usesVerticalSessionToolbar
-    self.harnessMenus = harnessMenus
-    self.tabCarriesViewSwitch = tabCarriesViewSwitch
-    (self.mode, self.showsInspector) = (mode, showsInspector)
-    (self.dockedOverview, self.showsInfo) = (dockedOverview, showsInfo)
-    (self.showShare, self.creatorAction, self.titleMenu) = (showShare, creatorAction, titleMenu)
-  }
   var browserTarget: (state: BrowserTargetState, choose: @MainActor (BrowserTargetChoice) -> Void)?
   {
     guard let state = state.browserTarget, let choose = extras.chooseBrowserTarget else {
@@ -73,7 +53,6 @@ final class ConversationToolbarItems {
     return extras.terminalSplit
   }
 }
-
 struct ConversationToolbar {
   let items: ConversationToolbarItems
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -85,7 +64,6 @@ struct ConversationToolbar {
     (view as? ConversationControls)?.show(items, in: context)
   }
 }
-
 private final class ConversationControls: NativeSlot {
   private let line = NativeStack(.horizontal, spacing: 6, alignment: .center)
   private let infoPopover = PullRequestPopover()
@@ -183,7 +161,6 @@ private final class ConversationControls: NativeSlot {
         ).makeView(in: context))
     }
   }
-
   #if os(macOS)
     private func compactToolbarViews(
       for items: ConversationToolbarItems, in context: NativeViewContext
@@ -230,7 +207,6 @@ private final class ConversationControls: NativeSlot {
     ) {}
   #endif
 }
-
 struct SessionHarnessMenus {
   let configuration: ConfigurationMenu?
   let offersModel: Bool
@@ -260,7 +236,6 @@ struct SessionHarnessMenus {
     if !offersModel && !offersEffort && approval == nil { return nil }
   }
 }
-
 extension NativeViewContext {
   var usesCompactHeightComposer: Bool {
     get { self[CompactHeightComposer.self] }
@@ -282,7 +257,6 @@ extension NativeViewContext {
     get { self[VerticalToolbar.self] }
     set { self[VerticalToolbar.self] = newValue }
   }
-
   private enum CompactHeightComposer: NativeContextKey { static let defaultValue = false }
   private enum UsesPhonePortraitComposerOption: NativeContextKey { static let defaultValue = false }
   private enum ShowsModelInSessionToolbarOption: NativeContextKey {
@@ -293,14 +267,12 @@ extension NativeViewContext {
   }
   private enum VerticalToolbar: NativeContextKey { static let defaultValue = false }
 }
-
 extension ConversationToolbar {
   static func otherViewers(_ state: ConversationViewState) -> [SectionReading.Viewer] {
     guard let presence = state.section("presence") else { return [] }
     return PresenceAvatars.others(SectionReading.viewers(presence), selfName: state.viewerName)
   }
 }
-
 extension TitlebarTrailingItems {
   static func presence(_ state: ConversationViewState, isRegular: Bool) -> Int {
     guard isRegular else { return 0 }
@@ -317,7 +289,6 @@ extension TitlebarTrailingItems {
   }
   static let viewSwitch = 3
 }
-
 struct PresenceAvatars {
   let viewers: [SectionReading.Viewer]
   static let limit = 3
@@ -352,10 +323,8 @@ nonisolated public enum BrowserTargetChoice: String, CaseIterable, Hashable, Sen
   case auto
   case local
   case remote
-
   /// The menu's order: the two browsers, then letting Omnigent pick.
   public static let menuOrder: [Self] = [.local, .remote, .auto]
-
   /// The name the chip and the menu give it.
   public var title: String {
     switch self {
@@ -364,7 +333,6 @@ nonisolated public enum BrowserTargetChoice: String, CaseIterable, Hashable, Sen
     case .remote: "Agent\u{2019}s machine"
     }
   }
-
   /// The SF Symbol beside the name.
   public var systemImage: String {
     switch self {
@@ -381,26 +349,22 @@ nonisolated public struct BrowserTargetState: Hashable, Sendable {
   public var choice: BrowserTargetChoice
   /// Why this Mac's browser can't be chosen; `nil` when it can.
   public var localUnavailableReason: String?
-
   /// Why a session others can see or write to can't use the owner's browser.
   public static let ownerOnly =
     "Only the owner of an unshared session can use this Mac\u{2019}s browser."
   /// That each browser keeps its own logins.
   public static let separateLogins =
     "Logins and cookies don\u{2019}t carry over between this Mac and the agent\u{2019}s machine."
-
   /// Creates the browser target state.
   public init(choice: BrowserTargetChoice, localUnavailableReason: String? = nil) {
     (self.choice, self.localUnavailableReason) = (choice, localUnavailableReason)
   }
-
   /// Whether `option` can be picked: This Mac only where the session allows it.
   public func allows(_ option: BrowserTargetChoice) -> Bool {
     option != .local || localUnavailableReason == nil
   }
   var summary: String { "Browser: \(choice.title)" }
 }
-
 struct BrowserTargetMenuItems {
   let state: BrowserTargetState
   let choose: @MainActor (BrowserTargetChoice) -> Void
@@ -422,7 +386,6 @@ struct BrowserTargetMenuItems {
       state.summary, entries, symbol: state.choice.systemImage, identifier: "header-browser-target")
   }
 }
-
 #if os(macOS)
   private let defaultTabCarriesViewSwitch = true
   extension ConversationToolbarItems {
@@ -432,7 +395,6 @@ struct BrowserTargetMenuItems {
     }
     var showsSessionMenu: Bool { tabsInTitlebar }
   }
-
   extension TitlebarTrailingItems {
     static func platformExtraCount(_ state: ConversationViewState) -> Int {
       var count = state.sandbox != nil ? 1 : 0
@@ -440,7 +402,6 @@ struct BrowserTargetMenuItems {
       return count
     }
   }
-
   struct BrowserTargetChip {
     let state: BrowserTargetState
     let choose: @MainActor (BrowserTargetChoice) -> Void
@@ -460,11 +421,9 @@ struct BrowserTargetMenuItems {
     var creatorShortcut: TabMenuEntry.Item? { nil }
     var showsSessionMenu: Bool { tabsInTitlebar || creatorAction != nil }
   }
-
   extension TitlebarTrailingItems {
     static func platformExtraCount(_ state: ConversationViewState) -> Int { 0 }
   }
-
   extension NativeViewContext {
     var usesPhoneTabMenu: Bool {
       get { self[UsesPhoneTabMenuOption.self] }
@@ -472,7 +431,6 @@ struct BrowserTargetMenuItems {
     }
     private enum UsesPhoneTabMenuOption: NativeContextKey { static let defaultValue = false }
   }
-
   struct PhoneSessionMenu {
     let items: ConversationToolbarItems?
     func makeView(
@@ -558,7 +516,6 @@ struct BrowserTargetMenuItems {
       return entries
     }
   }
-
   extension TerminalSplitControls {
     fileprivate var phoneMenu: [TabMenuEntry] {
       var menu: [TabMenuEntry] = []
@@ -577,7 +534,6 @@ struct BrowserTargetMenuItems {
       return menu
     }
   }
-
   struct PhoneInspectorToggle {
     @NativeValue var isPresented: Bool
     var title: String { isPresented ? "Close right sidebar" : "Open right sidebar" }
@@ -594,7 +550,6 @@ struct BrowserTargetMenuItems {
         })
     }
   }
-
   struct SessionHarnessToolbar {
     let menus: SessionHarnessMenus
     let sessionID: String
@@ -642,7 +597,6 @@ struct BrowserTargetMenuItems {
       return column
     }
   }
-
   extension NativeApprovalMenu {
     var toolbarEntries: [TabMenuEntry] {
       options.map { option in
@@ -665,7 +619,6 @@ struct SandboxStatusControl {
     (view as? SandboxControl)?.apply(self, in: context)
   }
 }
-
 private final class SandboxControl: NativeLayoutView {
   private let model = SandboxPanelModel()
   private let popover = PullRequestPopover()
@@ -732,7 +685,6 @@ private final class SandboxControl: NativeLayoutView {
     mark.place(in: CGRect(x: rect.maxX - 10, y: rect.maxY - 10, width: 10, height: 10))
   }
 }
-
 struct SandboxStatusMark {
   let mark: SandboxStatusState.Mark
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -752,7 +704,6 @@ struct SandboxStatusMark {
     return status.named("sandbox-mark-\(mark.rawValue)")
   }
 }
-
 @MainActor @Observable final class SandboxPanelModel {
   let openDelay: Duration
   let closeDelay: Duration
@@ -776,12 +727,7 @@ struct SandboxStatusMark {
   func toggle() {
     pending?.cancel()
     pending = nil
-    if isPresented, isPinned {
-      isPresented = false
-    } else {
-      isPinned = true
-      isPresented = true
-    }
+    if isPresented, isPinned { isPresented = false } else { (isPinned, isPresented) = (true, true) }
   }
   func pointerChanged(overControl inside: Bool) {
     isOverControl = inside
@@ -820,7 +766,6 @@ struct SandboxStatusMark {
   }
   func cancelConfirmation() { confirmingID = nil }
 }
-
 struct SandboxStatusPanel {
   let state: SandboxStatusState
   let actions: SandboxStatusActions

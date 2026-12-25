@@ -533,12 +533,7 @@ enum ExecutionLogsAdapter {
 @MainActor enum BrowserTargetAdapter {
   static func state(_ panel: SessionPanelStore?, isShared: Bool) -> BrowserTargetState? {
     guard let panel, panel.offersAgentBrowser, let target = panel.browserTarget else { return nil }
-    let choice: BrowserTargetChoice =
-      switch target {
-      case .auto: .auto
-      case .local: .local
-      case .remote: .remote
-      }
+    let choice: BrowserTargetChoice = target == .auto ? .auto : target == .local ? .local : .remote
     return BrowserTargetState(
       choice: choice, localUnavailableReason: isShared ? BrowserTargetState.ownerOnly : nil)
   }
@@ -547,12 +542,7 @@ enum ExecutionLogsAdapter {
   {
     guard let panel, panel.offersAgentBrowser else { return nil }
     return asyncAction { choice in
-      let target: BrowserTarget =
-        switch choice {
-        case .auto: .auto
-        case .local: .local
-        case .remote: .remote
-        }
+      let target: BrowserTarget = choice == .auto ? .auto : choice == .local ? .local : .remote
       if let error = await panel.setBrowserTarget(target) {
         let message =
           if case .Session(.forbidden, _, _, _, _) = error {
@@ -674,10 +664,10 @@ enum TasksAdapter {
       }
     }
     content.perform = { action, row in
-      switch action {
-      case .stop: stop()
-      case .run, .`continue`, .proceed, .retry:
-        if let message = taskActionMessage(action: action, taskName: row.name) { send(message) }
+      if action == .stop {
+        stop()
+      } else if let message = taskActionMessage(action: action, taskName: row.name) {
+        send(message)
       }
     }
     content.stop = stop
@@ -689,10 +679,7 @@ enum TasksAdapter {
       ? "Answer the agent's question first." : ComposerAdapter.availability(conversation).reason
   }
   static func keepsJournal(_ tasks: SessionTasksStore?) -> Bool {
-    switch tasks?.journal {
-    case .loading, .loaded, .failed: true
-    case .idle, .unsupported, nil: false
-    }
+    tasks.map { $0.journal != .idle && $0.journal != .unsupported } ?? false
   }
   static func showsTab(tasks: SessionTasksStore?, conversation: ConversationStore) -> Bool {
     keepsJournal(tasks) || !nativeTasks(conversation.sections).isEmpty
@@ -789,11 +776,10 @@ enum TasksAdapter {
     actions.openSession = workflows.openSession
     actions.runControl = asyncAction { runID, control in
       guard let target = store.descendants(of: run).first(where: { $0.id == runID }) else { return }
-      switch control {
-      case .stop: await store.stop(target, planName: target.workflowName, workflowID: workflowID)
-      case .play:
+      if control == .stop {
+        await store.stop(target, planName: target.workflowName, workflowID: workflowID)
+      } else if control == .play {
         await store.continuePlan(target, planName: target.workflowName, workflowID: workflowID)
-      case .stopping: break
       }
     }
     actions.loadMoreDescendants = asyncAction { _ in

@@ -15,24 +15,20 @@ public import OmnigentPlatform
   private let linkedText: LinkedChatText?
   private var findQuery: String?
   var sharesCodeWrapPreference = false
-
   /// Creates a markdown view for `text` with optional streaming and Find highlighting.
   public init(_ text: String, isStreaming: Bool = false, highlighting query: String? = nil) {
     self.init(text, isStreaming: isStreaming, linkedText: nil)
     findQuery = query
   }
-
   init(_ text: String, isStreaming: Bool, linkedText: LinkedChatText?) {
     (self.linkedText, self.text, self.isStreaming) = (linkedText, text, isStreaming)
   }
-
   /// Creates a selectable document view that can be updated in place while streaming.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let view = NativeMarkdownContent(frame: .zero)
     update(view, in: context)
     return view
   }
-
   /// Updates an existing markdown view with the latest text, appearance, and links.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     guard let view = view as? NativeMarkdownContent else { return }
@@ -44,7 +40,8 @@ public import OmnigentPlatform
     case .styled:
       view.showCLI(
         isStreaming
-          ? .blocks(CLIStyledMarkdown.withCursor(view.memo.blocks(for: markdown, isStreaming: true)))
+          ? .blocks(
+            CLIStyledMarkdown.withCursor(view.memo.blocks(for: markdown, isStreaming: true)))
           : .styled(markdown), in: context)
     case .rich:
       let blocks = view.memo.blocks(for: markdown, isStreaming: isStreaming)
@@ -55,26 +52,22 @@ public import OmnigentPlatform
     }
   }
 }
-
 extension NativeViewContext {
   var markdownFillsWidth: Bool {
     get { self[MarkdownFillsWidthOption.self] }
     set { self[MarkdownFillsWidthOption.self] = newValue }
   }
   private enum MarkdownFillsWidthOption: NativeContextKey { static let defaultValue = true }
-
   var markdownBlockIsOpen: Bool {
     get { self[MarkdownBlockIsOpenOption.self] }
     set { self[MarkdownBlockIsOpenOption.self] = newValue }
   }
   private enum MarkdownBlockIsOpenOption: NativeContextKey { static let defaultValue = false }
 }
-
 struct MarkdownBlocksView {
   let blocks: [MarkdownBlock]
   var precedingBlock: MarkdownBlock?
   var lastIsOpen = false
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let view = NativeMarkdownContent(frame: .zero)
     view.show(
@@ -83,10 +76,8 @@ struct MarkdownBlocksView {
     return view
   }
 }
-
 struct MarkdownBlockView {
   let block: MarkdownBlock
-
   func makeView(in context: NativeViewContext, reusing previous: NativeView? = nil) -> NativeView {
     switch block {
     case .code(let language, let code):
@@ -114,7 +105,9 @@ struct MarkdownBlockView {
         let task = item.task != .none
         let mark = task ? (item.task == .checked ? "☑" : "☐") : ordered ? "\(start + index)." : "•"
         let marker = contentLabel(mark, font: font, color: .secondaryText, lines: 1)
-        if task { marker.configureAccessibility(label: item.task == .checked ? "Done" : "Not done") }
+        if task {
+          marker.configureAccessibility(label: item.task == .checked ? "Done" : "Not done")
+        }
         let itemContext = context.setting(
           \.markdownBlockIsOpen, context.markdownBlockIsOpen && index == items.count - 1)
         list.append(
@@ -135,25 +128,20 @@ struct MarkdownBlockView {
     }
   }
 }
-
 let codeBlockWordWrapKey = "omnigent:code-block-word-wrap"
-
 struct CodeBlockView {
   let code: String
   let language: String?
   var maxLines: Int?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let panel = MarkdownCodePanel(frame: .zero)
     update(panel, in: context)
     return panel
   }
-
   func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? MarkdownCodePanel)?.show(self, context)
   }
 }
-
 private final class MarkdownCodePanel: NativeLayoutView {
   private var control: BoundControl<NativeCodeBlock>?
   private var defaults = UserDefaults.standard
@@ -163,9 +151,10 @@ private final class MarkdownCodePanel: NativeLayoutView {
     get { defaults.object(forKey: codeBlockWordWrapKey) as? Bool ?? true }
     set { defaults.set(newValue, forKey: codeBlockWordWrapKey) }
   }
-
   func show(_ block: CodeBlockView, _ context: NativeViewContext) {
-    if defaults !== context.settingsDefaults { (observer, defaults) = (nil, context.settingsDefaults) }
+    if defaults !== context.settingsDefaults {
+      (observer, defaults) = (nil, context.settingsDefaults)
+    }
     var current = wraps
     render(block, in: context)
     applyWrap = { [weak self] in
@@ -176,7 +165,6 @@ private final class MarkdownCodePanel: NativeLayoutView {
     guard observer == nil else { return }
     observer = NativeDefaultsObservation(defaults) { [weak self] in self?.applyWrap?() }
   }
-
   private func render(_ block: CodeBlockView, in context: NativeViewContext) {
     let binding = NativeValue(
       get: { [weak self] in self?.wraps ?? true }, set: { [weak self] in self?.wraps = $0 })
@@ -192,12 +180,10 @@ private final class MarkdownCodePanel: NativeLayoutView {
     }
     invalidateMeasurement()
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     control?.preferredSize(in: limit) ?? .zero
   }
 }
-
 final class NativeMarkdownContent: NativeLayoutView {
   let memo = MarkdownRenderMemo()
   private let observation = NativeObservation()
@@ -212,13 +198,11 @@ final class NativeMarkdownContent: NativeLayoutView {
   private var isStreaming = false
   private var pieces: [Piece] = []
   private var revision = 0
-
   private struct LinkCheck: Equatable {
     let links: ObjectIdentifier
     let scope: WorkspaceFileLinks.Scope
     let paths: [CitedPath]
   }
-
   private struct Piece {
     var gap: CGFloat
     var view: NativeView
@@ -226,16 +210,13 @@ final class NativeMarkdownContent: NativeLayoutView {
     var open = false
     var revision = 0
   }
-
   isolated deinit {
     typesetting?.cancel()
     resolution?.cancel()
   }
-
   private var lastSourcePieceID: Int? {
     split.pieces.last { if case .block(.videos) = $0.content { false } else { true } }?.id
   }
-
   func showCLI(_ spec: CLITextSpec, in context: NativeViewContext) {
     observation.cancel()
     checkLinks(nil, paths: [])
@@ -245,7 +226,6 @@ final class NativeMarkdownContent: NativeLayoutView {
     cli.show(spec, in: context)
     install([Piece(gap: 0, view: cli)])
   }
-
   func show(
     blocks: [MarkdownBlock], source: String?, previous: MarkdownBlock?,
     isStreaming: Bool, sharesCodeWrapPreference: Bool = false, in context: NativeViewContext
@@ -261,7 +241,8 @@ final class NativeMarkdownContent: NativeLayoutView {
     split =
       source.flatMap {
         isStreaming
-          ? nil : MessageTextSplits.shared.split($0, ramp: ramp, separatesControls: separatesControls)
+          ? nil
+          : MessageTextSplits.shared.split($0, ramp: ramp, separatesControls: separatesControls)
       }
       ?? MessageTextSplit(blocks, ramp: ramp, separatesControls: separatesControls)
     if let previous, let first = blocks.first, let piece = split.pieces.first {
@@ -286,7 +267,6 @@ final class NativeMarkdownContent: NativeLayoutView {
     typeset(math)
     observation.observe { [weak self] in self?.render(last: last) }
   }
-
   private func render(last: Int?) {
     let links = isStreaming ? nil : context.workspaceFileLinks
     checkLinks(links, paths: split.cited)
@@ -331,7 +311,6 @@ final class NativeMarkdownContent: NativeLayoutView {
     }
     install(rendered)
   }
-
   private func install(_ rendered: [Piece]) {
     for (index, piece) in pieces.enumerated()
     where !rendered.indices.contains(index) || rendered[index].view !== piece.view {
@@ -339,17 +318,11 @@ final class NativeMarkdownContent: NativeLayoutView {
     }
     for (index, piece) in rendered.enumerated()
     where !pieces.indices.contains(index) || pieces[index].view !== piece.view {
-      #if os(macOS)
-        if let image = piece.view as? BoundControl<MacPullRequestImage> {
-          image.control.sizeChanged = { [weak self] in self?.invalidateMeasurement() }
-        }
-      #endif
       addSubview(piece.view)
     }
     pieces = rendered
     invalidateMeasurement()
   }
-
   private func checkLinks(_ links: WorkspaceFileLinks?, paths: [CitedPath]) {
     let next = links.map { LinkCheck(links: ObjectIdentifier($0), scope: $0.scope, paths: paths) }
     guard check != next else { return }
@@ -358,7 +331,6 @@ final class NativeMarkdownContent: NativeLayoutView {
     guard let links, !paths.isEmpty else { return }
     resolution = Task { await links.check(paths) }
   }
-
   private func readyMath(_ spans: [String]) -> [String: RenderedRichBlock] {
     var images: [String: RenderedRichBlock] = [:]
     for tex in spans {
@@ -368,7 +340,6 @@ final class NativeMarkdownContent: NativeLayoutView {
     }
     return images
   }
-
   private func typeset(_ math: [RichBlockRequest]) {
     guard math != requests else { return }
     requests = math
@@ -388,12 +359,10 @@ final class NativeMarkdownContent: NativeLayoutView {
       observation.observe { [weak self] in self?.render(last: last) }
     }
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     measure(width: limit.width, place: false)
   }
   override func arrange(in rect: CGRect) { _ = measure(width: rect.width, place: true) }
-
   private func measure(width: CGFloat?, place: Bool) -> CGSize {
     var size = CGSize.zero
     let fillsWidth = context.markdownFillsWidth
@@ -413,7 +382,6 @@ final class NativeMarkdownContent: NativeLayoutView {
     return size
   }
 }
-
 final class MarkdownGutterLayout: NativeLayoutView {
   enum Gutter { case baselineMarker, fullHeightRule }
   let gutter: Gutter
@@ -421,7 +389,6 @@ final class MarkdownGutterLayout: NativeLayoutView {
   let marker: NativeView
   let body: NativeView
   private let baseline: CGFloat?
-
   init(
     gutter: Gutter, spacing: CGFloat, marker: NativeView, content: NativeView,
     baseline: CGFloat? = nil
@@ -433,12 +400,10 @@ final class MarkdownGutterLayout: NativeLayoutView {
     addSubview(marker)
     addSubview(body)
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     layoutContent(limit.width, placing: false)
   }
   override func arrange(in rect: CGRect) { _ = layoutContent(rect.width, placing: true) }
-
   private func layoutContent(_ width: CGFloat?, placing: Bool) -> CGSize {
     let rule = gutter == .fullHeightRule
     let mark = rule ? CGSize(width: 3, height: 0) : marker.contentSizeThatFits()
@@ -463,18 +428,15 @@ final class MarkdownGutterLayout: NativeLayoutView {
     return CGSize(width: leading + content.width, height: height)
   }
 }
-
 nonisolated enum QuestionReplyMarkdown {
   static let prefix = "\u{0}omnigent-question-reply\u{0}"
   static let quotePrefix = "\u{21AA} Re: "
-
   static func text(_ replies: [QuestionReply]) -> String? {
     guard !replies.isEmpty,
       let data = try? JSONEncoder().encode(replies.map { [$0.question, $0.answer] })
     else { return nil }
     return String(bytes: data, encoding: .utf8).map { prefix + $0 }
   }
-
   static func replies(in text: String) -> [QuestionReply] {
     guard text.hasPrefix(prefix),
       let pairs = try? JSONDecoder().decode(
@@ -487,53 +449,44 @@ nonisolated enum QuestionReplyMarkdown {
     }
     return replies
   }
-
   static func blocks(_ replies: [QuestionReply]) -> [MarkdownBlock] {
     replies.flatMap { reply -> [MarkdownBlock] in
       let answer = MarkdownParser.parse(reply.answer)
       return reply.question.map { [.paragraph(quote($0))] + answer } ?? answer
     }
   }
-
   static func quote(_ question: String) -> AttributedString {
     var quote = AttributedString(quotePrefix + question)
     quote[QuestionReplyQuoteAttribute.self] = true
     return quote
   }
 }
-
 nonisolated enum QuestionReplyQuoteAttribute: AttributedStringKey {
   typealias Value = Bool
   static let name = "omnigent.questionReplyQuote"
 }
-
 nonisolated extension AttributedString {
   var isQuestionReplyQuote: Bool { runs.first?[QuestionReplyQuoteAttribute.self] == true }
 }
-
 nonisolated extension TypeRamp {
   static let questionQuoteScale: CGFloat = 0.85
   static let questionQuoteBelow: CGFloat = 4
   var questionQuote: CGFloat { (body * Self.questionQuoteScale).rounded() }
   var questionQuoteLineHeight: CGFloat { Self.snapped(questionQuote * 1.25) }
 }
-
 struct MessageMarkdown {
   let text: String
   var isStreaming = false
   var fillsWidth = true
   var linkedText: LinkedChatText?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     MarkdownView(text, isStreaming: isStreaming, linkedText: linkedText)
       .makeView(in: context.setting(\.markdownFillsWidth, fillsWidth))
   }
 }
-
 struct MessageTextBlocksView: NativeControlConfiguration {
   typealias Control = NativeMessageRun
   typealias Coordinator = Void
-
   let source: MessageTextSource?
   let blocks: [MarkdownBlock]
   let linked: [URL?]
@@ -542,9 +495,7 @@ struct MessageTextBlocksView: NativeControlConfiguration {
   let fillsWidth: Bool
   var isStreaming = false
   var lastBlockIsOpen = false
-
   func makeControl(context: Context) -> Control { Control(frame: .zero) }
-
   func refresh(_ view: Control, context: Context) {
     let environment = context.environment
     let style = MessageTextStyle(environment: environment, code: code)
@@ -566,13 +517,10 @@ struct MessageTextBlocksView: NativeControlConfiguration {
       document, fillsWidth: fillsWidth, isStreaming: isStreaming,
       copyFileCitation: environment.copyFileCitation, openURL: environment.openURL)
   }
-
   func measure(_ limit: ControlSizeLimit, control view: Control, context: Context) -> CGSize? {
     view.fittingSize(for: limit.width)
   }
-
   static func releaseControl(_ view: Control, coordinator: Void) { view.releaseContent() }
-
   static func document(
     source: MessageTextSource, blocks: [MarkdownBlock], linked: [URL?],
     math: [String: RenderedRichBlock] = [:], style: MessageTextStyle, links: WorkspaceFileLinks?
@@ -588,10 +536,8 @@ struct MessageTextBlocksView: NativeControlConfiguration {
     }
   }
 }
-
 #if os(macOS)
   typealias NativeMessageRun = MessageTextHostView
-
   final class MessageTextViews {
     static let shared = MessageTextViews(limit: 96)
     private let limit: Int
@@ -601,7 +547,6 @@ struct MessageTextBlocksView: NativeControlConfiguration {
     private var style: MessageTextStyle?
     var idleCount: Int { idle.count }
     init(limit: Int) { self.limit = limit }
-
     func checkOut(_ document: MessageTextDocument) -> MessageTextContentView {
       dropOtherLooks(than: document.palette.style)
       if let view = idle.removeValue(forKey: document.serial) {
@@ -611,7 +556,6 @@ struct MessageTextBlocksView: NativeControlConfiguration {
       made += 1
       return MessageTextContentView(document: document)
     }
-
     private func dropOtherLooks(than style: MessageTextStyle) {
       defer { self.style = style }
       guard let last = self.style, !last.hasSameLook(as: style) else { return }
@@ -619,7 +563,6 @@ struct MessageTextBlocksView: NativeControlConfiguration {
       { idle[serial] = nil }
       order.removeAll { idle[$0] == nil }
     }
-
     func checkIn(_ view: MessageTextContentView) {
       let serial = view.document.serial
       guard idle[serial] == nil else { return }
@@ -628,12 +571,10 @@ struct MessageTextBlocksView: NativeControlConfiguration {
       while order.count > limit { idle[order.removeFirst()] = nil }
     }
   }
-
   final class MessageTextHostView: NSView {
     private(set) var content: MessageTextContentView?
     private var fillsWidth = true
     override var isFlipped: Bool { true }
-
     func show(
       _ document: MessageTextDocument, fillsWidth: Bool, isStreaming: Bool = false,
       copyFileCitation: (@MainActor (String) -> Void)? = nil,
@@ -656,7 +597,6 @@ struct MessageTextBlocksView: NativeControlConfiguration {
       content?.openURL = openURL
       content?.copyFileCitation = copyFileCitation
     }
-
     func fittingSize(for width: CGFloat?) -> CGSize? {
       guard let content else { return nil }
       if fillsWidth, let width, width.isFinite, width >= MessageTextContentView.minimumWidth {
@@ -664,7 +604,6 @@ struct MessageTextBlocksView: NativeControlConfiguration {
       }
       return content.fittingSize(for: width, fillsWidth: fillsWidth)
     }
-
     func releaseContent() {
       guard let content else { return }
       content.wrappingChanged = nil
@@ -672,7 +611,6 @@ struct MessageTextBlocksView: NativeControlConfiguration {
       if !content.isStreaming { MessageTextViews.shared.checkIn(content) }
       self.content = nil
     }
-
     override func layout() {
       super.layout()
       if let content, content.frame != bounds { content.frame = bounds }
@@ -680,7 +618,6 @@ struct MessageTextBlocksView: NativeControlConfiguration {
   }
 #else
   typealias NativeMessageRun = MobileMessageRun
-
   final class MobileMessageRun: UIView, UITextViewDelegate {
     private let text = MessageTextSelectionView(usingTextLayoutManager: true)
     private var document: MessageTextDocument?
@@ -691,13 +628,11 @@ struct MessageTextBlocksView: NativeControlConfiguration {
     private var decorations: MessageTextLayersView?
     private var fragmentFit = MessageTextFragmentFit()
     private var streaming = false
-
     private struct Measurement {
       let width: CGFloat
       let size: CGSize
       let shapes: [MessageTextShape]
     }
-
     override init(frame: CGRect) {
       super.init(frame: frame)
       (
@@ -707,18 +642,13 @@ struct MessageTextBlocksView: NativeControlConfiguration {
       ) = (false, false, .clear, .zero, 0, false, false, .never, self)
       addSubview(text)
     }
-
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
-
     func show(
       _ document: MessageTextDocument, fillsWidth: Bool, isStreaming: Bool = false,
-      copyFileCitation: (@MainActor (String) -> Void)?,
-      openURL: @escaping @MainActor (URL) -> Void
+      copyFileCitation: (@MainActor (String) -> Void)?, openURL: @escaping @MainActor (URL) -> Void
     ) {
-      openLink = openURL
-      copyCitation = copyFileCitation
-      self.fillsWidth = fillsWidth
+      (openLink, copyCitation, self.fillsWidth) = (openURL, copyFileCitation, fillsWidth)
       guard self.document !== document || streaming != isStreaming else { return }
       let (previous, storage, selection) = (self.document, text.textStorage, text.selectedRange)
       let prefix =
@@ -730,16 +660,12 @@ struct MessageTextBlocksView: NativeControlConfiguration {
       text.linkTextAttributes = [
         .foregroundColor: document.palette.link, .underlineStyle: NSUnderlineStyle.single.rawValue,
       ]
-      let tail = NSRange(location: prefix, length: document.text.length - prefix)
-      storage.replaceCharacters(
-        in: NSRange(location: prefix, length: storage.length - prefix),
-        with: document.text.attributedSubstring(from: tail))
+      storage.replaceTail(from: prefix, with: document.text)
       if selection.length > 0, NSMaxRange(selection) <= prefix { text.selectedRange = selection }
       fragmentFit.keep(through: prefix)
       measured = nil
       setNeedsLayout()
     }
-
     func fittingSize(for width: CGFloat?) -> CGSize? {
       guard let document else { return nil }
       let width = max(1, width ?? Theme.transcriptWidth)
@@ -748,11 +674,10 @@ struct MessageTextBlocksView: NativeControlConfiguration {
         width: fillsWidth || document.hasWideBlocks ? width : min(fit.size.width, width),
         height: fit.size.height)
     }
-
     private func measure(_ document: MessageTextDocument, at width: CGFloat) -> Measurement? {
       if let measured, measured.width == width { return measured }
       guard let manager = text.textLayoutManager else { return nil }
-      let size = CGSize(width: width, height: 10_000_000)
+      let size = CGSize(width: width, height: MessageTextKit2.unlimitedHeight)
       if text.textContainer.size != size { text.textContainer.size = size }
       let fit = fragmentFit.measure(
         manager, width: width, closedThrough: streaming ? document.tailStart : 0)
@@ -763,14 +688,15 @@ struct MessageTextBlocksView: NativeControlConfiguration {
       measured = result
       return result
     }
-
     override func layoutSubviews() {
       super.layoutSubviews()
       guard let document, bounds.width > 0 else { return }
       var width = bounds.width
       if !fillsWidth, !document.hasWideBlocks, let measured, measured.size.width <= width + 0.5,
         measured.width > width
-      { width = measured.width }
+      {
+        width = measured.width
+      }
       guard let fit = measure(document, at: width) else { return }
       let frame = CGRect(
         x: 0, y: document.topInset, width: bounds.width,
@@ -789,16 +715,13 @@ struct MessageTextBlocksView: NativeControlConfiguration {
         layers.show(fit.shapes, palette: document.palette)
       }
     }
-
     func releaseContent() {
-      openLink = nil
-      copyCitation = nil
+      (openLink, copyCitation) = (nil, nil)
       decorations?.removeFromSuperview()
       (text.attributedText, measured, document, decorations, fragmentFit, streaming) = (
         nil, nil, nil, nil, MessageTextFragmentFit(), false
       )
     }
-
     func textView(
       _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
     ) -> UIMenu? {
@@ -806,7 +729,6 @@ struct MessageTextBlocksView: NativeControlConfiguration {
       return FileCitationMenu.selection(
         range, in: document.fileCitations, copy: copyCitation, suggestions: suggestedActions)
     }
-
     func textView(
       _ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction
     ) -> UIAction? {

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use super::requests::{malformed_detail, rejected, validate_identifier};
 use super::{ClientCore, SessionError, lock};
@@ -80,8 +80,6 @@ pub(super) fn method_missing(method: &str) -> SessionError {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Refresh the methods granted to this account on the session's host.
-    /// # Errors
-    /// Returns the connection or host error if the advertised capabilities could not be read.
     pub async fn pull_request_host_methods(
         &self,
         session: &str,
@@ -94,21 +92,7 @@ impl<T: HttpTransport> ClientCore<T> {
             }
             state.epoch
         };
-        let result = self
-            .workspace_unary_read_at_epoch(session, "GetCapabilities", &json!({}), epoch)
-            .await;
-        let served = match result {
-            Ok(value) => {
-                let values = value
-                    .get("capabilities")
-                    .cloned()
-                    .unwrap_or_else(|| json!([]));
-                serde_json::from_value::<BTreeSet<String>>(values)
-                    .map_err(|error| malformed_detail(format!("GetCapabilities: {error}")))?
-            }
-            Err(SessionError::HttpStatus { status: 404 | 501 }) => BTreeSet::new(),
-            Err(error) => return Err(error),
-        };
+        let served = self.workspace_capabilities(session, Some(epoch)).await?;
         let offered = if PAGE_READS.iter().all(|name| served.contains(*name)) {
             served
         } else {
@@ -131,6 +115,15 @@ impl<T: HttpTransport> ClientCore<T> {
         session: &str,
         method: &str,
     ) -> Result<bool, SessionError> {
+        let check = |empty: bool, has: bool| {
+            if empty {
+                Ok(false)
+            } else if has {
+                Ok(true)
+            } else {
+                Err(method_missing(method))
+            }
+        };
         {
             let state = lock(&self.state);
             let routes = &state.workspace_pull_requests;
@@ -138,23 +131,14 @@ impl<T: HttpTransport> ClientCore<T> {
                 return Ok(false);
             }
             if let Some(methods) = routes.by_session.get(session) {
-                return if methods.is_empty() {
-                    Ok(false)
-                } else if methods.contains(method) {
-                    Ok(true)
-                } else {
-                    Err(method_missing(method))
-                };
+                return check(methods.is_empty(), methods.contains(method));
             }
         }
         let methods = self.pull_request_host_methods(session).await?;
-        if methods.is_empty() {
-            Ok(false)
-        } else if methods.iter().any(|name| name == method) {
-            Ok(true)
-        } else {
-            Err(method_missing(method))
-        }
+        check(
+            methods.is_empty(),
+            methods.iter().any(|name| name == method),
+        )
     }
 
     pub(super) async fn read_host_pull_request_resource(

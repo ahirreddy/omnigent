@@ -8,22 +8,15 @@ import QuartzCore
 #if os(macOS)
   import AppKit
   typealias TranscriptNativeRowProtocol = TranscriptTableCell
-  typealias TranscriptTableFlashCell = TranscriptFlashRow
 #else
   import UIKit
   typealias TranscriptNativeRowProtocol = TranscriptCollectionRowView
-  typealias TranscriptCollectionFlashRow = TranscriptFlashRow
 #endif
-
 extension MainRunLoop {
-  nonisolated static func onMain(_ work: @escaping @MainActor @Sendable () -> Void) {
-    perform { MainActor.assumeIsolated { work() } }
-  }
   nonisolated static func onMain(
     after seconds: TimeInterval, _ work: @escaping @MainActor @Sendable () -> Void
   ) { perform(after: seconds) { MainActor.assumeIsolated { work() } } }
 }
-
 extension CATransaction {
   static func withoutActions(_ body: () -> Void) {
     begin()
@@ -32,7 +25,6 @@ extension CATransaction {
     body()
   }
 }
-
 @MainActor @Observable final class TranscriptTableEnvironment {
   @ObservationIgnored private(set) var unobservedValues: NativeViewContext?
   @ObservationIgnored private(set) var version: UInt64 = 0
@@ -57,7 +49,6 @@ extension CATransaction {
       values.workspaceFileLinks?.openURLAction(fallback: values.openURL) ?? values.openURL
     return { action($0) }
   }
-
   #if os(macOS)
     var toolCodeWraps = true
     @ObservationIgnored var saveToolCodeWrap: (Bool) -> Void = {
@@ -83,7 +74,6 @@ extension CATransaction {
     func onNextCodeWrapChange(_ action: @escaping @MainActor @Sendable () -> Void) {}
   #endif
 }
-
 @MainActor final class TranscriptCodeWrapWatcher {
   private var observing = false
   func watch(
@@ -102,25 +92,49 @@ extension CATransaction {
     onChange: @escaping @MainActor @Sendable () -> Void
   ) { if details.contains(where: \.isCode) { watch(in: environment, onChange: onChange) } }
 }
-
+@MainActor final class TranscriptObservation {
+  private(set) var isActive = false
+  private var generation = 0
+  func reset() {
+    isActive = false
+    generation &+= 1
+  }
+  func track<Value>(
+    when shouldTrack: Bool = true, _ read: () -> Value,
+    onChange: @escaping @MainActor @Sendable () -> Void
+  ) -> Value {
+    guard shouldTrack, !isActive else { return read() }
+    isActive = true
+    generation &+= 1
+    let token = generation
+    return withObservationTracking(read) { [weak self] in
+      MainRunLoop.onMain {
+        guard let self, self.generation == token else { return }
+        self.isActive = false
+        onChange()
+      }
+    }
+  }
+  func retrack<Value>(
+    _ read: () -> Value, onChange: @escaping @MainActor @Sendable () -> Void
+  ) -> Value {
+    reset()
+    return track(read, onChange: onChange)
+  }
+}
 @MainActor final class TranscriptLinkWatcher {
   private var checkTask: Task<Void, Never>?
-  private var watch = 0
+  private let observer = TranscriptObservation()
   func linkedPaths(
     for cited: [CitedPath], links: WorkspaceFileLinks?,
     onChange: @escaping @MainActor @Sendable (Bool) -> Void
   ) -> [URL?] {
     guard let links, !cited.isEmpty else { return [] }
-    watch += 1
-    let token = watch
     let scope = links.scope
-    let linked = withObservationTracking {
+    let linked = observer.retrack {
       cited.map { links.link(for: $0) }
-    } onChange: { [weak self, weak links] in
-      MainRunLoop.onMain {
-        guard let self, self.watch == token else { return }
-        onChange(links?.scope != scope)
-      }
+    } onChange: { [weak links] in
+      onChange(links?.scope != scope)
     }
     return linked.contains { $0 != nil } ? linked : []
   }
@@ -137,7 +151,6 @@ extension CATransaction {
     checkTask = Task { await links.check(cited) }
   }
 }
-
 struct TranscriptStatusPresentation {
   let title: String
   let symbol: String
@@ -170,7 +183,6 @@ struct TranscriptStatusPresentation {
     }
   }
 }
-
 class TranscriptFlippedView: NativeView { @objc dynamic func attachmentChanged() {} }
 class TranscriptNativeCellView: TranscriptFlippedView {
   var shown: TranscriptTableShown?
@@ -198,13 +210,11 @@ class TranscriptNativeCellView: TranscriptFlippedView {
   #endif
   func didLeaveScreen() { (self as? any TranscriptFlashRow)?.endFlash() }
 }
-
 @MainActor protocol TranscriptFlashRow: TranscriptNativeRowProtocol
 where Self: TranscriptNativeCellView {
   var style: TranscriptNativeTextStyle { get }
   var flashFrame: CGRect { get }
 }
-
 extension TranscriptFlashRow {
   static var flashHold: Duration { .seconds(0.6) }
   static var flashFade: TimeInterval { 0.9 }
@@ -248,7 +258,6 @@ extension TranscriptFlashRow {
     return view
   }
 }
-
 final class TranscriptFlashBackdropView: NativeView {
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -257,7 +266,6 @@ final class TranscriptFlashBackdropView: NativeView {
   }
   required init?(coder: NSCoder) { nil }
 }
-
 @MainActor final class TranscriptSecondClock {
   private var task: Task<Void, Never>?
   func update(running: Bool, immediate: Bool = false, tick: @escaping @MainActor () -> Void) {
@@ -279,7 +287,6 @@ final class TranscriptFlashBackdropView: NativeView {
     task = nil
   }
 }
-
 @MainActor final class TranscriptCopyReset {
   private var task: Task<Void, Never>?
   func cancel() {
@@ -294,13 +301,11 @@ final class TranscriptFlashBackdropView: NativeView {
     }
   }
 }
-
 nonisolated enum TranscriptChevron {
   static func symbol(expanded: Bool, rtl: Bool) -> String {
     expanded ? "chevron.down" : (rtl ? "chevron.left" : "chevron.right")
   }
 }
-
 nonisolated extension CGRect {
   static func rtl(
     leading: CGFloat, top: CGFloat, width: CGFloat, height: CGFloat, in containerWidth: CGFloat,
@@ -310,13 +315,11 @@ nonisolated extension CGRect {
       x: rtl ? containerWidth - leading - width : leading, y: top, width: width, height: height)
   }
 }
-
 extension NativeSlot {
   func apply(update: (NativeView) -> Void, make: () -> NativeView) {
     if let mounted = content { update(mounted) } else { content = make() }
   }
 }
-
 extension NativeView {
   func applyCardSurface(
     in values: NativeViewContext, radius: CGFloat = Theme.Radius.medium, border: NativeColor? = nil,
@@ -350,12 +353,12 @@ extension NativeView {
     return created
   }
 }
-
-func detachView<View: NativeView>(_ slot: inout View?) {
-  slot?.removeFromSuperview()
+@discardableResult func detachView<View: NativeView>(_ slot: inout View?) -> Bool {
+  guard let view = slot else { return false }
+  view.removeFromSuperview()
   slot = nil
+  return true
 }
-
 extension NativeIcon {
   func showSymbol(
     _ name: String, pointSize: CGFloat, weight: NativeFont.Weight = .regular,
@@ -366,7 +369,6 @@ extension NativeIcon {
   }
   var symbolSize: CGSize { image?.size ?? .zero }
 }
-
 final class TranscriptRowColumn: NativeSlot {
   var context = NativeViewContext()
   var bottom: CGFloat = 0
@@ -404,14 +406,12 @@ final class TranscriptRowColumn: NativeSlot {
     flash?.place(in: area)
   }
 }
-
 @MainActor private func banner(_ view: NativeView, in context: NativeViewContext) -> NativeView {
   guard context.transcriptAppearance.isCLI else { return view }
   let column = TranscriptRowColumn(content: view)
   (column.context, column.alwaysInset) = (context, true)
   return column
 }
-
 @MainActor struct TranscriptTableHeaderView {
   let header: TranscriptTableHeader
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -470,7 +470,6 @@ final class TranscriptRowColumn: NativeSlot {
     header.history != .none || header.plan != nil || header.superseded != nil || header.empty != nil
   }
 }
-
 @MainActor struct TranscriptTableFooterView {
   let footer: TranscriptTableFooter
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -534,13 +533,11 @@ final class TranscriptRowColumn: NativeSlot {
       || footer.turnFailure != nil || footer.sessionError != nil
   }
 }
-
 struct TranscriptTableShown: Equatable {
   var id: String
   var version: Int
   var width: CGFloat
 }
-
 enum TranscriptTableCellKind: Hashable {
   case hosted(TranscriptTableRowKind)
   case text(TranscriptTableRowKind)
@@ -560,7 +557,6 @@ enum TranscriptTableCellKind: Hashable {
     return false
   }
 }
-
 @MainActor struct TranscriptTableCellPool<Cell> {
   var parkedLimit = 48
   var spareLimit = 4
@@ -614,7 +610,6 @@ enum TranscriptTableCellKind: Hashable {
     spares[kind, default: []].append(cell)
   }
 }
-
 #if os(macOS)
   typealias TranscriptOverlayToggle = TranscriptMessageActionButton
   extension TranscriptFlippedView {
@@ -624,21 +619,17 @@ enum TranscriptTableCellKind: Hashable {
       attachmentChanged()
     }
   }
-
   extension TranscriptFlashBackdropView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
   }
-
   extension NativeImage {
     static func symbol(_ name: String) -> NativeImage? {
       NSImage(systemSymbolName: name, accessibilityDescription: nil)
     }
   }
-
   extension NativeIcon {
     fileprivate func applyIconTint(_ tint: NativeColor) { contentTintColor = tint }
   }
-
   extension NativeView {
     func ensureHoverTracking(
       _ slot: inout NSTrackingArea?,
@@ -680,7 +671,6 @@ enum TranscriptTableCellKind: Hashable {
     }
     func applyLayoutDirection(_ rtl: Bool) {}
   }
-
   extension NativeButtonBase {
     func setPrimaryAction(target: AnyObject, action: Selector) {
       (self.target, self.action) = (target, action)
@@ -694,14 +684,12 @@ enum TranscriptTableCellKind: Hashable {
       (self.font, lineBreakMode, alignment) = (font, .byTruncatingTail, .left)
     }
   }
-
   extension NativeLabel {
     static var transcriptLabelInset: CGFloat { TranscriptTableFoldButton.labelInset }
   }
   extension NativeColor {
     static var transcriptQuaternaryLabel: NativeColor { .quaternaryLabelColor }
   }
-
   extension TranscriptOverlayToggle {
     static func makeOverlayToggle() -> TranscriptOverlayToggle {
       let button = TranscriptMessageActionButton()
@@ -711,7 +699,6 @@ enum TranscriptTableCellKind: Hashable {
     func setToggleHover(_ color: NativeColor?) { hoverColor = color }
     func setPointerInteractive(_ enabled: Bool) {}
   }
-
   @MainActor protocol TranscriptTableCell: NSView {
     var shown: TranscriptTableShown? { get }
     var kind: TranscriptTableCellKind? { get }
@@ -720,11 +707,9 @@ enum TranscriptTableCellKind: Hashable {
     var idealHeight: CGFloat { get }
     func settle()
   }
-
   extension TranscriptTableCellPool where Cell == any TranscriptTableCell {
     init() { self.init(shownID: { $0.shown?.id }, kind: { $0.kind }) }
   }
-
   final class TranscriptTableClipView: NSClipView {
     var reflectsScroll = false
     weak var owner: TranscriptTableController?
@@ -741,7 +726,6 @@ enum TranscriptTableCellKind: Hashable {
       owner?.viewportResized()
     }
   }
-
   final class TranscriptTableScrollView: NSScrollView, RoutedScroller {
     weak var owner: TranscriptTableController?
     let edgeMask = CAGradientLayer()
@@ -790,21 +774,19 @@ enum TranscriptTableCellKind: Hashable {
       }
       wantsLayer = true
       CATransaction.withoutActions {
-        edgeMask.frame = bounds
-        let clear = CGColor(gray: 0, alpha: 0)
-        let opaque = CGColor(gray: 0, alpha: 1)
-        edgeMask.colors = [clear, opaque, opaque, clear]
+        let (clear, opaque) = (CGColor(gray: 0, alpha: 0), CGColor(gray: 0, alpha: 1))
         let (first, last) = isFlipped ? (top, bottom) : (bottom, top)
+        (edgeMask.frame, edgeMask.colors, edgeMask.startPoint, edgeMask.endPoint) = (
+          bounds, [clear, opaque, opaque, clear], CGPoint(x: 0.5, y: 0), CGPoint(x: 0.5, y: 1)
+        )
         edgeMask.locations = [0, first / height, 1 - last / height, 1].map {
           // swiftlint:disable:next legacy_objc_type
           NSNumber(value: Double($0))
         }
-        (edgeMask.startPoint, edgeMask.endPoint) = (CGPoint(x: 0.5, y: 0), CGPoint(x: 0.5, y: 1))
         if layer?.mask !== edgeMask { layer?.mask = edgeMask }
       }
     }
   }
-
   final class TranscriptTableNSView: NSTableView, MessageTextKeyScrolling {
     weak var owner: TranscriptTableController?
     var defersPrependViewport = false
@@ -868,7 +850,6 @@ enum TranscriptTableCellKind: Hashable {
       owner?.accessibilityRows() ?? super.accessibilityChildren()
     }
   }
-
   final class TranscriptTableRowView: NSTableRowView {
     static let identifier = NSUserInterfaceItemIdentifier("transcript-row")
     static let loopLimit = 500
@@ -911,7 +892,6 @@ enum TranscriptTableCellKind: Hashable {
       return found
     }
   }
-
   final class TranscriptTableKeyLoopEdge: NSView {
     enum Edge {
       case start
@@ -957,7 +937,6 @@ enum TranscriptTableCellKind: Hashable {
     }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
   }
-
   @MainActor enum TranscriptTableKeyLoopHops {
     static let limit = 8
     static let burst: CFTimeInterval = 0.02
@@ -970,7 +949,6 @@ enum TranscriptTableCellKind: Hashable {
       return hops <= limit
     }
   }
-
   extension TranscriptTableNSView {
     var shownRowViews: [TranscriptTableRowView] {
       var rows: [(Int, TranscriptTableRowView)] = []
@@ -1020,11 +998,9 @@ enum TranscriptTableCellKind: Hashable {
       attachmentChanged()
     }
   }
-
   extension NativeImage {
     static func symbol(_ name: String) -> NativeImage? { UIImage(systemName: name) }
   }
-
   extension NativeIcon { fileprivate func applyIconTint(_ tint: NativeColor) { tintColor = tint } }
   extension NativeView {
     fileprivate func animateOpacity(
@@ -1042,7 +1018,6 @@ enum TranscriptTableCellKind: Hashable {
       semanticContentAttribute = rtl ? .forceRightToLeft : .forceLeftToRight
     }
   }
-
   extension NativeButtonBase {
     func setPrimaryAction(target: AnyObject, action: Selector) {
       addTarget(target, action: action, for: .primaryActionTriggered)
@@ -1062,7 +1037,6 @@ enum TranscriptTableCellKind: Hashable {
       }
     }
   }
-
   extension NativeLabel { static var transcriptLabelInset: CGFloat { 0 } }
   extension NativeColor { static var transcriptQuaternaryLabel: NativeColor { .quaternaryLabel } }
   extension TranscriptOverlayToggle {

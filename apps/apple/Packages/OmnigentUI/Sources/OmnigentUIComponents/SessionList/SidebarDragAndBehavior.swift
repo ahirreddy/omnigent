@@ -8,9 +8,7 @@ import OmnigentWorkspaceUI
 nonisolated enum SidebarDragItem: Hashable {
   case session(String)
   case project(String)
-  private static let sessionPrefix = "omnigent-session:"
-  private static let projectPrefix = "omnigent-project:"
-
+  private static let (sessionPrefix, projectPrefix) = ("omnigent-session:", "omnigent-project:")
   init?(payload: String) {
     if payload.hasPrefix(Self.sessionPrefix) {
       self = .session(String(payload.dropFirst(Self.sessionPrefix.count)))
@@ -20,7 +18,6 @@ nonisolated enum SidebarDragItem: Hashable {
       return nil
     }
   }
-
   var payload: String {
     switch self {
     case .session(let id): Self.sessionPrefix + id
@@ -28,7 +25,6 @@ nonisolated enum SidebarDragItem: Hashable {
     }
   }
 }
-
 /// Destination for a sidebar drag-and-drop operation.
 nonisolated public enum SidebarDropTarget: Hashable, Sendable {
   /// A project folder.
@@ -45,7 +41,6 @@ nonisolated public enum SidebarDropTarget: Hashable, Sendable {
   case nest(SessionSummary)
   /// Zone that removes a session from its nest.
   case leaveNest
-
   var group: SessionGroup? {
     switch self {
     case .pinSlot: .pinned
@@ -54,7 +49,6 @@ nonisolated public enum SidebarDropTarget: Hashable, Sendable {
     }
   }
 }
-
 /// Resolved effect of dropping a session onto a sidebar target.
 nonisolated public enum SidebarDropAction: Hashable, Sendable {
   /// File into the project, optionally unpinning.
@@ -67,7 +61,6 @@ nonisolated public enum SidebarDropAction: Hashable, Sendable {
   case unpin
   /// No-op drop.
   case none
-
   /// Resolves the drop action for a session onto `target`.
   public static func resolve(
     session: SessionSummary, project: SessionProject?, isShared: Bool, target: SidebarDropTarget
@@ -87,29 +80,24 @@ nonisolated public enum SidebarDropAction: Hashable, Sendable {
     }
   }
 }
-
 extension SessionProject {
   static func reordered(_ projects: [Self], moving: String, onto target: String) -> [Self] {
     projects.reordered(moving: moving, onto: target)
   }
 }
-
 struct SidebarDropHandler {
   let state: SidebarViewState
   let actions: SidebarActions
-
   func rowTarget(
     _ session: SessionSummary, in section: SidebarSections.Section, isNested: Bool = false
   ) -> SidebarDropTarget? {
     if section.isPinned { return isNested ? .pinned : .pinSlot(session.id) }
     return state.display.groupBy == .default && section.showsDisplayMenu ? .sessions : nil
   }
-
   func sectionTarget(_ section: SidebarSections.Section) -> SidebarDropTarget? {
     if section.isPinned { return .pinned }
     return state.display.groupBy == .default && section.showsDisplayMenu ? .sessions : nil
   }
-
   func reordering(_ session: SessionSummary, onto target: SidebarDropTarget) -> (
     group: SessionGroup, ids: [String]
   )? {
@@ -124,7 +112,6 @@ struct SidebarDropHandler {
       moving: session.id, onto: targetID)
     return moved.isEmpty ? nil : (group, SidebarSections.orderIDs(moved, in: group))
   }
-
   func move(in group: SessionGroup?) -> SessionRowMove? {
     guard let group, let reorder = actions.reorderGroup,
       SidebarSections.units(of: group, in: state).count > 1
@@ -133,7 +120,6 @@ struct SidebarDropHandler {
       rows: { SidebarSections.units(of: group, in: state) },
       save: { reorder(group, SidebarSections.orderIDs($0, in: group)) })
   }
-
   @MainActor func drop(_ item: SidebarDragItem, on target: SidebarDropTarget) -> Bool {
     switch item {
     case .project(let id):
@@ -163,12 +149,10 @@ struct SidebarDropHandler {
       return true
     }
   }
-
   func movesBetweenNests(_ session: SessionSummary) -> Bool {
     actions.sessions.moveToNest != nil && !session.isArchived
       && state.rowInfo[session.id]?.isShared != true
   }
-
   func rowDrag(_ session: SessionSummary, movesWithFamily: Bool) -> SidebarRowDrag {
     let moves = movesBetweenNests(session)
     return SidebarRowDrag(
@@ -177,14 +161,12 @@ struct SidebarDropHandler {
       joinsNest: moves && session.family != nil && actions.sessions.canJoinNests,
       gridAccount: state.gridAccount)
   }
-
   func leavesNest(_ id: String?) -> Bool {
     guard let id, let session = state.list.sessions.first(where: { $0.id == id }) else {
       return false
     }
     return session.isNestedMember && movesBetweenNests(session)
   }
-
   @MainActor func rowDrop(
     _ item: SidebarDragItem, on row: SessionSummary, zone: SidebarRowDropZone,
     target: SidebarDropTarget?
@@ -192,10 +174,11 @@ struct SidebarDropHandler {
     if zone == .nest, drop(item, on: .nest(row)) { return true }
     if case .session(let id) = item, leavesNest(id),
       state.list.sessions.first(where: { $0.id == id })?.family?.id != row.family?.id
-    { return drop(item, on: .leaveNest) }
+    {
+      return drop(item, on: .leaveNest)
+    }
     return target.map { drop(item, on: $0) } ?? false
   }
-
   @MainActor func nestDrop(_ id: String, into destination: SessionSummary?) -> Bool {
     guard let move = actions.sessions.moveToNest,
       let session = state.list.sessions.first(where: { $0.id == id }), movesBetweenNests(session)
@@ -211,45 +194,37 @@ struct SidebarDropHandler {
     return true
   }
 }
-
 enum SidebarRowDropZone: Hashable {
   case row, nest
   static func at(_ offset: CGFloat, height: CGFloat) -> Self {
     height > 0 && abs(offset - height / 2) < height / 4 ? .nest : .row
   }
 }
-
 struct SidebarRowDrag {
   let id: String
   let payload: String?
   let joinsNest: Bool
   var gridAccount: String?
 }
-
 @MainActor @Observable final class SidebarBehavior {
   var searchCollapsed: Set<String> = []
   private(set) var heldOrder: [String: Int] = [:]
-
   func pointer(inside: Bool, sessions: [SessionSummary]) {
     if inside {
       guard heldOrder.isEmpty else { return }
-      var order: [String: Int] = [:]
-      for (index, session) in sessions.enumerated() where order[session.id] == nil {
-        order[session.id] = index
-      }
-      heldOrder = order
+      heldOrder = Dictionary(
+        sessions.enumerated().map { ($0.element.id, $0.offset) },
+        uniquingKeysWith: { first, _ in first })
     } else if !heldOrder.isEmpty {
       heldOrder = [:]
     }
   }
-
   func holding(_ state: SidebarViewState) -> SidebarViewState {
     guard !heldOrder.isEmpty else { return state }
     var state = state
     state.list.sessions = Self.holding(state.list.sessions, order: heldOrder)
     return state
   }
-
   nonisolated static func holding(_ sessions: [SessionSummary], order: [String: Int])
     -> [SessionSummary]
   {
@@ -259,7 +234,6 @@ struct SidebarRowDrag {
     }
     return sessions.filter(\.isPinned) + rest.map(\.element)
   }
-
   nonisolated static func addsPin(_ old: [SessionSummary], _ new: [SessionSummary]) -> Bool {
     guard !old.isEmpty else { return false }
     let previous = SidebarFamilies.Index(old)
@@ -268,12 +242,10 @@ struct SidebarRowDrag {
     }
   }
 }
-
 nonisolated enum SidebarMarker: Hashable {
   case needsYou(requests: Int)
   case working, background, failed, disconnected, sandboxOff, unread
   static let disconnectedSymbol = "bolt.horizontal.circle"
-
   @MainActor func disconnectedTint(contrast: InterfaceContrast) -> NativeColor {
     self == .sandboxOff && contrast != .increased ? .tertiaryLabel : .secondaryLabel
   }
@@ -284,7 +256,6 @@ nonisolated enum SidebarMarker: Hashable {
   static func work(backgroundOnly: Bool, unread: Bool) -> Self {
     backgroundOnly ? (unread ? .unread : .background) : .working
   }
-
   static func activity(
     _ state: SessionAttentionState, backgroundOnly: Bool, unread: Bool, requests: Int
   ) -> Self? {
@@ -295,22 +266,21 @@ nonisolated enum SidebarMarker: Hashable {
     case .idle, .unread: nil
     }
   }
-
   static func hidden(_ row: SidebarRowContent) -> Self? {
     if let marker = activity(
       row.session.attention, backgroundOnly: row.info.backgroundOnly, unread: row.isUnread,
       requests: row.requests ?? 1)
-    { return marker }
+    {
+      return marker
+    }
     if row.info.isDisconnected { return row.info.disconnectedMarker }
     return row.session.attention == .unread || row.isUnread ? .unread : nil
   }
-
   static func strongest(_ rows: some Sequence<SidebarRowContent>) -> Self? {
     var totals = SidebarMarkerTotals()
     for row in rows { totals.add(hidden(row), count: 1) }
     return totals.strongest
   }
-
   var accessibilityText: String {
     switch self {
     case .needsYou(let requests): requests > 1 ? "Needs you, \(requests) requests" : "Needs you"
@@ -322,11 +292,9 @@ nonisolated enum SidebarMarker: Hashable {
     }
   }
 }
-
 extension SessionRowInfo {
   nonisolated var disconnectedMarker: SidebarMarker { isSandboxOff ? .sandboxOff : .disconnected }
 }
-
 @MainActor struct SidebarHiddenMarker {
   let sessions: [SessionSummary]
   let state: SidebarViewState
@@ -335,7 +303,6 @@ extension SessionRowInfo {
     SidebarMarker.strongest(sessions.map { live?.row($0.id, false) ?? state.rowContent($0) })
   }
 }
-
 extension SidebarRowContent {
   func current(live: SidebarLive?, showsDraft: Bool) -> Self {
     var row = live?.row(session.id, showsDraft) ?? self
@@ -343,13 +310,11 @@ extension SidebarRowContent {
     return row
   }
 }
-
 struct SidebarMarkerView: NativeControlConfiguration {
-  typealias Coordinator = Void
   typealias Control = SidebarActivityView
+  typealias Coordinator = Void
   let marker: SidebarMarker
   var isInButton = false
-
   func makeControl(context: Context) -> Control { Control(frame: .zero) }
   func refresh(_ control: Control, context: Context) {
     control.show(
@@ -362,27 +327,21 @@ struct SidebarMarkerView: NativeControlConfiguration {
     control.idealSize
   }
 }
-
 @MainActor final class SidebarHiddenActivity {
   private final class Member {
     var fallback: SidebarMarker?
-    var usesFallback = true
-    var occurrences = 1
+    var (usesFallback, occurrences) = (true, 1)
     var marker: SidebarMarker?
     var worker: Task<Void, Never>?
     deinit { worker?.cancel() }
   }
-
   private var members: [String: Member] = [:]
   private var totals = SidebarMarkerTotals()
-  private var owner: ObjectIdentifier?
-  private var pending: SidebarHiddenMarker?
-  private var queued = false
-  private var applying = false
+  private var (owner, pending): (ObjectIdentifier?, SidebarHiddenMarker?) = (nil, nil)
+  private var (queued, applying) = (false, false)
   private var published: SidebarMarker?
   private var hasPublished = false
   private var deliver: ((SidebarMarker?) -> Void)?
-
   func show(_ hidden: SidebarHiddenMarker?, apply: @escaping (SidebarMarker?) -> Void) {
     deliver = apply
     guard let hidden, !hidden.sessions.isEmpty, hidden.live != nil else {
@@ -393,14 +352,11 @@ struct SidebarMarkerView: NativeControlConfiguration {
     pending = hidden
     guard !queued else { return }
     queued = true
-    MainRunLoop.perform { [weak self] in
-      MainActor.assumeIsolated {
-        self?.queued = false
-        self?.startIfNeeded()
-      }
+    MainRunLoop.onMain { [weak self] in
+      self?.queued = false
+      self?.startIfNeeded()
     }
   }
-
   func startIfNeeded() {
     guard let hidden = pending, let live = hidden.live else { return }
     (pending, applying) = (nil, true)
@@ -440,18 +396,15 @@ struct SidebarMarkerView: NativeControlConfiguration {
       members.removeValue(forKey: id)
     }
   }
-
   func detach() {
     deliver = nil
     (pending, hasPublished) = (nil, false)
   }
-
   func cancel() {
     detach()
     members.removeAll()
     (totals, owner, published) = (SidebarMarkerTotals(), nil, nil)
   }
-
   private func set(_ marker: SidebarMarker?, for member: Member) {
     guard member.marker != marker else { return }
     totals.add(member.marker, count: -member.occurrences)
@@ -459,7 +412,6 @@ struct SidebarMarkerView: NativeControlConfiguration {
     member.marker = marker
     if !applying { publish() }
   }
-
   private func publish() {
     let next = totals.strongest
     guard !hasPublished || next != published else { return }
@@ -467,11 +419,9 @@ struct SidebarMarkerView: NativeControlConfiguration {
     deliver?(next)
   }
 }
-
 nonisolated struct SidebarMarkerTotals {
   private var requests = 0
   private var counts: [SidebarMarker: Int] = [:]
-
   mutating func add(_ marker: SidebarMarker?, count: Int) {
     guard let marker else { return }
     if case .needsYou(let pending) = marker {
@@ -480,15 +430,14 @@ nonisolated struct SidebarMarkerTotals {
       counts[marker, default: 0] += count
     }
   }
-
   var strongest: SidebarMarker? {
     requests > 0
       ? .needsYou(requests: requests)
-      : [SidebarMarker.working, .background, .failed, .disconnected, .unread, .sandboxOff]
-        .first { counts[$0, default: 0] > 0 }
+      : [SidebarMarker.working, .background, .failed, .disconnected, .unread, .sandboxOff].first {
+        counts[$0, default: 0] > 0
+      }
   }
 }
-
 @Observable final class SidebarMemory {
   let account: String?
   let store: UserDefaults
@@ -510,21 +459,17 @@ nonisolated struct SidebarMarkerTotals {
   @ObservationIgnored lazy var boardsEnabled = StoredPreference(
     InterfacePreferences.projectBoardKey, default: true, store: store)
   let dialogs = SessionDialogState()
-
   init(account: String?, store: UserDefaults = .standard) {
     (self.account, self.store) = (account, store)
   }
-
   func value<Value>(_ path: ReferenceWritableKeyPath<SidebarMemory, Value>) -> NativeValue<Value> {
     NativeValue(get: { self[keyPath: path] }, set: { self[keyPath: path] = $0 })
   }
-
   private func disclosure(_ key: String) -> StoredPreference<String> {
     StoredPreference(
       SidebarNavigationOrder.scoped(key, account: account), default: "", store: store)
   }
 }
-
 @Observable final class SessionDialogState {
   @ObservationIgnored var present: () -> Void = {}
   var renaming: SessionSummary? { didSet { if renaming != nil { present() } } }
@@ -540,11 +485,9 @@ nonisolated struct SidebarMarkerTotals {
   var confirmingProjectDelete: SessionProject? {
     didSet { if confirmingProjectDelete != nil { present() } }
   }
-
   func value<Value>(_ path: ReferenceWritableKeyPath<SessionDialogState, Value>) -> NativeValue<
     Value
   > { NativeValue(get: { self[keyPath: path] }, set: { self[keyPath: path] = $0 }) }
-
   func show(
     in context: NativeViewContext, presenter: ProjectFormPresenter? = nil,
     rowInfo: [String: SessionRowInfo], sessions sessionsActions: SessionListActions,
@@ -557,20 +500,20 @@ nonisolated struct SidebarMarkerTotals {
       confirmingBulkDelete: value(\.confirmingBulkDelete),
       confirmingLeave: value(\.confirmingLeave), confirmingStop: value(\.confirmingStop),
       rowInfo: rowInfo, actions: sessionsActions, deletedMany: deletedMany
-    ).present(in: context) { return }
+    ).present(in: context) {
+      return
+    }
     ProjectDialogs(
       prompt: value(\.projectPrompt), name: value(\.projectName),
       confirmingDelete: value(\.confirmingProjectDelete), actions: actions, runChoices: choices
     ).present(in: context, presenter: presenter)
   }
 }
-
 nonisolated struct SidebarHeaderFrames {
   let size: CGSize
   let brand: CGRect
   let server: CGRect?
   let tools: CGRect
-
   init(
     width proposed: CGFloat?, brand: CGSize, server: CGSize?, tools: CGSize, spacing: CGFloat,
     rightToLeft: Bool = false
@@ -593,8 +536,7 @@ nonisolated struct SidebarHeaderFrames {
       wrapped
         ? frame(
           CGSize(width: min(width, name.width), height: name.height), leading: 0,
-          top: firstRow + spacing)
-        : frame(name, leading: available - name.width)
+          top: firstRow + spacing) : frame(name, leading: available - name.width)
     }
     size = CGSize(width: width, height: max(firstRow, self.server?.maxY ?? 0))
   }

@@ -22,11 +22,10 @@ struct NestedComposer: Equatable {
   }
   var sourceHostID: String? { source?.configuration?.hostId }
   var notice: String {
-    switch phase {
-    case .unavailable: "Nested agents are not available on this server."
-    case .sourceUnavailable: "Source session is unavailable."
-    case .loading, .ready: "Loading source session\u{2026}"
-    }
+    phase == .unavailable
+      ? "Nested agents are not available on this server."
+      : phase == .sourceUnavailable
+        ? "Source session is unavailable." : "Loading source session\u{2026}"
   }
   var subtitle: String? {
     source.map {
@@ -95,17 +94,42 @@ struct LaunchSkillsRequest: Hashable {
     await loadMcpServices(creation)
   }
   func applyDefaults(_ catalog: OmnigentCoreFFI.CreationCatalog) {
-    defaultToSandbox(catalog)
+    let rememberedHost = preferences.string(forKey: DefaultsKey.host).flatMap { id in
+      catalog.hosts.contains { $0.hostId == id && $0.isAvailable } ? id : nil
+    }
+    if !didDefaultToSandbox {
+      didDefaultToSandbox = true
+      let offered = sandboxProviderOptions(catalog: catalog)
+      let last = preferences.string(forKey: DefaultsKey.sandboxProvider)
+      if !hostWasChosen, !isSandbox, !startsPendingAgent, !offered.isEmpty, rememberedHost == nil,
+        last != nil || !catalog.hosts.contains(where: \.isAvailable)
+      {
+        (sandbox.provider, isSandbox) = (
+          (offered.first { ($0.provider ?? "") == last } ?? offered[0]).provider, true
+        )
+      }
+    }
     let hosts = catalog.hosts.filter { offersMachine($0.hostId) }
     if !hostWasChosen, !hosts.contains(where: { $0.hostId == selection.hostId && $0.isAvailable }) {
       let fallback = hosts.first(where: \.isAvailable) ?? hosts.first
-      let remembered = rememberedHost(catalog).flatMap { offersMachine($0) ? $0 : nil }
-      let next = remembered ?? fallback?.hostId ?? selection.hostId
+      let next =
+        rememberedHost.flatMap { offersMachine($0) ? $0 : nil } ?? fallback?.hostId
+        ?? selection.hostId
       if !selection.hostId.isEmpty, next != selection.hostId { forgetFolder() }
       selection.hostId = next
     }
     guard !agentWasChosen, !startsPendingAgent else { return }
-    let agent = defaultAgent(catalog)
+    let ordered = NewSessionAdapter.agents(catalog, hostID: selection.hostId).choices
+    let ready = ordered.filter { $0.unavailableReason == nil }.map(\.id)
+    let remembered = preferences.string(forKey: DefaultsKey.agent).flatMap { id in
+      catalog.agents.contains { $0.id == id } ? id : nil
+    }
+    let configured = catalog.agents.first { $0.name == catalog.defaultAgentName }?.id
+    let readyRemembered = remembered.flatMap { ready.contains($0) ? $0 : nil }
+    let readyConfigured = configured.flatMap { ready.contains($0) ? $0 : nil }
+    let fallback =
+      ordered.contains { $0.id == selection.agentId } ? selection.agentId : ordered.first?.id
+    let agent = readyRemembered ?? readyConfigured ?? ready.first ?? remembered ?? fallback ?? ""
     if agent != selection.agentId { resetAgent(agent, in: &selection) }
   }
   func scheduleReload(_ creation: CreationStore) {
@@ -168,22 +192,32 @@ struct LaunchSkillsRequest: Hashable {
   }
   func start(_ creation: CreationStore, text: String) {
     if nested != nil { return startNested(creation, text: text) }
-    rememberChoices()
+    if isSandbox {
+      preferences.set(sandbox.provider ?? "", forKey: DefaultsKey.sandboxProvider)
+      if let profile = sandbox.profile {
+        preferences.set(profile.id, forKey: DefaultsKey.sandboxProfile)
+      }
+      preferences.removeObject(forKey: DefaultsKey.host)
+    } else if !selection.hostId.isEmpty {
+      preferences.set(selection.hostId, forKey: DefaultsKey.host)
+      preferences.removeObject(forKey: DefaultsKey.sandboxProvider)
+    }
+    rememberAgent()
     var selection = startingSelection(creation)
     (selection.projectId, selection.mcpRegistryServices) = (
       project?.id, mcpLaunchServices(creation)
     )
     let (title, message) = workflowStart(text: text, selection: &selection)
-    if isSandbox {
-      let target = sandbox.target(creation.catalog.value)
-      Task {
+    let target = isSandbox ? sandbox.target(creation.catalog.value) : nil
+    Task {
+      if let target {
         await creation.createInSandbox(
           selection, target: target, title: title, firstMessage: message)
+      } else if let draft = pendingAgent, selection.agentId == Self.pendingAgentID {
+        await creation.create(agent: draft, selection, firstMessage: message)
+      } else {
+        await creation.create(selection, title: title, firstMessage: message)
       }
-    } else if let draft = pendingAgent, selection.agentId == Self.pendingAgentID {
-      Task { await creation.create(agent: draft, selection, firstMessage: message) }
-    } else {
-      Task { await creation.create(selection, title: title, firstMessage: message) }
     }
   }
   func harnessNotice(_ creation: CreationStore) -> (text: String, name: String)? {
@@ -266,37 +300,6 @@ struct LaunchSkillsRequest: Hashable {
     )
     return options
   }
-  private func defaultAgent(_ catalog: OmnigentCoreFFI.CreationCatalog) -> String {
-    let ordered = NewSessionAdapter.agents(catalog, hostID: selection.hostId).choices
-    let ready = ordered.filter { $0.unavailableReason == nil }.map(\.id)
-    let remembered = preferences.string(forKey: DefaultsKey.agent).flatMap { id in
-      catalog.agents.contains { $0.id == id } ? id : nil
-    }
-    let configured = catalog.agents.first { $0.name == catalog.defaultAgentName }?.id
-    if let remembered, ready.contains(remembered) { return remembered }
-    if let configured, ready.contains(configured) { return configured }
-    return ready.first ?? remembered
-      ?? (ordered.contains { $0.id == selection.agentId } ? selection.agentId : ordered.first?.id)
-      ?? ""
-  }
-  private func rememberedHost(_ catalog: OmnigentCoreFFI.CreationCatalog) -> String? {
-    preferences.string(forKey: DefaultsKey.host).flatMap { id in
-      catalog.hosts.contains { $0.hostId == id && $0.isAvailable } ? id : nil
-    }
-  }
-  private func defaultToSandbox(_ catalog: OmnigentCoreFFI.CreationCatalog) {
-    guard !didDefaultToSandbox else { return }
-    didDefaultToSandbox = true
-    let offered = sandboxProviderOptions(catalog: catalog)
-    guard !hostWasChosen, !isSandbox, !startsPendingAgent, !offered.isEmpty,
-      rememberedHost(catalog) == nil
-    else { return }
-    let last = preferences.string(forKey: DefaultsKey.sandboxProvider)
-    guard last != nil || !catalog.hosts.contains(where: \.isAvailable) else { return }
-    (sandbox.provider, isSandbox) = (
-      (offered.first { ($0.provider ?? "") == last } ?? offered[0]).provider, true
-    )
-  }
   func reloadChoices(_ creation: CreationStore, _ selection: OmnigentCoreFFI.CreationSelection)
     async
   {
@@ -351,19 +354,6 @@ struct LaunchSkillsRequest: Hashable {
     if !selection.agentId.isEmpty, selection.agentId != Self.pendingAgentID {
       preferences.set(selection.agentId, forKey: DefaultsKey.agent)
     }
-  }
-  private func rememberChoices() {
-    if isSandbox {
-      preferences.set(sandbox.provider ?? "", forKey: DefaultsKey.sandboxProvider)
-      if let profile = sandbox.profile {
-        preferences.set(profile.id, forKey: DefaultsKey.sandboxProfile)
-      }
-      preferences.removeObject(forKey: DefaultsKey.host)
-    } else if !selection.hostId.isEmpty {
-      preferences.set(selection.hostId, forKey: DefaultsKey.host)
-      preferences.removeObject(forKey: DefaultsKey.sandboxProvider)
-    }
-    rememberAgent()
   }
   func folderSeedTrigger(_ creation: CreationStore, list: SessionListStore) -> String {
     let isOnline = creation.catalog.value?.hosts.contains {
@@ -428,12 +418,80 @@ struct LaunchSkillsRequest: Hashable {
       ? NestedComposer.placeholder
       : workflowPlaceholder ?? project.map { "Start a new session in \($0.name)" }
         ?? "Describe a task to start a new session\u{2026}"
+    let delivery: DeliveryState =
+      if let error = attachmentError ?? projectError, creation.phase == .editing {
+        .failed(message: error)
+      } else {
+        switch creation.phase {
+        case .editing, .created(_, nil): .idle
+        case .creating: .sending
+        case .failed(let error): .failed(message: error.message)
+        case .uncertain(let error):
+          .uncertain(
+            message: "The session may have been created: \(error.message) Check Sessions first.")
+        case .created(_, .some(let error)):
+          .failed(
+            message: "The session was created, but the first message failed: \(error.message)")
+        }
+      }
+    let availability: ComposerAvailability =
+      switch creation.catalog {
+      case .idle, .loading: .unavailable(reason: "Loading hosts and agents\u{2026}")
+      case .failed(let error): .unavailable(reason: error.message)
+      case .loaded:
+        {
+          if nested == nil, let problem = mcpProblem(creation) {
+            return .unavailable(reason: problem)
+          }
+          let problem: String? =
+            if isSandbox {
+              selectedAgent(creation) == nil || startsPendingAgent
+                ? "Choose an agent." : sandbox.problem(catalog, sandboxes: sandboxes)
+            } else if startsPendingAgent {
+              pendingAgentProblem(creation)
+            } else if needsHost(creation) {
+              "Connect a host to run agents on."
+            } else if selection.workspace.isEmpty {
+              "Choose the folder the session works in."
+            } else {
+              nested.map {
+                creation.nestedUnavailableReason(selection, sourceHostID: $0.sourceHostID)
+              }
+                ?? creation.unavailableReason(selection)
+            }
+          return problem.map { .unavailable(reason: $0) } ?? .available
+        }()
+      }
+    let (host, server) = (selectedHost(creation), connection.connectedServer)
+    let contextProblem = catalog.flatMap { cat in
+      nested.map {
+        nestedUnavailableReason(
+          catalog: cat, agentId: selection.agentId, hostId: selection.hostId,
+          sourceHostId: $0.sourceHostID)
+      }
+        ?? creationUnavailableReason(
+          catalog: cat, agentId: selection.agentId, hostId: selection.hostId)
+    }
+    let context = ExecutionContext(
+      agent: nil, harness: agent?.harness,
+      host: isSandbox
+        ? sandbox.option(catalog)?.label ?? "New Sandbox"
+        : ExecutionContext.hostDisplayName(host?.name),
+      hostKind: isSandbox || host?.sandboxProvider != nil ? .cloud : .machine,
+      isHostOnline: isSandbox ? true : host.map { $0.status == "online" },
+      server: ExecutionContext.serverDisplayName(
+        name: server?.serverName, baseURL: server?.baseUrl),
+      directory: isSandbox || selection.workspace.isEmpty ? nil : selection.workspace,
+      sandbox: isSandbox
+        ? "Managed sandbox \u{00B7} \(sandbox.option(catalog)?.provider ?? "server default")"
+        : host.map {
+          $0.sandboxProvider.map { "Managed sandbox \u{00B7} \($0)" } ?? "None (runs on the host)"
+        }, unavailableReason: isSandbox || startsPendingAgent ? nil : contextProblem)
     var state = ComposerViewState(
-      availability: availability(creation), delivery: delivery(creation.phase),
-      attachments: attachmentChips(creation), acceptsAttachments: !isSandbox, configuration: config,
-      placeholder: placeholder, hosts: ComposerHosts(hosts: hosts, selectedID: hostID),
-      approvalModes: approvalChoices(agent), purpose: .start,
-      context: context(creation, connection: connection))
+      availability: availability, delivery: delivery, attachments: attachmentChips(creation),
+      acceptsAttachments: !isSandbox, configuration: config, placeholder: placeholder,
+      hosts: ComposerHosts(hosts: hosts, selectedID: hostID),
+      approvalModes: approvalChoices(agent), purpose: .start, context: context)
     (state.submitWithCommandReturn, state.sendsWithoutText) = (
       submitWithCommandReturn, sendsWorkflowWithoutText
     )
@@ -454,107 +512,39 @@ struct LaunchSkillsRequest: Hashable {
     else { return .unavailable }
     return selection.smartRouting ? .enabled : .disabled
   }
-  private func context(_ creation: CreationStore, connection: ConnectionStore) -> ExecutionContext {
-    let (catalog, host, server) = (
-      creation.catalog.value, selectedHost(creation), connection.connectedServer
-    )
-    let problem = catalog.flatMap { cat in
-      nested.map {
-        nestedUnavailableReason(
-          catalog: cat, agentId: selection.agentId, hostId: selection.hostId,
-          sourceHostId: $0.sourceHostID)
-      }
-        ?? creationUnavailableReason(
-          catalog: cat, agentId: selection.agentId, hostId: selection.hostId)
-    }
-    return ExecutionContext(
-      agent: nil, harness: selectedAgent(creation)?.harness,
-      host: isSandbox
-        ? sandbox.option(catalog)?.label ?? "New Sandbox"
-        : ExecutionContext.hostDisplayName(host?.name),
-      hostKind: isSandbox || host?.sandboxProvider != nil ? .cloud : .machine,
-      isHostOnline: isSandbox ? true : host.map { $0.status == "online" },
-      server: ExecutionContext.serverDisplayName(
-        name: server?.serverName, baseURL: server?.baseUrl),
-      directory: isSandbox || selection.workspace.isEmpty ? nil : selection.workspace,
-      sandbox: isSandbox
-        ? "Managed sandbox \u{00B7} \(sandbox.option(catalog)?.provider ?? "server default")"
-        : host.map {
-          $0.sandboxProvider.map { "Managed sandbox \u{00B7} \($0)" } ?? "None (runs on the host)"
-        }, unavailableReason: isSandbox || startsPendingAgent ? nil : problem)
-  }
-  private func availability(_ creation: CreationStore) -> ComposerAvailability {
-    switch creation.catalog {
-    case .idle, .loading: return .unavailable(reason: "Loading hosts and agents\u{2026}")
-    case .failed(let error): return .unavailable(reason: error.message)
-    case .loaded:
-      if nested == nil, let problem = mcpProblem(creation) { return .unavailable(reason: problem) }
-      let problem: String? =
-        if isSandbox {
-          selectedAgent(creation) == nil || startsPendingAgent
-            ? "Choose an agent." : sandbox.problem(creation.catalog.value, sandboxes: sandboxes)
-        } else if startsPendingAgent {
-          pendingAgentProblem(creation)
-        } else if needsHost(creation) {
-          "Connect a host to run agents on."
-        } else if selection.workspace.isEmpty {
-          "Choose the folder the session works in."
-        } else {
-          nested.map { creation.nestedUnavailableReason(selection, sourceHostID: $0.sourceHostID) }
-            ?? creation.unavailableReason(selection)
-        }
-      return problem.map { .unavailable(reason: $0) } ?? .available
-    }
-  }
-  private func delivery(_ phase: OmnigentStores.CreationPhase) -> DeliveryState {
-    if let error = attachmentError ?? projectError, phase == .editing {
-      return .failed(message: error)
-    }
-    return switch phase {
-    case .editing, .created(_, nil): .idle
-    case .creating: .sending
-    case .failed(let error): .failed(message: error.message)
-    case .uncertain(let error):
-      .uncertain(
-        message: "The session may have been created: \(error.message) Check Sessions first.")
-    case .created(_, .some(let error)):
-      .failed(message: "The session was created, but the first message failed: \(error.message)")
-    }
-  }
   func applyProject(_ project: ProjectSummary, _ creation: CreationStore) async {
     (self.project, projectError) = (project, nil)
     if creation.catalog.value == nil { await creation.loadCatalog() }
     switch await creation.projectSettings(project) {
     case .success(let settings):
-      if self.project == project { applyProjectSettings(settings, creation) }
+      guard self.project == project else { return }
+      let catalog = creation.catalog.value
+      if let id = settings.agentId, catalog?.agents.contains(where: { $0.id == id }) == true {
+        selectAgent(id, creation)
+      }
+      if settings.hostId == projectSandboxHostChoice() {
+        isSandbox = true
+      } else if let id = settings.hostId,
+        catalog?.hosts.contains(where: { $0.hostId == id }) == true
+      {
+        isSandbox = false
+        chooseHost(id, creation)
+      }
+      if let model = settings.model { selection.model = model }
+      if let effort = settings.effort { selection.reasoningEffort = effort }
+      scheduleReload(creation)
+      guard !isSandbox else { return }
+      if let workspace = settings.workspace, workspace.hasPrefix("/") {
+        seededFolderHost = selection.hostId
+        selectFolder(creation, workspace)
+      }
+      if settings.useWorktree == true {
+        worktree = .new(
+          branch: NewSessionAdapter.randomWorktreeBranch(), base: settings.baseBranch ?? "")
+        applyWorktree()
+      }
     case .failure(let error):
       projectError = "Could not read \(project.name)'s defaults: \(error.message)"
-    }
-  }
-  private func applyProjectSettings(_ settings: ProjectSettings, _ creation: CreationStore) {
-    let catalog = creation.catalog.value
-    if let id = settings.agentId, catalog?.agents.contains(where: { $0.id == id }) == true {
-      selectAgent(id, creation)
-    }
-    if settings.hostId == projectSandboxHostChoice() {
-      isSandbox = true
-    } else if let id = settings.hostId, catalog?.hosts.contains(where: { $0.hostId == id }) == true
-    {
-      isSandbox = false
-      chooseHost(id, creation)
-    }
-    if let model = settings.model { selection.model = model }
-    if let effort = settings.effort { selection.reasoningEffort = effort }
-    scheduleReload(creation)
-    guard !isSandbox else { return }
-    if let workspace = settings.workspace, workspace.hasPrefix("/") {
-      seededFolderHost = selection.hostId
-      selectFolder(creation, workspace)
-    }
-    if settings.useWorktree == true {
-      worktree = .new(
-        branch: NewSessionAdapter.randomWorktreeBranch(), base: settings.baseBranch ?? "")
-      applyWorktree()
     }
   }
   func fileInLabelProject(_ sessionID: String, list: SessionListStore) {
@@ -674,14 +664,12 @@ extension NewSessionForm {
     let title = name.trimmedText
     let source = NestedSource(
       sessionID: nested.sourceID, hostID: nested.sourceHostID, token: nested.token)
-    if isSandbox {
-      let target = sandbox.target(creation.catalog.value)
-      Task {
+    let target = isSandbox ? sandbox.target(creation.catalog.value) : nil
+    Task {
+      if let target {
         await creation.createNestedInSandbox(
           selection, target: target, beside: source, title: title, firstMessage: text)
-      }
-    } else {
-      Task {
+      } else {
         await creation.createNested(selection, beside: source, title: title, firstMessage: text)
       }
     }
@@ -818,24 +806,18 @@ extension NewSessionForm {
       selectedCount: phase == .loaded ? services.count(where: \.isSelected) : mcpServices.count)
   }
   func skillsRequest(_ creation: CreationStore) -> LaunchSkillsRequest {
-    if isSandbox {
-      return LaunchSkillsRequest(
-        unavailable: "Host skills will be available after the sandbox starts.")
-    }
-    if startsPendingAgent {
-      return LaunchSkillsRequest(unavailable: "Skills will be available after this session starts.")
-    }
+    let fail = { LaunchSkillsRequest(unavailable: $0) }
+    if isSandbox { return fail("Host skills will be available after the sandbox starts.") }
+    if startsPendingAgent { return fail("Skills will be available after this session starts.") }
     guard let host = selectedHost(creation) else {
-      return LaunchSkillsRequest(unavailable: "Choose a host to discover skills.")
+      return fail("Choose a host to discover skills.")
     }
-    if host.status != "online" {
-      return LaunchSkillsRequest(unavailable: "Skills unavailable while the host is offline.")
-    }
+    if host.status != "online" { return fail("Skills unavailable while the host is offline.") }
     if !selection.workspace.hasPrefix("/") {
-      return LaunchSkillsRequest(unavailable: "Choose a working directory to discover skills.")
+      return fail("Choose a working directory to discover skills.")
     }
     guard let harness = setupHarness(creation) else {
-      return LaunchSkillsRequest(unavailable: "Choose a harness to discover host skills.")
+      return fail("Choose a harness to discover host skills.")
     }
     return LaunchSkillsRequest(
       target: LaunchCompletionsStore.Target(
@@ -911,7 +893,23 @@ final class NestedComposerDrafts {
 final class NestPickerFlow: Identifiable {
   typealias Search = @MainActor (String, String?) async throws(CoreError) -> SessionSearchPage
   let session: OmnigentUIComponents.SessionSummary
-  var query = "" { didSet { if query != oldValue { schedule() } } }
+  var query = "" {
+    didSet {
+      guard query != oldValue else { return }
+      pending?.cancel()
+      let text = query.trimmingCharacters(in: .whitespaces)
+      guard text != results.query else { return }
+      let debounce = debounce
+      pending = Task { [weak self] in
+        if (try? await Task.sleep(for: debounce)) != nil, !Task.isCancelled {
+          guard let self else { return }
+          reading?.cancel()
+          (cursor, results) = (nil, NestSearchResults(query: text))
+          if !text.isEmpty { read(text) }
+        }
+      }
+    }
+  }
   private(set) var results = NestSearchResults()
   @ObservationIgnored private var cursor: String?
   @ObservationIgnored private var pending: Task<Void, Never>?
@@ -935,36 +933,19 @@ final class NestPickerFlow: Identifiable {
     pending?.cancel()
     reading?.cancel()
   }
-  private func schedule() {
-    pending?.cancel()
-    let text = query.trimmingCharacters(in: .whitespaces)
-    guard text != results.query else { return }
-    let debounce = debounce
-    pending = Task { [weak self] in
-      if (try? await Task.sleep(for: debounce)) != nil, !Task.isCancelled {
-        guard let self else { return }
-        reading?.cancel()
-        (cursor, results) = (nil, NestSearchResults(query: text))
-        if !text.isEmpty { read(text) }
-      }
-    }
-  }
   private func read(_ text: String) {
     let after = cursor
     (results.isSearching, results.failed) = (true, false)
     reading = Task { [weak self] in
       guard let self else { return }
-      let outcome: Result<SessionSearchPage, CoreError>
-      do throws(CoreError) { outcome = .success(try await search(text, after)) } catch {
-        outcome = .failure(error)
-      }
+      let page = try? await search(text, after)
       guard !Task.isCancelled, results.query == text else { return }
       results.isSearching = false
-      switch outcome {
-      case .success(let page):
+      if let page {
         results.found += page.sessions.filter(isOwned).map(OmnigentUIComponents.SessionSummary.init)
         (cursor, results.hasMore) = (page.nextCursor, page.nextCursor != nil)
-      case .failure: results.failed = true
+      } else {
+        results.failed = true
       }
     }
   }

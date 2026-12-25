@@ -14,16 +14,15 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
     case codeBlock(block: Int)
     case table(block: Int)
   }
-
   var role: Role
   var label: String?
   var value: String?
   var range: NSRange
   var children: [Self] = []
-
   static func items(in text: NSAttributedString, chrome: [Int: MessageTextChrome]) -> [Self] {
     var items: [Self] = []
-    for paragraph in paragraphs(in: text) {
+    for paragraph in MessageTextBuilder.lineRanges(in: text.string)
+    where paragraph.location < text.length {
       let mark =
         unsafe text.attribute(.messageBlock, at: paragraph.location, effectiveRange: nil)
         as? MessageBlockMark
@@ -64,18 +63,6 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
     }
     return items
   }
-
-  private static func paragraphs(in text: NSAttributedString) -> [NSRange] {
-    var ranges: [NSRange] = []
-    var start = 0
-    for (offset, unit) in text.string.utf16.enumerated() where unit == 0x0A {
-      ranges.append(NSRange(location: start, length: offset - start))
-      start = offset + 1
-    }
-    if start < text.length { ranges.append(NSRange(location: start, length: text.length - start)) }
-    return ranges
-  }
-
   private static func prose(in paragraph: NSRange, of text: NSAttributedString) -> [Self] {
     var items: [Self] = []
     var content = paragraph
@@ -110,7 +97,6 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
     items.append(Self(role: .text, value: value, range: content, children: links))
     return items
   }
-
   private static func cells(in row: NSRange, of text: NSAttributedString) -> [Self] {
     let units = Array(text.attributedSubstring(from: row).string.utf16)
     var start = units.first == 0x09 ? 1 : 0
@@ -125,7 +111,6 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
     return cells
   }
 }
-
 #if os(macOS)
   nonisolated final class MessageTextAccessibilityElement: NSAccessibilityElement,
     NSAccessibilityElementProtocol
@@ -133,7 +118,6 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
     let item: MessageTextAccessibilityItem
     private weak var host: MessageTextContentView?
     private var rotorSearch: MessageTextLinkRotorSearch?
-
     @MainActor init(item: MessageTextAccessibilityItem, host: MessageTextContentView, parent: Any) {
       (self.item, self.host) = (item, host)
       super.init()
@@ -151,14 +135,11 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
       case .table: setAccessibilityRole(.scrollArea)
       }
     }
-
     override func accessibilityIdentifier() -> String { super.accessibilityIdentifier() ?? "" }
-
     override func accessibilityFrame() -> NSRect {
       let (host, range) = (host, item.range)
       return MainActor.assumeIsolated { host?.screenFrame(of: range) ?? .zero }
     }
-
     override func accessibilityPerformPress() -> Bool {
       guard case .link(let url) = item.role else { return false }
       let host = host
@@ -168,7 +149,6 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
         return true
       }
     }
-
     func showLinks(_ links: [MessageTextAccessibilityElement]) {
       setAccessibilityChildren(links)
       guard !links.isEmpty else { return }
@@ -179,13 +159,11 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
       ])
     }
   }
-
   nonisolated final class MessageTextLinkRotorSearch: NSObject,
     NSAccessibilityCustomRotorItemSearchDelegate
   {
     private let links: [NSObject]
     init(links: [NSObject]) { self.links = links }
-
     func rotor(
       _ rotor: NSAccessibilityCustomRotor,
       resultFor searchParameters: NSAccessibilityCustomRotor.SearchParameters
@@ -204,7 +182,6 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
       return NSAccessibilityCustomRotor.ItemResult(targetElement: target)
     }
   }
-
   final class MessageTextContentView: NSView, NSTextViewDelegate {
     var copyFileCitation: (@MainActor (String) -> Void)? {
       didSet { for view in overflows.values { view.copyFileCitation = copyFileCitation } }
@@ -230,15 +207,12 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
     var overflows: [Int: MessageTextOverflowView] = [:]
     var accessibilityItems: [Any] = []
     var accessibilityItemsAreBuilt = false
-
     struct Measurement: Equatable {
       var height: CGFloat
       var usedWidth: CGFloat
     }
-
     static let minimumWidth: CGFloat = 40
     static let unconstrainedWidth: CGFloat = 10_000
-
     init(document: MessageTextDocument, isStreaming: Bool = false) {
       (self.document, self.isStreaming, prepared) = (
         document, isStreaming, document.takePreparedLayout()
@@ -254,13 +228,10 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
       addSubview(textView)
       textView.setAccessibilityElement(false)
     }
-
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
     override var isFlipped: Bool { true }
     override func isAccessibilityElement() -> Bool { false }
-
     // swiftlint:disable:next discouraged_optional_collection
     override func accessibilityChildren() -> [Any]? {
       if accessibilityItemsAreBuilt { return accessibilityItems }
@@ -270,7 +241,6 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
       )
       return accessibilityItems
     }
-
     private func accessibilityElements(for item: MessageTextAccessibilityItem) -> [Any] {
       let element = MessageTextAccessibilityElement(item: item, host: self, parent: self)
       let children = item.children.map {
@@ -293,31 +263,24 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
       case .text:
         element.showLinks(children)
         return [element]
-      case .heading, .link, .image:
-        return [element]
+      case .heading, .link, .image: return [element]
       }
     }
-
     func screenFrame(of range: NSRange) -> CGRect {
       guard let layout = textView.textLayoutManager, let window = unsafe window,
         let union = MessageTextKit2.boundingRect(of: range, in: layout)
       else { return .zero }
       return window.convertToScreen(textView.convert(union, to: nil))
     }
-
     private func configureTextView() {
       textView.configureForMessage(palette: document.palette)
       textView.delegate = self
       textView.fileMenu = { [weak self] in self?.fileMenu(at: $0) }
       textView.linkAt = { [weak self] point in self?.link(at: point) }
       guard prepared == nil else { return }
-      if let container = textView.textLayoutManager?.textContainer {
-        (container.lineFragmentPadding, container.widthTracksTextView, container.heightTracksTextView) =
-          (0, false, false)
-      }
+      textView.textLayoutManager?.textContainer?.configureForMessageText()
       textView.textContentStorage?.textStorage?.setAttributedString(document.text)
     }
-
     func fittingSize(for proposed: CGFloat?, fillsWidth: Bool) -> CGSize {
       guard let proposed, proposed.isFinite else {
         let measured = measurement(for: laidOutWidth ?? Self.unconstrainedWidth)
@@ -334,11 +297,9 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
       huggedWidth = proposed
       return CGSize(width: min(proposed, measured.usedWidth), height: measured.height)
     }
-
     func measurement(for width: CGFloat) -> Measurement {
       measurements[width] ?? layOut(width: width)
     }
-
     override func layout() {
       super.layout()
       let width = bounds.width
@@ -358,7 +319,6 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
       if textView.frame != frame { textView.frame = frame }
       if layers.frame != frame { layers.frame = frame }
     }
-
     private func layOut(width: CGFloat) -> Measurement {
       guard let layout = textView.textLayoutManager, let container = layout.textContainer else {
         return Measurement(height: 0, usedWidth: 0)
@@ -369,7 +329,7 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
           span.overflows(width: width, wraps: !unwrapped.contains(block)) ? block : nil
         })
       hideText(of: overflowing)
-      let size = CGSize(width: width, height: MessageTextPreparedLayout.unlimitedHeight)
+      let size = CGSize(width: width, height: MessageTextKit2.unlimitedHeight)
       if container.size != size { container.size = size }
       let fit = fragmentFit.measure(
         layout, width: width, closedThrough: isStreaming ? document.tailStart : 0)
@@ -385,7 +345,6 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
       measurements[width] = measured
       return measured
     }
-
     private func placeChrome(_ frames: [Int: CGRect]) {
       for (block, frame) in frames {
         guard let chrome = document.chrome[block] else { continue }
@@ -393,7 +352,9 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
         if let made = chromeViews[block] {
           view = made
         } else {
-          view = makeChrome(chrome, block: block)
+          view = chrome.makeView(palette: document.palette, wraps: !unwrapped.contains(block)) {
+            [weak self] wraps in self?.setWraps(wraps, block: block)
+          }
           chromeViews[block] = view
           addSubview(view)
           accessibilityItemsAreBuilt = false
@@ -401,27 +362,12 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
         view.frame = frame.offsetBy(dx: 0, dy: document.topInset)
       }
     }
-
-    private func makeChrome(_ chrome: MessageTextChrome, block: Int) -> NSView {
-      switch chrome {
-      case .code(let code, let language):
-        let header = MessageCodeHeaderView(
-          language: language, code: code, palette: document.palette)
-        header.wrapsLines = !unwrapped.contains(block)
-        header.wrapChanged = { [weak self] wraps in self?.setWraps(wraps, block: block) }
-        return header
-      case .table(let table):
-        return MessageTableControlsView(table: table, palette: document.palette)
-      }
-    }
-
     func setWraps(_ wraps: Bool, block: Int) {
       guard wraps == unwrapped.contains(block) else { return }
       if wraps { unwrapped.remove(block) } else { unwrapped.insert(block) }
       forgetLayout()
       wrappingChanged?()
     }
-
     private func forgetLayout(unchangedThrough: Int = 0) {
       fragmentFit.keep(through: unchangedThrough)
       measurements.removeAll()
@@ -431,14 +377,12 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
       invalidateIntrinsicContentSize()
       unsafe superview?.invalidateIntrinsicContentSize()
     }
-
     private func visibleSpans<Value>(_ entries: [(range: NSRange, Value)]) -> [(NSRange, Value)] {
       let hidden = hiddenBlocks.compactMap { spans[$0]?.range }
       return entries.filter { entry in
         !hidden.contains { NSIntersectionRange($0, entry.range).length > 0 }
       }
     }
-
     var linkRects: [MessageTextLinkArea] {
       if linkRectsAreFound { return foundLinkRects }
       guard let layout = textView.textLayoutManager else { return [] }
@@ -448,27 +392,21 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
       linkRectsAreFound = true
       return foundLinkRects
     }
-
     func fileMenu(at textPoint: CGPoint) -> NSMenu? {
       guard !document.fileCitations.isEmpty, let layout = textView.textLayoutManager,
         let copyFileCitation
       else { return nil }
-      let areas = MessageTextRaster.areas(
-        visibleSpans(document.fileCitations), in: layout, make: MessageTextFileArea.init)
-      guard let path = areas.first(where: { $0.rect.contains(textPoint) })?.path else { return nil }
-      return FileCitationMenu.menu { copyFileCitation(path) }
+      return MessageTextRaster.fileMenu(
+        in: visibleSpans(document.fileCitations), at: textPoint, layout: layout,
+        copy: copyFileCitation)
     }
-
     func link(at point: CGPoint) -> URL? { linkRects.first { $0.rect.contains(point) }?.url }
-
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-      guard let openURL,
-        let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
+      guard let openURL, let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
       else { return false }
       openURL(url)
       return true
     }
-
     func show(
       _ next: MessageTextDocument, isStreaming streaming: Bool, continuesStream: Bool = true
     ) {
@@ -492,12 +430,7 @@ nonisolated struct MessageTextAccessibilityItem: Equatable {
       }
       hiddenBlocks.subtract(changed)
       unwrapped.subtract(changed)
-      let tail = NSRange(location: start, length: next.text.length - start)
-      storage.beginEditing()
-      storage.replaceCharacters(
-        in: NSRange(location: start, length: storage.length - start),
-        with: next.text.attributedSubstring(from: tail))
-      storage.endEditing()
+      storage.replaceTail(from: start, with: next.text)
       (document, isStreaming, spans) = (next, streaming, MessageTextBlockSpan.spans(in: next.text))
       forgetLayout(unchangedThrough: start)
     }

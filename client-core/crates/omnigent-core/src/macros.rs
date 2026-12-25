@@ -1,33 +1,42 @@
 //! Crate-internal macros for compact documented struct and enum declarations.
 
-/// Declares one or more public structs with inline field documentation.
+/// Declares one or more structs with optional inline field documentation.
 macro_rules! pub_structs {
-    ($( $(#[$m:meta])* pub struct $n:ident $(=> $sd:literal)? { $( $(#[$fm:meta])* $v:vis $f:ident : $t:ty $(=> $d:literal)? ),* $(,)? } )+) => {
-        $($(#[doc = $sd])? $(#[$m])* pub struct $n { $($(#[doc = $d])? $(#[$fm])* $v $f: $t,)* })+
+    ($( $(#[$m:meta])* $sv:vis struct $n:ident $(<$($gp:ident),+>)? $(=> $sd:literal)? { $( $(#[$fm:meta])* $v:vis $f:ident : $t:ty $(=> $d:literal)? ),* $(,)? } )+) => {
+        $(
+            $(#[doc = $sd])?
+            #[allow(missing_docs, reason = "struct/field names are self-documenting where omitted")]
+            $(#[$m])*
+            $sv struct $n $(<$($gp),+>)? { $($(#[doc = $d])? $(#[$fm])* $v $f: $t,)* }
+        )+
     };
 }
 
-/// Declares one public enum with inline variant and field documentation.
+/// Declares one enum with optional inline variant and field documentation.
 macro_rules! pub_enum {
-    (@v $(#[$m:meta])* pub enum $n:ident { $($a:tt)* }) => { $(#[$m])* pub enum $n { $($a)* } };
-    (@v $(#[$m:meta])* pub enum $n:ident { $($a:tt)* } $(#[$vm:meta])* $v:ident { $( $(#[$fm:meta])* $f:ident : $t:ty $(=> $fd:literal)? ),* $(,)? } => $d:literal, $($r:tt)*) => {
-        $crate::macros::pub_enum! { @v $(#[$m])* pub enum $n { $($a)* #[doc = $d] $(#[$vm])* $v { $($(#[doc = $fd])? $(#[$fm])* $f: $t,)* }, } $($r)* }
+    (@v $(#[$m:meta])* $ev:vis enum $n:ident { $($a:tt)* }) => {
+        #[allow(missing_docs, reason = "enum/variant names are self-documenting where omitted")]
+        $(#[$m])*
+        $ev enum $n { $($a)* }
     };
-    (@v $(#[$m:meta])* pub enum $n:ident { $($a:tt)* } $(#[$vm:meta])* $v:ident ( $( $(#[$fm:meta])* $t:ty ),+ $(,)? ) => $d:literal, $($r:tt)*) => {
-        $crate::macros::pub_enum! { @v $(#[$m])* pub enum $n { $($a)* #[doc = $d] $(#[$vm])* $v($($(#[$fm])* $t),+), } $($r)* }
+    (@v $(#[$m:meta])* $ev:vis enum $n:ident { $($a:tt)* } $(#[$vm:meta])* $v:ident { $( $(#[$fm:meta])* $f:ident : $t:ty $(=> $fd:literal)? ),* $(,)? } $(=> $d:literal)? $(, $($r:tt)*)?) => {
+        $crate::macros::pub_enum! { @v $(#[$m])* $ev enum $n { $($a)* $(#[doc = $d])? $(#[$vm])* $v { $($(#[doc = $fd])? $(#[$fm])* $f: $t,)* }, } $($($r)*)? }
     };
-    (@v $(#[$m:meta])* pub enum $n:ident { $($a:tt)* } $(#[$vm:meta])* $v:ident => $d:literal, $($r:tt)*) => {
-        $crate::macros::pub_enum! { @v $(#[$m])* pub enum $n { $($a)* #[doc = $d] $(#[$vm])* $v, } $($r)* }
+    (@v $(#[$m:meta])* $ev:vis enum $n:ident { $($a:tt)* } $(#[$vm:meta])* $v:ident ( $( $(#[$fm:meta])* $t:ty ),+ $(,)? ) $(=> $d:literal)? $(, $($r:tt)*)?) => {
+        $crate::macros::pub_enum! { @v $(#[$m])* $ev enum $n { $($a)* $(#[doc = $d])? $(#[$vm])* $v($($(#[$fm])* $t),+), } $($($r)*)? }
     };
-    ($(#[$m:meta])* pub enum $n:ident $(=> $ed:literal)? { $($body:tt)* }) => {
-        $crate::macros::pub_enum! { @v $(#[doc = $ed])? $(#[$m])* pub enum $n {} $($body)* }
+    (@v $(#[$m:meta])* $ev:vis enum $n:ident { $($a:tt)* } $(#[$vm:meta])* $v:ident $(=> $d:literal)? $(, $($r:tt)*)?) => {
+        $crate::macros::pub_enum! { @v $(#[$m])* $ev enum $n { $($a)* $(#[doc = $d])? $(#[$vm])* $v, } $($($r)*)? }
+    };
+    ($(#[$m:meta])* $ev:vis enum $n:ident $(=> $ed:literal)? { $($body:tt)* }) => {
+        $crate::macros::pub_enum! { @v $(#[doc = $ed])? $(#[$m])* $ev enum $n {} $($body)* }
     };
 }
 
-/// Declares one or more public enums with inline variant and field documentation.
+/// Declares one or more enums with inline variant and field documentation.
 macro_rules! pub_enums {
-    ($( $(#[$m:meta])* pub enum $n:ident $(=> $ed:literal)? { $($body:tt)* } )+) => {
-        $($crate::macros::pub_enum! { $(#[$m])* pub enum $n $(=> $ed)? { $($body)* } })+
+    ($( $(#[$m:meta])* $ev:vis enum $n:ident $(=> $ed:literal)? { $($body:tt)* } )+) => {
+        $($crate::macros::pub_enum! { $(#[$m])* $ev enum $n $(=> $ed)? { $($body)* } })+
     };
 }
 
@@ -105,8 +114,14 @@ macro_rules! str_table {
     };
 }
 
+/// Expands a compact array literal without `rustfmt` one-item-per-line expansion.
+macro_rules! table {
+    ($($item:expr),+ $(,)?) => { [$($item),+] };
+}
+
 pub(crate) use enum_table;
 pub(crate) use pub_enum;
 pub(crate) use pub_enums;
 pub(crate) use pub_structs;
 pub(crate) use str_table;
+pub(crate) use table;

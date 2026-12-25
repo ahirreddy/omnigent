@@ -29,11 +29,10 @@ pub const DEFAULT_ENVIRONMENT_ID: &str = "default";
 pub const MAX_DIRECTORY_LIMIT: u32 = 1000;
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct DirectoryQuery => "One page of a directory." {
-        pub path: WorkspacePath => "The directory; the root lists the environment root.",
-        pub limit: u32 => "Entries per page, `1..=1000`.",
-        pub after: Option<String> => "The previous page's [`DirectoryPage::next_cursor`].",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct DirectoryQuery { pub path: WorkspacePath, pub limit: u32, pub after: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SessionFilesQuery { pub limit: u32, pub after: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct FileWrite { pub path: WorkspacePath, pub content: String }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct FileDownloadQuery { pub path: WorkspacePath, pub range: Option<ByteRange> }
 }
 
 impl DirectoryQuery {
@@ -48,25 +47,19 @@ impl DirectoryQuery {
     }
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SessionFilesQuery => "One page of session files." {
-        pub limit: u32 => "Files per page, `1..=1000`.",
-        pub after: Option<String> => "The previous page's [`SessionFilesPage::next_cursor`].",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct FileWrite => "A file's new text." {
-        pub path: WorkspacePath => "The file; created with its parent folders when missing.",
-        pub content: String => "The whole new content, written as UTF-8.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct FileDownloadQuery => "A file's raw bytes." {
-        pub path: WorkspacePath => "The file.",
-        pub range: Option<ByteRange> => "The bytes wanted; `None` for the whole file.",
-    }
-}
-
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum ChatImageScope => "The server-enforced boundary for an automatic chat image read." {
-        Workspace => "A file under the displayed session's workspace.",
-        Family => "An absolute path under a same-host worker's workspace, authorized by the server.",
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum ChatImageScope { Workspace, Family }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum WorkspaceOperation {
+        ListEnvironments, GetEnvironment, ListDirectory(DirectoryQuery), ReadFile(WorkspacePath),
+        ReadChatImage { path: WorkspacePath, scope: ChatImageScope },
+        WriteFile(FileWrite), SearchPaths(PathSearchQuery), SearchContent(ContentSearchQuery),
+        ListChanges, FileDiff(WorkspacePath), DownloadFile(FileDownloadQuery), ListSessionFiles(SessionFilesQuery),
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum WorkspaceResponse {
+        Environments(Vec<WorkspaceEnvironment>), Environment(WorkspaceEnvironment),
+        Directory(DirectoryPage), File(FileContent), Written(FileWritten),
+        PathSearch(PathSearchResult), ContentSearch(ContentSearchResult), Changes(ChangesList),
+        FileDiff(FileDiffContent), SessionFiles(SessionFilesPage), Download(FileDownload),
     }
 }
 
@@ -79,53 +72,13 @@ impl ChatImageScope {
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum WorkspaceOperation => "What to ask for." {
-        ListEnvironments => "The session's environments.",
-        GetEnvironment => "The request's environment.",
-        ListDirectory(DirectoryQuery) => "A directory page.",
-        ReadFile(WorkspacePath) => "A file's content.",
-        ReadChatImage { path: WorkspacePath => "The canonical path segments, without a leading slash.", scope: ChatImageScope => "The boundary the server must enforce.", } => "An inline image, with a scope the server must acknowledge.",
-        WriteFile(FileWrite) => "Replaces a file's content.",
-        SearchPaths(PathSearchQuery) => "Files by name.",
-        SearchContent(ContentSearchQuery) => "Lines by content.",
-        ListChanges => "The session's changed files.",
-        FileDiff(WorkspacePath) => "A changed file's before and after text.",
-        DownloadFile(FileDownloadQuery) => "A file's raw bytes, whole or one range, without the read cap.",
-        ListSessionFiles(SessionFilesQuery) => "Files uploaded to the session. The environment is not used.",
+pub_structs! {
+    /// A validated workspace request.
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct WorkspaceRequest { session_id: String, environment_id: String, operation: WorkspaceOperation }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub(super) struct Route {
+        pub(super) method: &'static str, pub(super) body: Option<Value>, pub(super) path: String,
+        pub(super) segments: Vec<String>, pub(super) query: Vec<(&'static str, String)>, pub(super) headers: Vec<HttpHeader>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum WorkspaceResponse => "A decoded response." {
-        Environments(Vec<WorkspaceEnvironment>) => "[`WorkspaceOperation::ListEnvironments`].",
-        Environment(WorkspaceEnvironment) => "[`WorkspaceOperation::GetEnvironment`].",
-        Directory(DirectoryPage) => "[`WorkspaceOperation::ListDirectory`].",
-        File(FileContent) => "[`WorkspaceOperation::ReadFile`].",
-        Written(FileWritten) => "[`WorkspaceOperation::WriteFile`].",
-        PathSearch(PathSearchResult) => "[`WorkspaceOperation::SearchPaths`].",
-        ContentSearch(ContentSearchResult) => "[`WorkspaceOperation::SearchContent`].",
-        Changes(ChangesList) => "[`WorkspaceOperation::ListChanges`].",
-        FileDiff(FileDiffContent) => "[`WorkspaceOperation::FileDiff`].",
-        SessionFiles(SessionFilesPage) => "[`WorkspaceOperation::ListSessionFiles`].",
-        Download(FileDownload) => "[`WorkspaceOperation::DownloadFile`].",
-    }
-}
-
-/// A validated workspace request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspaceRequest {
-    session_id: String,
-    environment_id: String,
-    operation: WorkspaceOperation,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Route {
-    pub(super) method: &'static str,
-    pub(super) body: Option<Value>,
-    pub(super) path: String,
-    pub(super) segments: Vec<String>,
-    pub(super) query: Vec<(&'static str, String)>,
-    /// Headers beyond the connection's own, such as a download's `Range`.
-    pub(super) headers: Vec<HttpHeader>,
 }
 
 impl Route {
@@ -405,31 +358,31 @@ impl WorkspaceRequest {
     }
 
     const fn not_found_meaning(&self) -> NotFoundMeaning {
+        use WorkspaceOperation as Op;
         match self.operation {
-            WorkspaceOperation::ListDirectory(_)
-            | WorkspaceOperation::ReadFile(_)
-            | WorkspaceOperation::ReadChatImage { .. }
-            | WorkspaceOperation::WriteFile(_)
-            | WorkspaceOperation::DownloadFile(_)
-            | WorkspaceOperation::SearchPaths(_) => NotFoundMeaning::Path,
-            WorkspaceOperation::GetEnvironment => NotFoundMeaning::Environment,
-            WorkspaceOperation::FileDiff(_) => NotFoundMeaning::Diff,
-            WorkspaceOperation::SearchContent(_) => NotFoundMeaning::ContentSearch,
+            Op::ListDirectory(_)
+            | Op::ReadFile(_)
+            | Op::ReadChatImage { .. }
+            | Op::WriteFile(_)
+            | Op::DownloadFile(_)
+            | Op::SearchPaths(_) => NotFoundMeaning::Path,
+            Op::GetEnvironment => NotFoundMeaning::Environment,
+            Op::FileDiff(_) => NotFoundMeaning::Diff,
+            Op::SearchContent(_) => NotFoundMeaning::ContentSearch,
             _ => NotFoundMeaning::Session,
         }
     }
 
     fn subject(&self) -> String {
+        use WorkspaceOperation as Op;
         match &self.operation {
-            WorkspaceOperation::ListDirectory(DirectoryQuery { path, .. })
-            | WorkspaceOperation::ReadFile(path)
-            | WorkspaceOperation::ReadChatImage { path, .. }
-            | WorkspaceOperation::WriteFile(FileWrite { path, .. })
-            | WorkspaceOperation::FileDiff(path)
-            | WorkspaceOperation::DownloadFile(FileDownloadQuery { path, .. })
-            | WorkspaceOperation::SearchPaths(PathSearchQuery { under: path, .. }) => {
-                path.to_string()
-            }
+            Op::ListDirectory(DirectoryQuery { path, .. })
+            | Op::ReadFile(path)
+            | Op::ReadChatImage { path, .. }
+            | Op::WriteFile(FileWrite { path, .. })
+            | Op::FileDiff(path)
+            | Op::DownloadFile(FileDownloadQuery { path, .. })
+            | Op::SearchPaths(PathSearchQuery { under: path, .. }) => path.to_string(),
             _ => String::new(),
         }
     }
@@ -438,11 +391,12 @@ impl WorkspaceRequest {
     /// # Errors
     /// See [`WorkspaceError`].
     pub fn decode(&self, response: &HttpResponse) -> Result<WorkspaceResponse, WorkspaceError> {
+        use {WorkspaceOperation as Op, WorkspaceResponse as Res};
         // A download's body is the file, not JSON.
-        if let WorkspaceOperation::DownloadFile(query) = &self.operation {
-            return file_download(response, &query.path).map(WorkspaceResponse::Download);
+        if let Op::DownloadFile(query) = &self.operation {
+            return file_download(response, &query.path).map(Res::Download);
         }
-        if let WorkspaceOperation::ReadChatImage { scope, .. } = self.operation
+        if let Op::ReadChatImage { scope, .. } = self.operation
             && (200..300).contains(&response.status)
             && response.header("X-Omnigent-File-Scope") != Some(scope.name())
         {
@@ -450,42 +404,23 @@ impl WorkspaceRequest {
                 message: "The server could not confirm the image read scope.".to_owned(),
             });
         }
-        let subject = self.subject();
-        let context = self.context();
-        let value = check(response, self.not_found_meaning(), &subject, context)?;
+        let (subject, context) = (self.subject(), self.context());
+        let v = check(response, self.not_found_meaning(), &subject, context)?;
         Ok(match &self.operation {
-            WorkspaceOperation::ListEnvironments => {
-                WorkspaceResponse::Environments(environments(&value)?)
+            Op::ListEnvironments => Res::Environments(environments(&v)?),
+            Op::GetEnvironment => Res::Environment(single_environment(&v)?),
+            Op::ListDirectory(q) => {
+                Res::Directory(directory_page(&v, &q.path, q.after.as_deref())?)
             }
-            WorkspaceOperation::GetEnvironment => {
-                WorkspaceResponse::Environment(single_environment(&value)?)
-            }
-            WorkspaceOperation::ListDirectory(query) => WorkspaceResponse::Directory(
-                directory_page(&value, &query.path, query.after.as_deref())?,
-            ),
-            WorkspaceOperation::ReadChatImage { path, .. } => {
-                WorkspaceResponse::File(super::chat_image::content(&value, path)?)
-            }
-            WorkspaceOperation::ReadFile(path) => {
-                WorkspaceResponse::File(file_content(&value, path)?)
-            }
-            WorkspaceOperation::WriteFile(write) => {
-                WorkspaceResponse::Written(file_written(&value, &write.path)?)
-            }
-            WorkspaceOperation::SearchPaths(query) => {
-                WorkspaceResponse::PathSearch(path_search(&value, &query.under)?)
-            }
-            WorkspaceOperation::SearchContent(_) => {
-                WorkspaceResponse::ContentSearch(content_search(&value)?)
-            }
-            WorkspaceOperation::ListChanges => WorkspaceResponse::Changes(changes(&value)?),
-            WorkspaceOperation::FileDiff(path) => {
-                WorkspaceResponse::FileDiff(file_diff(&value, path)?)
-            }
-            WorkspaceOperation::ListSessionFiles(query) => {
-                WorkspaceResponse::SessionFiles(session_files(&value, query.after.as_deref())?)
-            }
-            WorkspaceOperation::DownloadFile(_) => {
+            Op::ReadChatImage { path, .. } => Res::File(super::chat_image::content(&v, path)?),
+            Op::ReadFile(path) => Res::File(file_content(&v, path)?),
+            Op::WriteFile(w) => Res::Written(file_written(&v, &w.path)?),
+            Op::SearchPaths(q) => Res::PathSearch(path_search(&v, &q.under)?),
+            Op::SearchContent(_) => Res::ContentSearch(content_search(&v)?),
+            Op::ListChanges => Res::Changes(changes(&v)?),
+            Op::FileDiff(path) => Res::FileDiff(file_diff(&v, path)?),
+            Op::ListSessionFiles(q) => Res::SessionFiles(session_files(&v, q.after.as_deref())?),
+            Op::DownloadFile(_) => {
                 return Err(WorkspaceError::malformed(
                     context,
                     "a download decoded as JSON",
@@ -495,20 +430,19 @@ impl WorkspaceRequest {
     }
 
     const fn context(&self) -> &'static str {
+        use WorkspaceOperation as Op;
         match self.operation {
-            WorkspaceOperation::ListEnvironments => "the environment list",
-            WorkspaceOperation::GetEnvironment => "the environment",
-            WorkspaceOperation::ListDirectory(_) => "the directory listing",
-            WorkspaceOperation::ReadFile(_) | WorkspaceOperation::ReadChatImage { .. } => {
-                "the file"
-            }
-            WorkspaceOperation::WriteFile(_) => "the file save",
-            WorkspaceOperation::SearchPaths(_) => "the file search",
-            WorkspaceOperation::SearchContent(_) => "the content search",
-            WorkspaceOperation::ListChanges => "the changed files",
-            WorkspaceOperation::FileDiff(_) => "the file diff",
-            WorkspaceOperation::ListSessionFiles(_) => "the session files",
-            WorkspaceOperation::DownloadFile(_) => "the file download",
+            Op::ListEnvironments => "the environment list",
+            Op::GetEnvironment => "the environment",
+            Op::ListDirectory(_) => "the directory listing",
+            Op::ReadFile(_) | Op::ReadChatImage { .. } => "the file",
+            Op::WriteFile(_) => "the file save",
+            Op::SearchPaths(_) => "the file search",
+            Op::SearchContent(_) => "the content search",
+            Op::ListChanges => "the changed files",
+            Op::FileDiff(_) => "the file diff",
+            Op::ListSessionFiles(_) => "the session files",
+            Op::DownloadFile(_) => "the file download",
         }
     }
 }

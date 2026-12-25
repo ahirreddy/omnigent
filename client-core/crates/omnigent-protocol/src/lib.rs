@@ -1,5 +1,10 @@
 //! Omnigent wire models shared by the native and web clients.
 
+#![allow(
+    missing_docs,
+    clippy::missing_errors_doc,
+    reason = "wire protocol models and typed error enums mirror documented server contracts"
+)]
 #![cfg_attr(not(feature = "uniffi"), forbid(unsafe_code))]
 #![cfg_attr(
     feature = "uniffi",

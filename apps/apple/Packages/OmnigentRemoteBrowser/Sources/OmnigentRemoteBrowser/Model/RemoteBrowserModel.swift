@@ -41,14 +41,11 @@ extension RemoteBrowserSnapshot {
   /// What a tab shows before the core reports anything: its saved URL and profile.
   nonisolated public static func initial(url: String, profile: String) -> Self {
     Self(chrome: nil, connection: .idle, mode: nil, profile: profile, hostVersion: nil,
-      nav: RemoteBrowserNav(url: url, title: "", loading: false, progress: 1, canGoBack: false,
-        canGoForward: false, faviconUrl: nil), control: nil, wantsControl: false,
-      cursor: RemoteBrowserCursor(keyword: "default", custom: nil),
-      textInput: RemoteBrowserTextInput(mode: .none, caret: nil), viewport: nil,
-      viewportScope: .tab, mobile: .off, agentViewport: nil, selection: nil, scroll: nil,
-      capabilities: RemoteBrowserCapabilities(
-        viewportScope: false, mobileEmulation: false, edit: false, selection: false,
-        scrollMetrics: false, touch: false), codecs: [], settings: nil, stats: nil, dialogs: [])
+      nav: RemoteBrowserNav(url: url, title: "", loading: false, progress: 1, canGoBack: false, canGoForward: false, faviconUrl: nil),
+      control: nil, wantsControl: false, cursor: RemoteBrowserCursor(keyword: "default", custom: nil),
+      textInput: RemoteBrowserTextInput(mode: .none, caret: nil), viewport: nil, viewportScope: .tab, mobile: .off, agentViewport: nil, selection: nil, scroll: nil,
+      capabilities: RemoteBrowserCapabilities(viewportScope: false, mobileEmulation: false, edit: false, selection: false, scrollMetrics: false, touch: false),
+      codecs: [], settings: nil, stats: nil, dialogs: [])
   }
   /// Whether the remote tab is gone.
   nonisolated public var isEnded: Bool { if case .closed = connection { true } else { false } }
@@ -61,15 +58,11 @@ struct ChromePageCommand {
   static func menu(_ chrome: ChromeBrowserState) -> [Self] {
     var items = chrome.pages.map { page in
       let name = page.title.trimmingCharacters(in: .whitespacesAndNewlines)
-      let fallback = URL(string: page.url)?.host ?? "New Tab"
-      return Self(title: String((name.isEmpty ? fallback : name).prefix(80)), symbol: "globe",
-        action: .select(id: page.id), selected: page.id == chrome.selected)
+      return Self(title: String((name.isEmpty ? (URL(string: page.url)?.host ?? "New Tab") : name).prefix(80)), symbol: "globe", action: .select(id: page.id), selected: page.id == chrome.selected)
     }
     if chrome.tabControls {
       items.append(Self(title: "New Chrome Tab", symbol: "plus", action: .new))
-      if let id = chrome.selected {
-        items.append(Self(title: "Close Chrome Tab", symbol: "xmark", action: .close(id: id)))
-      }
+      if let id = chrome.selected { items.append(Self(title: "Close Chrome Tab", symbol: "xmark", action: .close(id: id))) }
     }
     return items
   }
@@ -79,51 +72,34 @@ nonisolated public protocol RemoteBrowserConnecting: AnyObject, Sendable {
   func profiles(sessionID: String) async throws -> [RemoteBrowserProfile]
   func createTab(sessionID: String, url: String?, profile: String?) async throws -> RemoteBrowserTab
   func closeTab(sessionID: String, tabID: String) async throws
-  func attach(sessionID: String, tabID: String, mode: RemoteBrowserMode, hostID: String?,
-    listener: any RemoteBrowserListener) -> any RemoteBrowserDriverProtocol
+  func attach(sessionID: String, tabID: String, mode: RemoteBrowserMode, hostID: String?, listener: any RemoteBrowserListener) -> any RemoteBrowserDriverProtocol
 }
 /// The core's remote browser REST calls and attach factory.
 public final class CoreRemoteBrowserConnector: RemoteBrowserConnecting {
   private let core: ClientCore
   private let sandbox: (any SandboxChromeTransport)?
   /// Wraps a connection's core and optional private sandbox transport.
-  public nonisolated init(core: ClientCore, sandbox: (any SandboxChromeTransport)? = nil) {
-    (self.core, self.sandbox) = (core, sandbox)
-  }
+  public nonisolated init(core: ClientCore, sandbox: (any SandboxChromeTransport)? = nil) { (self.core, self.sandbox) = (core, sandbox) }
   /// The profiles.
-  public nonisolated func profiles(sessionID: String) async throws -> [RemoteBrowserProfile] {
-    try await core.listRemoteBrowserProfiles(sessionId: sessionID)
-  }
+  public nonisolated func profiles(sessionID: String) async throws -> [RemoteBrowserProfile] { try await core.listRemoteBrowserProfiles(sessionId: sessionID) }
   /// Creates a tab.
-  public nonisolated func createTab(sessionID: String, url: String?, profile: String?)
-    async throws -> RemoteBrowserTab
-  { try await core.createRemoteBrowser(sessionId: sessionID, url: url, profile: profile) }
+  public nonisolated func createTab(sessionID: String, url: String?, profile: String?) async throws -> RemoteBrowserTab { try await core.createRemoteBrowser(sessionId: sessionID, url: url, profile: profile) }
   /// Closes a tab.
-  public nonisolated func closeTab(sessionID: String, tabID: String) async throws {
-    _ = try await core.deleteRemoteBrowser(sessionId: sessionID, tabId: tabID)
-  }
+  public nonisolated func closeTab(sessionID: String, tabID: String) async throws { _ = try await core.deleteRemoteBrowser(sessionId: sessionID, tabId: tabID) }
   /// Attaches to a tab.
-  public nonisolated func attach(
-    sessionID: String, tabID: String, mode: RemoteBrowserMode, hostID: String?,
-    listener: any RemoteBrowserListener) -> any RemoteBrowserDriverProtocol {
-    if tabID == RemoteBrowserTabs.sandboxTabID, let sandbox {
-      return core.sandboxChromeAttach(sessionId: sessionID, transport: sandbox, listener: listener)
-    }
-    if tabID == RemoteBrowserTabs.chromeTabID {
-      return core.chromeBrowserAttach(
-        sessionId: sessionID, mode: mode, hostId: hostID, listener: listener)
-    }
-    return core.remoteBrowserAttach(
-      sessionId: sessionID, tabId: tabID, mode: mode, hostId: hostID, listener: listener)
+  public nonisolated func attach(sessionID: String, tabID: String, mode: RemoteBrowserMode, hostID: String?, listener: any RemoteBrowserListener) -> any RemoteBrowserDriverProtocol {
+    if tabID == RemoteBrowserTabs.sandboxTabID, let sandbox { return core.sandboxChromeAttach(sessionId: sessionID, transport: sandbox, listener: listener) }
+    if tabID == RemoteBrowserTabs.chromeTabID { return core.chromeBrowserAttach(sessionId: sessionID, mode: mode, hostId: hostID, listener: listener) }
+    return core.remoteBrowserAttach(sessionId: sessionID, tabId: tabID, mode: mode, hostId: hostID, listener: listener)
   }
 }
 extension CoreError {
   nonisolated var remoteBrowserMessage: String {
-    if case .RemoteBrowser(.runnerUnavailable, _, false) = self {
-      return "Can’t reach the browser’s host. Check that the host is online and try again."
+    switch self {
+    case .RemoteBrowser(.runnerUnavailable, _, false): "Can’t reach the browser’s host. Check that the host is online and try again."
+    case .RemoteBrowser(_, let message, _): message
+    default: String(describing: self)
     }
-    if case .RemoteBrowser(_, let message, _) = self { return message }
-    return String(describing: self)
   }
 }
 /// The remote tab's address pill display, shared with the local browser.
@@ -153,42 +129,24 @@ nonisolated public struct RemoteChromeCollapse: Hashable, Sendable {
       return set(collapsed: false)
     }
     let moved = metrics.y - start
-    if isCollapsed {
-      if moved > 0 { anchor = metrics.y }
-      if moved <= -Self.threshold {
-        anchor = metrics.y
-        return set(collapsed: false)
-      }
-    } else {
-      if moved < 0 { anchor = metrics.y }
-      if moved >= Self.threshold, metrics.y >= Self.minimumOffset {
-        anchor = metrics.y
-        return set(collapsed: true)
-      }
-    }
-    return false
+    if (isCollapsed && moved > 0) || (!isCollapsed && moved < 0) { anchor = metrics.y }
+    guard isCollapsed ? moved <= -Self.threshold : (moved >= Self.threshold && metrics.y >= Self.minimumOffset) else { return false }
+    anchor = metrics.y
+    return set(collapsed: !isCollapsed)
   }
   /// Brings the bars back and returns whether `isCollapsed` changed.
   @discardableResult public mutating func expand() -> Bool {
     anchor = nil
     return set(collapsed: false)
   }
-  private mutating func set(collapsed: Bool) -> Bool {
-    guard isCollapsed != collapsed else { return false }
-    isCollapsed = collapsed
-    return true
-  }
+  private mutating func set(collapsed: Bool) -> Bool { exchange(&isCollapsed, collapsed) != collapsed }
 }
 /// Who drives the remote page, from this client's side.
 nonisolated public struct RemoteControlStatus: Hashable, Sendable {
   /// The situation.
   public enum Kind: Hashable, Sendable {
-    case unavailable
-    case viewing
-    case agentBrowsing
+    case unavailable, viewing, agentBrowsing, inControl, otherDevice
     case agentNeedsYou(String)
-    case inControl
-    case otherDevice
   }
   /// The situation.
   public var kind: Kind
@@ -201,15 +159,12 @@ nonisolated public struct RemoteControlStatus: Hashable, Sendable {
       return
     }
     let (owner, holder) = (control?.owner, control?.holder)
-    let holdsControl = owner == .user && holder == .this
-    canTakeOver = mode == .control && !holdsControl && holder != .other
-    if let handoff = control?.handoff, owner == .agent {
-      kind = .agentNeedsYou(handoff.reason)
-    } else if mode != .control {
-      kind = .viewing
-    } else if holdsControl {
-      kind = .inControl
-    } else { kind = owner == .user ? .otherDevice : .agentBrowsing }
+    let holds = owner == .user && holder == .this
+    canTakeOver = mode == .control && !holds && holder != .other
+    if let handoff = control?.handoff, owner == .agent { kind = .agentNeedsYou(handoff.reason) }
+    else if mode != .control { kind = .viewing }
+    else if holds { kind = .inControl }
+    else { kind = owner == .user ? .otherDevice : .agentBrowsing }
   }
   /// One line for the control strip and menus.
   public var message: String {
@@ -234,53 +189,32 @@ nonisolated public struct RemoteViewportSize: Hashable, Sendable, Codable {
   /// Device pixel ratio (1 or 2; 2 is "sharp text" and costs four times the pixels).
   public var dpr: Double
   /// Creates a viewport size in CSS pixels and device pixel ratio.
-  public init(width: Int, height: Int, dpr: Double = 1) {
-    (self.width, self.height, self.dpr) = (width, height, dpr)
-  }
+  public init(width: Int, height: Int, dpr: Double = 1) { (self.width, self.height, self.dpr) = (width, height, dpr) }
   /// The core's viewport, clamped to the protocol's 200–3840 px and DPR 1–3.
-  public var viewport: RemoteViewport {
-    RemoteViewport(
-      width: UInt32(min(max(width, 200), 3840)), height: UInt32(min(max(height, 200), 3840)),
-      dpr: min(max(dpr, 1), 3))
-  }
+  public var viewport: RemoteViewport { RemoteViewport(width: UInt32(min(max(width, 200), 3840)), height: UInt32(min(max(height, 200), 3840)), dpr: min(max(dpr, 1), 3)) }
   /// "1280 × 800", with "@2x" for DPR 2.
-  public var label: String {
-    let base = "\(width) \u{00D7} \(height)"
-    return dpr > 1 ? "\(base) @\(Int(min(dpr, 3)))x" : base
-  }
+  public var label: String { "\(width) \u{00D7} \(height)" + (dpr > 1 ? " @\(Int(min(dpr, 3)))x" : "") }
 }
 /// How the remote viewport relates to this view while this client holds control.
 nonisolated public enum RemoteViewportMode: Hashable, Sendable, Codable {
-  case keep
-  case fitWindow
+  case keep, fitWindow
   case fixed(RemoteViewportSize)
   case mobile(site: Bool)
   /// Sizes offered under "Set Remote Size".
   public static let presets: [RemoteViewportSize] = [
-    .init(width: 1280, height: 800), .init(width: 1440, height: 900),
-    .init(width: 1920, height: 1080), .init(width: 1024, height: 768),
-    .init(width: 390, height: 844)]
+    .init(width: 1280, height: 800), .init(width: 1440, height: 900), .init(width: 1920, height: 1080), .init(width: 1024, height: 768), .init(width: 390, height: 844),
+  ]
   /// The viewport to ask the host for, or `nil` to keep (or restore) the agent's viewport.
   public func request(viewSize: CGSize, screenScale: Double) -> RemoteViewportRequest? {
     switch self {
     case .keep: nil
-    case .fitWindow:
-      remoteViewportFit(viewWidth: viewSize.width, viewHeight: viewSize.height, sharpText: false)
-        .map { RemoteViewportRequest(viewport: $0, mobile: .off) }
+    case .fitWindow: remoteViewportFit(viewWidth: viewSize.width, viewHeight: viewSize.height, sharpText: false).map { RemoteViewportRequest(viewport: $0, mobile: .off) }
     case .fixed(let size): RemoteViewportRequest(viewport: size.viewport, mobile: .off)
-    case .mobile(let site):
-      remoteViewportMobile(
-        viewWidth: viewSize.width, viewHeight: viewSize.height, screenScale: screenScale
-      ).map { RemoteViewportRequest(viewport: $0, mobile: site ? .site : .layout) }
+    case .mobile(let site): remoteViewportMobile(viewWidth: viewSize.width, viewHeight: viewSize.height, screenScale: screenScale).map { RemoteViewportRequest(viewport: $0, mobile: site ? .site : .layout) }
     }
   }
   /// Whether the requested viewport depends on the view's size.
-  public var followsView: Bool {
-    switch self {
-    case .fitWindow, .mobile: true
-    case .keep, .fixed: false
-    }
-  }
+  public var followsView: Bool { if case .fitWindow = self { true } else if case .mobile = self { true } else { false } }
   /// Whether this is Mobile Size.
   public var isMobile: Bool { if case .mobile = self { true } else { false } }
   /// Whether Mobile Size also asks for mobile websites (a mobile user agent).
@@ -306,22 +240,16 @@ nonisolated public enum RemoteViewportModeDefaults {
   private static let log = Logger(subsystem: "ai.omnigent.remote-browser", category: "viewport")
   /// The saved mode, or `keep`.
   public static func load(_ defaults: UserDefaults = .standard) -> RemoteViewportMode {
-    guard let text = defaults.string(forKey: key), let data = text.data(using: .utf8) else {
-      return .keep
-    }
+    guard let text = defaults.string(forKey: key), let data = text.data(using: .utf8) else { return .keep }
     do { return try JSONDecoder().decode(RemoteViewportMode.self, from: data) } catch {
       log.error("Ignoring an unreadable remote viewport mode \(text): \(error)")
       return .keep
     }
   }
   /// Saves the mode.
-  public static func save(_ mode: RemoteViewportMode, _ defaults: UserDefaults = .standard) throws {
-    defaults.set(try text(of: try JSONEncoder().encode(mode)), forKey: key)
-  }
+  public static func save(_ mode: RemoteViewportMode, _ defaults: UserDefaults = .standard) throws { defaults.set(try text(of: try JSONEncoder().encode(mode)), forKey: key) }
   static func text(of data: Data) throws -> String {
-    guard let text = String(bytes: data, encoding: .utf8) else {
-      throw CocoaError(.fileWriteInapplicableStringEncoding)
-    }
+    guard let text = String(bytes: data, encoding: .utf8) else { throw CocoaError(.fileWriteInapplicableStringEncoding) }
     return text
   }
 }
@@ -329,118 +257,65 @@ nonisolated public enum RemoteViewportModeDefaults {
 nonisolated public enum RemoteInputMapping {
   /// The core's modifier bits for CEF modifier bits.
   public static func modifiers(_ modifiers: InputModifiers) -> RemoteModifiers {
-    let pairs: [(InputModifiers, RemoteModifiers)] = [
-      (.shift, .shift), (.control, .control), (.alt, .alt), (.command, .meta),
-      (.capsLock, .capsLock), (.leftMouse, .leftButton), (.middleMouse, .middleButton),
-      (.rightMouse, .rightButton)]
-    return pairs.reduce(into: []) { if modifiers.contains($1.0) { $0.insert($1.1) } }
+    [(.shift, .shift), (.control, .control), (.alt, .alt), (.command, .meta), (.capsLock, .capsLock), (.leftMouse, .leftButton), (.middleMouse, .middleButton), (.rightMouse, .rightButton)]
+      .reduce(into: RemoteModifiers()) { (out: inout RemoteModifiers, pair: (InputModifiers, RemoteModifiers)) in if modifiers.contains(pair.0) { out.insert(pair.1) } }
   }
   /// A pointer event in viewport CSS pixels, or `nil` when outside the page.
   public static func mouse(_ input: PointerInput, geometry: RemoteViewportGeometry) -> MouseInput? {
-    let clamp = switch input.kind {
-      case .release, .leave: true
-      case .move: !input.modifiers.isDisjoint(with: [.leftMouse, .middleMouse, .rightMouse])
-      case .press, .wheel: false
-      }
+    let clamp = input.kind == .release || input.kind == .leave || (input.kind == .move && !input.modifiers.isDisjoint(with: [.leftMouse, .middleMouse, .rightMouse]))
     guard let point = geometry.cssPoint(for: input.location, clamped: clamp) else { return nil }
     var held = modifiers(input.modifiers)
-    let btn: MouseButton = switch input.button {
-      case .left: .left
-      case .middle: .middle
-      case .right: .right
-      }
-    if input.kind == .press { held.insert(buttonBit(btn)) }
-    if input.kind == .release { held.remove(buttonBit(btn)) }
-    let kind: MouseKind = switch input.kind {
-      case .move: .move
-      case .press: .down
-      case .release: .up
-      case .wheel: .wheel
-      case .leave: .leave
-      }
-    var result = MouseInput(
-      kind: kind, x: point.x, y: point.y, button: nil, clicks: 0, modifiers: held.rawValue,
-      dx: 0, dy: 0)
-    switch input.kind {
-    case .press, .release: (result.button, result.clicks) = (btn, UInt8(clamping: max(1, input.clickCount)))
-    case .wheel: (result.dx, result.dy) = (-geometry.cssLength(input.deltaX), -geometry.cssLength(input.deltaY))
-    case .move, .leave: break
-    }
+    let btn: MouseButton = input.button == .left ? .left : (input.button == .middle ? .middle : .right)
+    if input.kind == .press { held.insert(buttonBit(btn)) } else if input.kind == .release { held.remove(buttonBit(btn)) }
+    let kindMap: [PointerEventKind: MouseKind] = [.move: .move, .press: .down, .release: .up, .wheel: .wheel, .leave: .leave]
+    var result = MouseInput(kind: kindMap[input.kind] ?? .move, x: point.x, y: point.y, button: nil, clicks: 0, modifiers: held.rawValue, dx: 0, dy: 0)
+    if input.kind == .press || input.kind == .release { (result.button, result.clicks) = (btn, UInt8(clamping: max(1, input.clickCount))) }
+    else if input.kind == .wheel { (result.dx, result.dy) = (-geometry.cssLength(input.deltaX), -geometry.cssLength(input.deltaY)) }
     return result
   }
   /// The DOM `key` for a macOS virtual key code that names a key rather than typing text.
   public static func namedKey(macKeyCode keyCode: UInt16) -> String? { namedMacKeys[keyCode] }
   /// The DOM `key` for a USB HID keyboard usage that names a key (iOS hardware keyboards).
-  public static func namedKey(hidUsage usage: UInt32) -> String? {
-    (0x3A...0x45).contains(usage) ? "F\(usage - 0x3A + 1)" : namedHIDKeys[usage]
-  }
+  public static func namedKey(hidUsage usage: UInt32) -> String? { (0x3A...0x45).contains(usage) ? "F\(usage - 0x3A + 1)" : namedHIDKeys[usage] }
   /// The DOM `key` for a key event: its name, typed characters, `Dead`, or `Unidentified`.
   public static func key(macKeyCode keyCode: UInt16, characters: String) -> String {
     if let name = namedKey(macKeyCode: keyCode) { return name }
-    if !characters.isEmpty, characters.unicodeScalars.allSatisfy({ $0.value >= 0x20 }) {
-      return characters
-    }
-    return characters.isEmpty ? "Dead" : "Unidentified"
+    return !characters.isEmpty && characters.unicodeScalars.allSatisfy { $0.value >= 0x20 } ? characters : (characters.isEmpty ? "Dead" : "Unidentified")
   }
   /// Key records for one key event's translated inputs, keeping surrogate pairs whole.
   public static func keys(_ inputs: [NativeKeyInput], characters: String) -> [KeyInput] {
-    var result = inputs.filter { $0.kind != .char }.map { input in
-      KeyInput(kind: input.kind == .keyUp ? .keyUp : .rawKeyDown, macKeyCode: input.nativeKeyCode,
-        hidUsage: nil, code: nil, key: key(macKeyCode: input.nativeKeyCode, characters: characters),
-        text: nil, modifiers: modifiers(input.modifiers).rawValue,
-        repeat: input.modifiers.contains(.isRepeat))
+    var result = inputs.filter { $0.kind != .char }.map {
+      KeyInput(kind: $0.kind == .keyUp ? .keyUp : .rawKeyDown, macKeyCode: $0.nativeKeyCode, hidUsage: nil, code: nil, key: key(macKeyCode: $0.nativeKeyCode, characters: characters), text: nil, modifiers: modifiers($0.modifiers).rawValue, repeat: $0.modifiers.contains(.isRepeat))
     }
-    guard let down = inputs.first(where: { $0.kind == .rawKeyDown }),
-      inputs.contains(where: { $0.kind == .char }) else { return result }
-    for character in characters
-    where character.utf16.allSatisfy({ InputTranslator.insertsText($0) }) {
-      let text = String(character)
-      result.append(KeyInput(kind: .char, macKeyCode: down.nativeKeyCode, hidUsage: nil, code: nil,
-          key: text == "\r" ? "Enter" : text, text: text,
-          modifiers: modifiers(down.modifiers).rawValue, repeat: down.modifiers.contains(.isRepeat)))
+    guard let down = inputs.first(where: { $0.kind == .rawKeyDown }), inputs.contains(where: { $0.kind == .char }) else { return result }
+    for char in characters where char.utf16.allSatisfy({ InputTranslator.insertsText($0) }) {
+      let text = String(char)
+      result.append(KeyInput(kind: .char, macKeyCode: down.nativeKeyCode, hidUsage: nil, code: nil, key: text == "\r" ? "Enter" : text, text: text, modifiers: modifiers(down.modifiers).rawValue, repeat: down.modifiers.contains(.isRepeat)))
     }
     return result
   }
   /// The held-button bit for a mouse button.
-  public static func buttonBit(_ button: MouseButton) -> RemoteModifiers {
-    switch button {
-    case .left: .leftButton
-    case .middle: .middleButton
-    case .right: .rightButton
-    }
-  }
+  public static func buttonBit(_ button: MouseButton) -> RemoteModifiers { button == .left ? .leftButton : (button == .middle ? .middleButton : .rightButton) }
   private static let namedHIDKeys: [UInt32: String] = [
-    0x28: "Enter", 0x58: "Enter", 0x29: "Escape", 0x2A: "Backspace", 0x2B: "Tab",
-    0x39: "CapsLock", 0x49: "Insert", 0x4A: "Home", 0x4B: "PageUp", 0x4C: "Delete", 0x4D: "End",
-    0x4E: "PageDown", 0x4F: "ArrowRight", 0x50: "ArrowLeft", 0x51: "ArrowDown", 0x52: "ArrowUp",
-    0x65: "ContextMenu", 0xE0: "Control", 0xE1: "Shift", 0xE2: "Alt", 0xE3: "Meta",
-    0xE4: "Control", 0xE5: "Shift", 0xE6: "Alt", 0xE7: "Meta"]
+    0x28: "Enter", 0x58: "Enter", 0x29: "Escape", 0x2A: "Backspace", 0x2B: "Tab", 0x39: "CapsLock", 0x49: "Insert", 0x4A: "Home",
+    0x4B: "PageUp", 0x4C: "Delete", 0x4D: "End", 0x4E: "PageDown", 0x4F: "ArrowRight", 0x50: "ArrowLeft", 0x51: "ArrowDown", 0x52: "ArrowUp",
+    0x65: "ContextMenu", 0xE0: "Control", 0xE1: "Shift", 0xE2: "Alt", 0xE3: "Meta", 0xE4: "Control", 0xE5: "Shift", 0xE6: "Alt", 0xE7: "Meta",
+  ]
   private static let namedMacKeys: [UInt16: String] = [
-    36: "Enter", 76: "Enter", 48: "Tab", 51: "Backspace", 117: "Delete", 53: "Escape",
-    123: "ArrowLeft", 124: "ArrowRight", 125: "ArrowDown", 126: "ArrowUp", 115: "Home",
-    119: "End", 116: "PageUp", 121: "PageDown", 114: "Insert", 71: "Clear",
-    56: "Shift", 60: "Shift", 59: "Control", 62: "Control", 58: "Alt", 61: "Alt", 55: "Meta",
-    54: "Meta", 57: "CapsLock", 63: "Fn", 110: "ContextMenu",
-    122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8",
-    101: "F9", 109: "F10", 103: "F11", 111: "F12", 105: "F13", 107: "F14", 113: "F15",
-    106: "F16", 64: "F17", 79: "F18", 80: "F19", 90: "F20"]
+    36: "Enter", 76: "Enter", 48: "Tab", 51: "Backspace", 117: "Delete", 53: "Escape", 123: "ArrowLeft", 124: "ArrowRight", 125: "ArrowDown",
+    126: "ArrowUp", 115: "Home", 119: "End", 116: "PageUp", 121: "PageDown", 114: "Insert", 71: "Clear", 56: "Shift", 60: "Shift", 59: "Control",
+    62: "Control", 58: "Alt", 61: "Alt", 55: "Meta", 54: "Meta", 57: "CapsLock", 63: "Fn", 110: "ContextMenu", 122: "F1", 120: "F2", 99: "F3",
+    118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12", 105: "F13", 107: "F14", 113: "F15",
+    106: "F16", 64: "F17", 79: "F18", 80: "F19", 90: "F20",
+  ]
 }
 extension RemoteBrowserCursor {
+  nonisolated private static let cursors: [String: PageCursor] = [
+    "pointer": .hand, "text": .iBeam, "vertical-text": .iBeam, "crosshair": .crosshair, "cell": .crosshair, "wait": .wait, "progress": .wait,
+    "help": .help, "ew-resize": .resizeLeftRight, "col-resize": .resizeLeftRight, "e-resize": .resizeLeftRight, "w-resize": .resizeLeftRight,
+    "ns-resize": .resizeUpDown, "row-resize": .resizeUpDown, "n-resize": .resizeUpDown, "s-resize": .resizeUpDown, "not-allowed": .notAllowed,
+    "no-drop": .notAllowed, "grab": .grab, "grabbing": .grabbing, "none": .none,
+  ]
   /// The native shape for the page's CSS cursor keyword; unknown keywords show an arrow.
-  nonisolated public var pageCursor: PageCursor {
-    switch keyword {
-    case "pointer": .hand
-    case "text", "vertical-text": .iBeam
-    case "crosshair", "cell": .crosshair
-    case "wait", "progress": .wait
-    case "help": .help
-    case "ew-resize", "col-resize", "e-resize", "w-resize": .resizeLeftRight
-    case "ns-resize", "row-resize", "n-resize", "s-resize": .resizeUpDown
-    case "not-allowed", "no-drop": .notAllowed
-    case "grab": .grab
-    case "grabbing": .grabbing
-    case "none": .none
-    default: .pointer
-    }
-  }
+  nonisolated public var pageCursor: PageCursor { Self.cursors[keyword] ?? .pointer }
 }

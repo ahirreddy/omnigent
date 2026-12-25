@@ -9,7 +9,7 @@ use crate::auth::endpoint::ServerEndpoint;
 use crate::auth::testing::WORKSPACE_DOMAIN;
 use crate::client::test_support::{fixture_json, fixture_lines, header, json_str};
 use crate::http::{HttpResponse, TransportError};
-use crate::testing::{asserts, eqs, for_cases};
+use crate::testing::{asserts, dbg_has_all, eqs, for_cases};
 use DecisionKind as Kind;
 use DecisionResponse as Resp;
 use FieldKind as FK;
@@ -18,7 +18,6 @@ use omnigent_protocol::{
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::fmt::Debug;
 pub(super) fn req(value: Value) -> ElicitationRequest {
     ElicitationRequest::from_value(value).unwrap()
 }
@@ -67,12 +66,7 @@ pub(super) fn ok_fix_form(name: &str) -> (Decision, Value) {
 pub(super) fn no_opt(d: &Decision, r: &Resp) {
     assert_eq!(d.result_for(r), Err(DecisionError::NotOffered));
 }
-pub(super) fn chk(actual: &impl Debug, wants: &str) {
-    let text = format!("{actual:?}");
-    for want in wants.split('|') {
-        assert!(text.contains(want), "got {text}, missing {want}");
-    }
-}
+pub(super) use crate::testing::dbg_has as chk;
 pub(super) fn kinds(d: &Decision) -> Vec<FK> {
     d.form().unwrap().fields.iter().map(|f| f.kind).collect()
 }
@@ -132,9 +126,7 @@ fn typed_schema_defaults_and_array_choices() {
 #[test]
 fn unsupported_schemas_and_question_limits_fail_closed() {
     let nested = dec("DecisionForm--UnsupportedNestedSchemaNeverBecomesApproval");
-    chk(&nested.unsupported_reason(), "Schema(UnsupportedKeyword");
     let pat = dec("DecisionForm--UnsupportedPatternNeverSilentlyDisappears");
-    asserts! { nested.result_for(&Resp::Approve).is_err(); pat.unsupported_reason().unwrap().to_string().contains("\"pattern\""); }
     for path in [
         "decisions/DecisionForm--SchemaWithoutPropertiesAndMissingURLNeverBecomeApproval.jsonl",
         "decisions/DecisionForm--MalformedConstraintsFailClosed.jsonl",
@@ -147,36 +139,13 @@ fn unsupported_schemas_and_question_limits_fail_closed() {
             );
         }
     }
-    chk(
-        &pstr(r#"{"mode":"telepathy"}"#).kind,
-        "UnknownMode|telepathy",
-    );
-    chk(
-        &pstr(r#"{"requestedSchema":"bad"}"#).kind,
-        "NonObjectSchema",
-    );
-    let check = |s: &Value, w: &str| {
-        chk(
-            &DecisionForm::from_schema(s.as_object().unwrap()).unwrap_err(),
-            w,
-        );
-    };
+    let schema_err = |s: Value| DecisionForm::from_schema(s.as_object().unwrap()).unwrap_err();
     let many: Map<String, Value> = (0..=MAX_FORM_FIELDS)
         .map(|i| (format!("f{i}"), json!({"type": "string"})))
         .collect();
     let opts: Vec<String> = (0..=MAX_FIELD_OPTIONS).map(|i| format!("o{i}")).collect();
-    check(&json!({"properties": many}), "TooManyFields");
-    check(
-        &json!({"type": "object", "properties": {"f": {"enum": opts}}}),
-        "MalformedOptions",
-    );
-    check(
-        &json!({"type": "object", "properties": {"f": {"type": "string", "minimum": 1}}}),
-        "ConstraintNotApplicable|minimum",
-    );
     let ask = dec("DecisionForm--AskUserQuestionPreservesIDsAndSupportsCustomAndMultiAnswers");
     let form = ask.form().unwrap();
-    chk(&form.validate(&vals(r#"{"scope":"Native"}"#)), "Missing");
     let prev = dec("DecisionForm--QuestionPreviewFallbackProducesForm");
     let bad = dec("DecisionForm--MalformedQuestionCannotBecomeApproval");
     no_opt(&bad, &Resp::Approve);
@@ -184,7 +153,17 @@ fn unsupported_schemas_and_question_limits_fail_closed() {
         r#"{"questions":[{"id":"0","question":"Name","options":[],"isOther":true,"textInput":{"default":"Draft"}}]}"#,
     );
     let ed = DecisionForm::from_questions(&q).unwrap().fields.remove(0);
-    chk(&ed.default_value, "Some(Text(\"Draft\"))");
+    dbg_has_all! {
+        nested.unsupported_reason() => "Schema(UnsupportedKeyword";
+        pstr(r#"{"mode":"telepathy"}"#).kind => "UnknownMode|telepathy";
+        pstr(r#"{"requestedSchema":"bad"}"#).kind => "NonObjectSchema";
+        schema_err(json!({"properties": many})) => "TooManyFields";
+        schema_err(json!({"type": "object", "properties": {"f": {"enum": opts}}})) => "MalformedOptions";
+        schema_err(json!({"type": "object", "properties": {"f": {"type": "string", "minimum": 1}}})) => "ConstraintNotApplicable|minimum";
+        form.validate(&vals(r#"{"scope":"Native"}"#)) => "Missing";
+        ed.default_value => "Some(Text(\"Draft\"))";
+    }
+    asserts! { nested.result_for(&Resp::Approve).is_err(); pat.unsupported_reason().unwrap().to_string().contains("\"pattern\""); }
     eqs! {
         pstr(r#"{"requestedSchema":{"type":"object","title":"Ok?"}}"#).kind => Kind::Approval;
         form.validate(&vals(r#"{"scope":"Custom","What next?":["Tests","Accessibility"]}"#)) => Ok(());
@@ -199,52 +178,25 @@ fn external_handoff_permissions_and_feedback() {
     );
     let safe = card(&lines[0], "session");
     no_opt(&safe, &Resp::Answer("done".into()));
-    chk(
-        &card(&lines[1], "session").unsupported_reason(),
-        "UnsafeConfirmationUrl",
-    );
     for url in ["https://user:pass@example.invalid/", "file:///etc/passwd"] {
         assert_eq!(
             params(&json!({"mode": "url", "url": url})).external_url(),
             None
         );
     }
-    chk(&pstr(r#"{"phase":"browser_handoff","browser_handoff":{"tab_id":"tab_a","backend":"remote"}}"#).browser_handoff, "remote: true|tab_id: \"tab_a\"");
     let cmd = dec("DecisionForm--CommandPolicyAndMetadataRemainExplicit");
-    let pol = vec!["swift".to_owned(), "test".to_owned()];
-    ok_post(
-        &cmd,
-        &Resp::ApproveCommandPolicy(pol),
-        &json_str(r#"{"action":"accept","content":{"execpolicy_amendment":["swift","test"]}}"#),
-    );
     let plans =
         fixture_lines("decisions/DecisionForm--PlanAndRememberCapabilitiesAreExplicit.jsonl");
-    assert!(card(&plans[0], "session").is_plan_review());
-    ok_post(
-        &pstr(
-            r#"{"_meta":{"codex_approval_kind":"mcp_tool_call","persist":["session","always"]}}"#,
-        ),
-        &Resp::ApprovePersist(PersistMode::Always),
-        &json_str(r#"{"action":"accept","_meta":{"persist":"always"}}"#),
-    );
     let sc = pstr(r#"{"allow_auto_mode":true,"permission_directories":["/workspace"]}"#);
-    ok_post(
-        &sc,
-        &Resp::ApproveAutoMode,
-        &json_str(r#"{"action":"accept","content":{"allow_auto_mode":true}}"#),
-    );
-    ok_post(
-        &sc,
-        &Resp::ApproveDirectories,
-        &json_str(r#"{"action":"accept","content":{"allow_directories":true}}"#),
-    );
     let fb = Resp::DeclineWithFeedback("  Run tests  ".into());
     let cl = pstr(r#"{"phase":"pre_tool_use","policy_name":"claude_native_permission"}"#);
-    ok_post(
-        &cl,
-        &fb,
-        &json_str(r#"{"action":"decline","content":{"feedback":"Run tests"}}"#),
-    );
+    for_cases! { (d, r, want) in {
+        (&cmd, Resp::ApproveCommandPolicy(vec!["swift".into(), "test".into()]), r#"{"action":"accept","content":{"execpolicy_amendment":["swift","test"]}}"#);
+        (&pstr(r#"{"_meta":{"codex_approval_kind":"mcp_tool_call","persist":["session","always"]}}"#), Resp::ApprovePersist(PersistMode::Always), r#"{"action":"accept","_meta":{"persist":"always"}}"#);
+        (&sc, Resp::ApproveAutoMode, r#"{"action":"accept","content":{"allow_auto_mode":true}}"#);
+        (&sc, Resp::ApproveDirectories, r#"{"action":"accept","content":{"allow_directories":true}}"#);
+        (&cl, fb.clone(), r#"{"action":"decline","content":{"feedback":"Run tests"}}"#);
+    } { ok_post(d, &r, &json_str(want)); }}
     no_opt(&cl, &Resp::DeclineWithFeedback(" ".into()));
     no_opt(
         &pstr(
@@ -252,6 +204,11 @@ fn external_handoff_permissions_and_feedback() {
         ),
         &fb,
     );
+    dbg_has_all! {
+        card(&lines[1], "session").unsupported_reason() => "UnsafeConfirmationUrl";
+        pstr(r#"{"phase":"browser_handoff","browser_handoff":{"tab_id":"tab_a","backend":"remote"}}"#).browser_handoff => "remote: true|tab_id: \"tab_a\"";
+    }
+    assert!(card(&plans[0], "session").is_plan_review());
     eqs! {
         (safe.external_url(), safe.result_for(&Resp::Approve).map(|r| r.action)) => (Some("https://example.invalid/confirm"), Ok(ElicitationAction::Accept));
         card(&plans[1], "session").remember_label() => Some("example.invalid");

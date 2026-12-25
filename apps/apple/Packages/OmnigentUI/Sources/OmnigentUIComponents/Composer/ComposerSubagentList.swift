@@ -8,24 +8,19 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 struct ComposerSubagentList: NativeControlConfiguration {
   static let symbol = "person.2"
   let children: [SubagentChild]
   let label: String
   let open: (@MainActor (String) -> Void)?
-
-  typealias Coordinator = Void
   typealias Control = ComposerSubagentListView
-
+  typealias Coordinator = Void
   func makeControl(context: Context) -> ComposerSubagentListView {
     ComposerSubagentListView(frame: .zero)
   }
-
   func refresh(_ view: ComposerSubagentListView, context: Context) {
     view.show(self, environment: context.environment)
   }
-
   func measure(
     _ proposal: ControlSizeLimit, control view: ComposerSubagentListView, context: Context
   ) -> CGSize? {
@@ -35,17 +30,14 @@ struct ComposerSubagentList: NativeControlConfiguration {
       height: view.preferredSize(in: .init(width: width, height: proposal.height)).height)
   }
 }
-
 final class ComposerSubagentListView: NativeLayoutView {
   let list: NativeListView<Int, String>
-  private var children: [SubagentChild] = []
-  private var childrenByID: [String: SubagentChild] = [:]
+  private var (children, childrenByID): ([SubagentChild], [String: SubagentChild]) = ([], [:])
   private var open: (@MainActor (String) -> Void)?
   private var environment = NativeViewContext()
   private var metrics = SubagentRowView.Metrics(NativeViewContext())
   private var initialized = false
   private var canOpen: Bool { environment.isEnabled && open != nil }
-
   override init(frame: CGRect) {
     list = NativeListView<Int, String>(style: .plain, scrolls: true)
     super.init(frame: frame)
@@ -92,10 +84,10 @@ final class ComposerSubagentListView: NativeLayoutView {
     #endif
     addSubview(list)
   }
-
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize { list.preferredSize(in: limit) }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    list.preferredSize(in: limit)
+  }
   override func arrange(in rect: CGRect) { list.place(in: rect) }
-
   func show(_ next: ComposerSubagentList, environment nextEnvironment: NativeViewContext) {
     let previous = children
     let oldHeights = Dictionary(
@@ -108,9 +100,10 @@ final class ComposerSubagentListView: NativeLayoutView {
       || environment.colorSchemeContrast != nextEnvironment.colorSchemeContrast
       || environment.accessibilityReduceMotion != nextEnvironment.accessibilityReduceMotion
       || (open != nil) != (next.open != nil) || environment.isEnabled != nextEnvironment.isEnabled
-
     let isFirst = !initialized
-    (initialized, metrics, environment, children) = (true, nextMetrics, nextEnvironment, next.children)
+    (initialized, metrics, environment, children) = (
+      true, nextMetrics, nextEnvironment, next.children
+    )
     open = next.open
     childrenByID = Dictionary(
       next.children.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
@@ -118,7 +111,6 @@ final class ComposerSubagentListView: NativeLayoutView {
     list.isEnabled = canOpen
     if !canOpen && !list.selection.isEmpty { list.setSelection([]) }
     guard isFirst || restyle || previous != next.children else { return }
-
     let keptSelection = list.selection.intersection(Set(next.children.map(\.id)))
     if keptSelection != list.selection { list.setSelection(keptSelection) }
     list.apply(rows: next.children.map(\.id))
@@ -133,24 +125,21 @@ final class ComposerSubagentListView: NativeLayoutView {
       })
     if !resized.isEmpty { list.invalidateRowHeights(resized) }
   }
-
   #if os(iOS)
     override var keyCommands: [UIKeyCommand]? {
       guard canOpen else { return [] }
       return [
         (UIKeyCommand.inputUpArrow, #selector(previousChild)),
-        (UIKeyCommand.inputDownArrow, #selector(nextChild)),
-        ("\r", #selector(openSelectedChild)), (" ", #selector(openSelectedChild)),
+        (UIKeyCommand.inputDownArrow, #selector(nextChild)), ("\r", #selector(openSelectedChild)),
+        (" ", #selector(openSelectedChild)),
       ].map { input, action in
         let key = UIKeyCommand(input: input, modifierFlags: [], action: action)
         key.wantsPriorityOverSystemBehavior = true
         return key
       }
     }
-
     @objc private func previousChild() { _ = list.moveSelection(by: -1) }
     @objc private func nextChild() { _ = list.moveSelection(by: 1) }
-
     @objc private func openSelectedChild() {
       guard canOpen, let id = children.first(where: { list.selection.contains($0.id) })?.id else {
         return
@@ -160,42 +149,34 @@ final class ComposerSubagentListView: NativeLayoutView {
     }
   #endif
 }
-
 final class SubagentRowView: ComposerInteractiveRow {
   struct Metrics: Equatable {
     let name: NativeFont
     let status: NativeFont
     let tool: NativeFont
-
     init(_ environment: NativeViewContext) {
-      name = environment.font(.callout)
-      status = environment.font(.caption1)
-      tool = .monospaced(size: status.pointSize)
+      let statusFont = environment.font(.caption1)
+      (name, status, tool) = (
+        environment.font(.callout), statusFont, .monospaced(size: statusFont.pointSize)
+      )
     }
-
     func firstLine(busy: Bool) -> CGFloat {
       ComposerPlatform.subagentFirstLine(name: name, status: status, busy: busy)
     }
-
     func height(for child: SubagentChild) -> CGFloat {
       ComposerPlatform.subagentHeight(
         hasSubtitle: child.composerSubtitle != nil, busy: child.composerShowsProgress,
         firstLine: firstLine(busy: child.composerShowsProgress), tool: tool)
     }
   }
-
   private let icon = NativeIcon(symbol: ComposerSubagentList.symbol)
   private let name = NativeLabel("", lines: 1)
   private let subtitle = NativeLabel("", secondary: true, lines: 1)
-  private let status = NativeLabel("", lines: 1)
-  private let dot = NativeView(frame: .zero)
+  private let (status, dot) = (NativeLabel("", lines: 1), NativeView(frame: .zero))
   private let spinner = NativeSpinner(size: .mini, spinning: false)
   private var metrics = Metrics(NativeViewContext())
-  private var childID = ""
-  private var rtl = false
-  private var enabled = true
+  private var (childID, rtl, enabled) = ("", false, true)
   var choose: (@MainActor (String) -> Void)?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     icon.scaleDown()
@@ -210,7 +191,6 @@ final class SubagentRowView: ComposerInteractiveRow {
       return true
     }
   }
-
   func show(
     _ child: SubagentChild, metrics: Metrics, environment: NativeViewContext, enabled: Bool,
     selected: Bool
@@ -239,7 +219,6 @@ final class SubagentRowView: ComposerInteractiveRow {
       selected: selected, cancelPress: changed, highlightSelectedBackground: true)
     requestLayout()
   }
-
   override func arrange(in rect: CGRect) {
     let width = rect.width
     func placed(_ leading: CGFloat, _ top: CGFloat, _ itemWidth: CGFloat, _ height: CGFloat)
@@ -250,12 +229,10 @@ final class SubagentRowView: ComposerInteractiveRow {
     }
     let edge = Theme.Spacing.small + Theme.Spacing.extraSmall
     let leading = edge + 20 + Theme.Spacing.small
-    let trailingEdge = max(leading, width - edge)
-    let statusSize = status.intrinsicContentSize
+    let (trailingEdge, statusSize) = (max(leading, width - edge), status.intrinsicContentSize)
     let markWidth: CGFloat = dot.isHidden ? 12 : 6
     let statusWidth = min(
-      ceil(statusSize.width),
-      max(0, trailingEdge - leading - markWidth - Theme.Spacing.extraSmall))
+      ceil(statusSize.width), max(0, trailingEdge - leading - markWidth - Theme.Spacing.extraSmall))
     let statusStart = trailingEdge - statusWidth
     let markStart = statusStart - Theme.Spacing.extraSmall - markWidth
     let nameWidth = max(0, markStart - Theme.Spacing.small - leading)
@@ -276,8 +253,8 @@ final class SubagentRowView: ComposerInteractiveRow {
       icon.place(in: placed(edge, Theme.Spacing.small, 20, nameHeight))
       subtitle.place(
         in: placed(
-          leading, Theme.Spacing.small + line + Theme.Spacing.tiny,
-          max(0, trailingEdge - leading), ceil(metrics.tool.lineHeight)))
+          leading, Theme.Spacing.small + line + Theme.Spacing.tiny, max(0, trailingEdge - leading),
+          ceil(metrics.tool.lineHeight)))
       status.place(in: placed(statusStart, statusY, statusWidth, statusSize.height))
       markFrame = placed(
         markStart, statusY + (statusSize.height - markWidth) / 2, markWidth, markWidth)
@@ -286,7 +263,6 @@ final class SubagentRowView: ComposerInteractiveRow {
     spinner.place(in: markFrame)
   }
 }
-
 #if os(macOS)
   typealias MacSubagentRow = SubagentRowView
 #endif

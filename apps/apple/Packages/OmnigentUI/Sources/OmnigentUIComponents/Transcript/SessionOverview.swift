@@ -15,7 +15,6 @@ extension NativeViewContext {
   private enum SessionOverviewSpaceOption: NativeContextKey {
     static let defaultValue: SessionOverviewSpace? = nil
   }
-
   /// Whether the server's session-overview cost chip and per-agent costs are shown.
   public var offersSessionOverview: Bool {
     get { self[OffersSessionOverviewOption.self] }
@@ -26,13 +25,11 @@ extension NativeViewContext {
     set { self[SessionOverviewSpaceOption.self] = newValue }
   }
 }
-
 // swiftlint:disable discouraged_optional_collection
 /// Reads the cost tags of a session and its agents by session id.
 public struct AgentCostSource {
   /// Reads the tags.
   public var read: @MainActor () async -> Result<[String: String]?, LogReadFailure>
-
   /// Creates an agent cost source.
   public init(read: @escaping @MainActor () async -> Result<[String: String]?, LogReadFailure>) {
     self.read = read
@@ -67,7 +64,6 @@ struct SessionOverviewReading: Equatable {
     count.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)))
   }
 }
-
 @MainActor @Observable final class SessionOverviewSpace { var isWide = false }
 struct SessionCostChip {
   let state: ConversationViewState
@@ -100,7 +96,6 @@ struct SessionCostChip {
     return button.named("header-session-cost")
   }
 }
-
 struct SessionOverviewView {
   let state: ConversationViewState
   let costs: AgentCostSource?
@@ -112,7 +107,6 @@ struct SessionOverviewView {
     (view as? OverviewRegion)?.apply(self, in: context)
   }
 }
-
 private final class OverviewRegion: NativeSlot {
   weak var popover: PullRequestPopover?
   var popoverSize: CGSize {
@@ -191,7 +185,6 @@ private final class OverviewRegion: NativeSlot {
     }
   }
 }
-
 typealias MobileSessionOverviewTable = SessionOverviewList
 struct SessionOverviewList: NativeControlConfiguration {
   let rows: [SessionOverviewRow]
@@ -207,7 +200,6 @@ struct SessionOverviewList: NativeControlConfiguration {
     _ proposal: ControlSizeLimit, control view: SessionOverviewListView, context: Context
   ) -> CGSize? { view.preferredSize(in: proposal) }
 }
-
 final class SessionOverviewListView: NativeLayoutView {
   let list: NativeListView<Int, SessionOverviewRow.ID>
   private var rows: [SessionOverviewRow] = []
@@ -244,7 +236,6 @@ final class SessionOverviewListView: NativeLayoutView {
     let height = limit.height.flatMap { $0.isFinite ? $0 : nil } ?? preferredHeight(for: width)
     return CGSize(width: width, height: height)
   }
-
   #if os(macOS)
     private var rtl = false
     private var agentsRow: SessionOverviewRow?
@@ -312,8 +303,7 @@ final class SessionOverviewListView: NativeLayoutView {
       NativeListView(style: .insetGrouped, scrolls: true, rowHeight: .automatic(estimated: 52))
     }
     private func configureList() {
-      list.tableView.contentInsetAdjustmentBehavior = .never
-      list.showsSeparators = true
+      (list.tableView.contentInsetAdjustmentBehavior, list.showsSeparators) = (.never, true)
       list.makeUIKitCell = { _, key in UITableViewCell(style: .default, reuseIdentifier: key) }
       list.configureUIKitCell = { [weak self] cell, id, _ in
         guard let self, let row = rowsByID[id] else { return }
@@ -391,7 +381,6 @@ final class SessionOverviewListView: NativeLayoutView {
     }
   #endif
 }
-
 #if os(macOS)
   private final class OverviewValueCell: NSTableCellView {
     private let title = NativeLabel(lines: 1)
@@ -466,7 +455,6 @@ final class SessionOverviewListView: NativeLayoutView {
     }
   }
 #endif
-
 struct SessionOverviewRow: Equatable, Identifiable {
   enum ID: Hashable {
     case cost

@@ -30,7 +30,7 @@
     var actionsLineHeight: CGFloat = 0
     var actionsTrailing: CGFloat = 0
     var contentFrame: CGRect = .zero
-    var avatarView: TranscriptTableAvatarView?
+    var avatarView: TranscriptAvatarView?
     private var laidOut: (metrics: TranscriptTableTextMetrics, textWidth: CGFloat)?
     var isHovered = false
     var hoverArea: NSTrackingArea?
@@ -229,7 +229,6 @@
         }
     }
   }
-
   extension TranscriptTableTextCell {
     static func openURL(in values: NativeViewContext) -> @MainActor (URL) -> Void {
       TranscriptTableEnvironment.openURLAction(in: values)
@@ -357,7 +356,7 @@
       place(frames, message: message)
       if let below, let frame = frames.belowBubble { below.frame = frame }
       if let author = message.avatar, let frame = frames.avatar {
-        let view = mount(&avatarView) { TranscriptTableAvatarView() }
+        let view = mount(&avatarView) { TranscriptAvatarView() }
         view.show(author: author)
         (view.frame, view.isHidden) = (frame, false)
       } else {
@@ -651,8 +650,7 @@
       runs = next
     }
   }
-
-  extension TranscriptTableTextCell: TranscriptTableFlashCell {
+  extension TranscriptTableTextCell: TranscriptFlashRow {
     var flashFrame: CGRect {
       contentFrame.insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
     }
@@ -794,7 +792,6 @@
       }
     }
   }
-
   extension TranscriptTableStreamingText {
     func message(for row: TranscriptTableRow, style: TranscriptTableTextStyle)
       -> TranscriptTableTextMessage?
@@ -803,7 +800,6 @@
         ? message(for: row, ramp: style.ramp, serial: style.serial) : nil
     }
   }
-
   extension MessageTextContentView {
     func updateTranscript(_ next: MessageTextDocument, streaming: Bool, appends: Bool) {
       guard next !== document else { return }
@@ -818,7 +814,6 @@
       }
     }
   }
-
   final class TranscriptTableBubbleView: TranscriptFlippedView {
     var color = NSColor.clear { didSet { if color != oldValue { setNeedsRedraw() } } }
     var tintFill: NSColor? { didSet { if tintFill != oldValue { setNeedsRedraw() } } }
@@ -846,7 +841,6 @@
       }
     }
   }
-
   final class TranscriptMessageActionsView: TranscriptFlippedView {
     private(set) var buttons: [TranscriptMessageActionButton] = []
     var focusChanged: (() -> Void)?
@@ -1008,14 +1002,12 @@
       }
     }
   }
-
   @MainActor struct TranscriptTableAssistive {
     var keyboardNavigates: @MainActor () -> Bool = {
       NSApplication.shared.isFullKeyboardAccessEnabled
     }
     var voiceOverIsOn: @MainActor () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled }
   }
-
   extension TranscriptTableController {
     func watchVoiceOver() {
       guard voiceOverWatch == nil else { return }
@@ -1031,7 +1023,6 @@
       }
     }
   }
-
   final class TranscriptMessageActionButton: NSButton {
     static let hoverFade: CFTimeInterval = 0.16
     var focusChanged: (() -> Void)?
@@ -1064,8 +1055,7 @@
       setHovered(false)
     }
     func setHovered(_ hovered: Bool) {
-      isHovered = hovered
-      wantsLayer = true
+      (isHovered, wantsLayer) = (hovered, true)
       guard let layer else { return }
       (layer.cornerRadius, layer.cornerCurve) = (Theme.Radius.small, .continuous)
       CATransaction.begin()

@@ -1,20 +1,21 @@
 //! Terminal REST request builders, resource/list decoders, and error fixtures.
 
 use super::*;
-use crate::client::test_support::fixture_json;
-use crate::http::HttpResponse;
+use crate::{
+    client::test_support::fixture_json,
+    http::HttpResponse,
+    testing::{asserts, dbg_has, eqs, for_cases},
+};
 use serde_json::Value;
 use url::Url;
 fn cap(name: &str) -> Value {
     fixture_json(&format!("terminal/{name}"))
 }
 fn resp(v: &Value) -> HttpResponse {
-    let status = u16::try_from(v["status"].as_u64().unwrap()).unwrap();
-    let body = v["body"].to_string().into_bytes();
     HttpResponse {
-        status,
+        status: u16::try_from(v["status"].as_u64().unwrap()).unwrap(),
         headers: Vec::new(),
-        body,
+        body: v["body"].to_string().into_bytes(),
     }
 }
 fn res(name: &str) -> Result<TerminalResource, TerminalError> {
@@ -23,53 +24,38 @@ fn res(name: &str) -> Result<TerminalResource, TerminalError> {
 
 #[test]
 fn recorded_requests_decoders_errors_and_delete_outcomes() {
-    let create = cap("recorded-create.json");
+    let (create, list_cap) = (cap("recorded-create.json"), cap("recorded-list.json"));
     let path = create["request"]["path"].as_str().unwrap();
     let sess = path
         .trim_start_matches("/v1/sessions/")
         .split('/')
         .next()
         .unwrap();
-    let url = Url::parse("http://127.0.0.1:6798").unwrap();
-    let ep = TerminalEndpoint::new(url, sess).unwrap();
-    let body = CreateTerminal {
-        terminal: "shell".into(),
-        session_key: "u-cap001".into(),
-    };
-    let req = ep.create_request(&body).unwrap();
+    let ep = TerminalEndpoint::new(Url::parse("http://127.0.0.1:6798").unwrap(), sess).unwrap();
+    let req = ep
+        .create_request(&CreateTerminal {
+            terminal: "shell".into(),
+            session_key: "u-cap001".into(),
+        })
+        .unwrap();
     let sent: Value = serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
-    assert!(req.url.ends_with(path));
-    assert_eq!(sent, create["request"]["body"]);
-    let list_cap = cap("recorded-list.json");
     let list_req = ep.list_request(&ListTerminals::default()).unwrap();
-    let list_path = list_cap["request"]["path"].as_str().unwrap();
-    assert!(list_req.url.ends_with(list_path));
     let created = resource_response(Ok(resp(&create))).unwrap();
-    assert_eq!(created.id, "terminal_shell_u-cap001");
-    assert_eq!(created.terminal_name, "shell");
-    assert_eq!(created.running, Some(true));
+    let page = list_response(Ok(resp(&list_cap))).unwrap();
+    let ids: Vec<String> = page.terminals.iter().map(|t| t.id.clone()).collect();
+    let is_agent = page.terminals[1].is_agent_terminal();
+    let mut inv = TerminalInventory::new(created.session_id.unwrap());
+    inv.apply_snapshot(page.terminals);
     for name in ["recorded-create-idempotent.json", "recorded-get.json"] {
         assert_eq!(res(name).unwrap().id, created.id, "{name}");
     }
-    let page = list_response(Ok(resp(&list_cap))).unwrap();
-    let ids: Vec<&str> = page.terminals.iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(ids, ["terminal_shell_u-cap001", "terminal_tui_main"]);
-    assert!(page.terminals[1].is_agent_terminal());
-    let mut inv = TerminalInventory::new(created.session_id.unwrap());
-    inv.apply_snapshot(page.terminals);
-    assert_eq!(inv.user_shells(0).len(), 1);
-    for (name, want) in [
-        ("recorded-create-undeclared.json", "Rejected { status: 400"),
-        ("recorded-get-missing.json", "NotFound"),
-    ] {
-        let err = format!("{:?}", res(name).unwrap_err());
-        assert!(err.contains(want), "{name}: {err}");
+    for_cases! { (name, want) in { ("recorded-create-undeclared.json", "Rejected { status: 400"); ("recorded-get-missing.json", "NotFound"); } { dbg_has(&res(name).unwrap_err(), want); } }
+    for_cases! { (name, want) in { ("recorded-delete.json", DeleteOutcome::Deleted); ("recorded-delete-missing.json", DeleteOutcome::AlreadyGone); } { assert_eq!(delete_response("terminal_shell_u-cap001", Ok(resp(&cap(name)))), Ok(want), "{name}"); } }
+    eqs! {
+        sent => create["request"]["body"];
+        (created.id.as_str(), created.terminal_name.as_str(), created.running) => ("terminal_shell_u-cap001", "shell", Some(true));
+        ids => ["terminal_shell_u-cap001", "terminal_tui_main"];
+        inv.user_shells(0).len() => 1;
     }
-    for (name, want) in [
-        ("recorded-delete.json", DeleteOutcome::Deleted),
-        ("recorded-delete-missing.json", DeleteOutcome::AlreadyGone),
-    ] {
-        let got = delete_response("terminal_shell_u-cap001", Ok(resp(&cap(name))));
-        assert_eq!(got, Ok(want), "{name}");
-    }
+    asserts! { req.url.ends_with(path); list_req.url.ends_with(list_cap["request"]["path"].as_str().unwrap()); is_agent; }
 }

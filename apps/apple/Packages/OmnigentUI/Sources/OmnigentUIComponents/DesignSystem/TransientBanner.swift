@@ -8,20 +8,28 @@ import QuartzCore
 #else
   public import UIKit
 #endif
-
 /// Connection status line shown while reconnecting, unreachable, or freshly reconnected.
 nonisolated public enum ConnectionBannerState: Hashable, Sendable {
   case reconnecting(detail: String?)
   case unreachable(detail: String?)
   case reconnected
-  /// Banner headline.
-  public var title: String {
+  private var spec: (title: String, announcement: String, kind: Int, id: String) {
     switch self {
-    case .reconnecting: "Connection lost. Reconnecting\u{2026}"
-    case .unreachable: "Can\u{2019}t reach the server"
-    case .reconnected: "Reconnected"
+    case .reconnecting:
+      (
+        "Connection lost. Reconnecting\u{2026}", "Connection lost. Reconnecting.", 0,
+        "connection.reconnecting"
+      )
+    case .unreachable:
+      (
+        "Can\u{2019}t reach the server", "Can\u{2019}t reach the server.", 1,
+        "connection.unreachable"
+      )
+    case .reconnected: ("Reconnected", "Reconnected", 2, "connection.reconnected")
     }
   }
+  /// Banner headline.
+  public var title: String { spec.title }
   /// Optional reason detail.
   public var detail: String? {
     if case .reconnecting(let detail) = self { return detail }
@@ -29,20 +37,9 @@ nonisolated public enum ConnectionBannerState: Hashable, Sendable {
     return nil
   }
   /// VoiceOver announcement posted when the status kind changes.
-  public var announcement: String {
-    switch self {
-    case .reconnecting: "Connection lost. Reconnecting."
-    case .unreachable: "Can\u{2019}t reach the server."
-    case .reconnected: "Reconnected"
-    }
-  }
-  var kind: Int {
-    switch self {
-    case .reconnecting: 0
-    case .unreachable: 1
-    case .reconnected: 2
-    }
-  }
+  public var announcement: String { spec.announcement }
+  var kind: Int { spec.kind }
+  var identifier: String { spec.id }
 }
 /// Connection status bar displayed above detail panes, announcing kind transitions to VoiceOver.
 public struct ConnectionStatusBanner {
@@ -62,13 +59,7 @@ public struct ConnectionStatusBanner {
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? ConnectionLine)?.show(self, in: context)
   }
-  fileprivate var identifier: String {
-    switch state {
-    case .reconnecting: "connection.reconnecting"
-    case .unreachable: "connection.unreachable"
-    case .reconnected: "connection.reconnected"
-    }
-  }
+  fileprivate var identifier: String { state.identifier }
 }
 private final class ConnectionLine: NativeSlot {
   private let line = NativeStack(
@@ -87,8 +78,6 @@ private final class ConnectionLine: NativeSlot {
     line.append(retry.named("connection.retry"))
     attachmentDidChange = { [weak self] attached in if attached { self?.announce() } }
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   func show(_ source: ConnectionStatusBanner, in context: NativeViewContext) {
     let state = source.state
     let changedKind = status?.kind != state.kind
@@ -154,8 +143,8 @@ extension NativeView {
     dismissible: Bool = false, action: (@MainActor (TransientBanner) -> Void)? = nil
   ) -> NativeView {
     TransientBannerPresenter(
-      content: self, banner: banner, context: context, duration: duration,
-      symbol: symbol, dismissible: dismissible, action: action)
+      content: self, banner: banner, context: context, duration: duration, symbol: symbol,
+      dismissible: dismissible, action: action)
   }
 }
 final class TransientBannerPresenter: NativeSlot {
@@ -188,8 +177,6 @@ final class TransientBannerPresenter: NativeSlot {
       }
     }
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   deinit { timer?.cancel() }
   override func arrange(in rect: CGRect) {
     content?.place(in: rect)
@@ -252,8 +239,7 @@ final class TransientBannerPresenter: NativeSlot {
       [
         anim("transform.translation.y", from: Theme.Spacing.large, to: 0),
         anim("opacity", from: 0, to: 1),
-      ],
-      Theme.Motion.feedback, CAMediaTimingFunction(name: .easeOut)
+      ], Theme.Motion.feedback, CAMediaTimingFunction(name: .easeOut)
     )
     layer.add(group, forKey: "banner-enter")
   }
@@ -277,10 +263,7 @@ public struct CopyAction: Equatable {
   /// Equal when backed by the same window presenter.
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.presenter === rhs.presenter }
 }
-@MainActor
-final class CopyConfirmationPresenter {
-  var confirm: (@MainActor (String) -> Void)?
-}
+@MainActor final class CopyConfirmationPresenter { var confirm: (@MainActor (String) -> Void)? }
 extension NativeViewContext {
   var copyFileCitation: @MainActor (String) -> Void {
     let (links, copy) = (workspaceFileLinks, copyWithConfirmation)
@@ -321,8 +304,6 @@ public final class CopyConfirmationHost: NativeLayoutView {
     update(context)
     addSubview(overlay)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   /// Refreshes window values while keeping the same copy confirmation presenter.
   public func update(_ context: NativeViewContext) {
     self.context = context
@@ -418,8 +399,6 @@ struct ConfirmedCopyButton {
     }
     bind(text)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   /// Switches the mounted editor to another text binding.
   public func bind(_ text: NativeValue<String>) {
     binding = text
@@ -581,9 +560,9 @@ struct SearchField {
         ) = (false, false, false)
       }
     }
-    fileprivate func measureMultilineHeight(
-      _ editor: NSTextView, width: CGFloat, maximum: CGFloat
-    ) -> CGFloat {
+    fileprivate func measureMultilineHeight(_ editor: NSTextView, width: CGFloat, maximum: CGFloat)
+      -> CGFloat
+    {
       let measured = editor.attributedString().boundingRect(
         with: CGSize(width: max(1, width - 20), height: maximum),
         options: [.usesLineFragmentOrigin, .usesFontLeading]
@@ -800,11 +779,9 @@ struct SearchField {
         ) = (.no, caps, .no, .no, .no)
       }
     }
-    fileprivate func measureMultilineHeight(
-      _ editor: UITextView, width: CGFloat, maximum: CGFloat
-    ) -> CGFloat {
-      ceil(editor.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
-    }
+    fileprivate func measureMultilineHeight(_ editor: UITextView, width: CGFloat, maximum: CGFloat)
+      -> CGFloat
+    { ceil(editor.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height) }
     fileprivate func layoutMultiline(_ editor: UITextView, in rect: CGRect) {
       editor.place(in: rect)
     }
@@ -845,9 +822,9 @@ struct SearchField {
       view.identify(identifier)
       return view
     }
-    func measure(
-      _ proposal: ControlSizeLimit, control view: UISearchTextField, context: Context
-    ) -> CGSize? {
+    func measure(_ proposal: ControlSizeLimit, control view: UISearchTextField, context: Context)
+      -> CGSize?
+    {
       let natural = view.intrinsicContentSize
       return CGSize(width: proposal.width ?? natural.width, height: natural.height)
     }

@@ -45,8 +45,6 @@ fn exchange_origin(context: &WebContext, tokens: &DatabricksTokens) -> Url {
 }
 
 /// Creates the workspace session for `context` with `tokens`.
-/// # Errors
-/// [`DatabricksError::InvalidSessionResponse`] for unusable tokens or a login page context; [`DatabricksError::WorkspaceRequired`] for an account grant without `o=`; [`DatabricksError::Cancelled`] and [`DatabricksError::NetworkUnavailable`] from the transport; [`DatabricksError::UnsafeCookie`], [`DatabricksError::UnsafeRedirect`], [`DatabricksError::WorkspaceChanged`], [`DatabricksError::Rejected`], [`DatabricksError::UnexpectedLanding`] and [`DatabricksError::MissingCookie`].
 pub async fn create_workspace_session<T: HttpTransport>(
     transport: &T,
     context: &WebContext,
@@ -255,8 +253,6 @@ fn land(
 }
 
 /// The cookies `response` (to a request for `url`) sets, validated.
-/// # Errors
-/// [`DatabricksError::InvalidSessionResponse`] for a non-https `url`; [`DatabricksError::UnsafeCookie`] for any cookie that breaks the rules.
 pub fn response_cookies(
     response: &HttpResponse,
     url: &Url,
@@ -358,28 +354,16 @@ fn parse_set_cookie(value: &str, url: &Url, now_ms: u64) -> Option<SessionCookie
 fn parse_http_date(text: &str) -> Option<u64> {
     let (_, rest) = text.split_once(", ")?;
     let mut fields = rest.split(' ');
-    let day: u64 = fields.next()?.parse().ok()?;
-    let month = match fields.next()? {
-        "Jan" => 1,
-        "Feb" => 2,
-        "Mar" => 3,
-        "Apr" => 4,
-        "May" => 5,
-        "Jun" => 6,
-        "Jul" => 7,
-        "Aug" => 8,
-        "Sep" => 9,
-        "Oct" => 10,
-        "Nov" => 11,
-        "Dec" => 12,
-        _ => return None,
-    };
-    let year: u64 = fields.next()?.parse().ok()?;
+    let day: i64 = fields.next()?.parse().ok()?;
+    let month: i64 = crate::macros::str_table! { fields.next()?;
+        "Jan" => 1, "Feb" => 2, "Mar" => 3, "Apr" => 4, "May" => 5, "Jun" => 6,
+        "Jul" => 7, "Aug" => 8, "Sep" => 9, "Oct" => 10, "Nov" => 11, "Dec" => 12,
+    }?;
+    let year: i64 = fields.next()?.parse().ok()?;
     let mut clock = fields.next()?.split(':');
     let hour: u64 = clock.next()?.parse().ok()?;
     let minute: u64 = clock.next()?.parse().ok()?;
     let second: u64 = clock.next()?.parse().ok()?;
-    // A cookie date from a server: fields out of range would overflow the arithmetic below.
     if fields.next()? != "GMT"
         || !(1970..=9999).contains(&year)
         || !(1..=31).contains(&day)
@@ -389,14 +373,7 @@ fn parse_http_date(text: &str) -> Option<u64> {
     {
         return None;
     }
-    // Days from the civil date (Howard Hinnant's algorithm), for years from 1970 on.
-    let shifted_year = if month <= 2 { year - 1 } else { year };
-    let era = shifted_year / 400;
-    let year_of_era = shifted_year - era * 400;
-    let month_index = if month > 2 { month - 3 } else { month + 9 };
-    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    let days = (era * 146_097 + day_of_era).checked_sub(719_468)?;
+    let days = u64::try_from(crate::schedule::days_from_civil(year, month, day)).ok()?;
     let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second;
     seconds.checked_mul(1000)
 }

@@ -17,7 +17,6 @@ nonisolated public struct ExecutionLogItem: Hashable, Sendable {
   public var compact: String
   /// The item indented.
   public var pretty: String
-
   /// Creates an execution log item.
   public init(id: String?, compact: String, pretty: String) {
     (self.id, self.compact, self.pretty) = (id, compact, pretty)
@@ -30,7 +29,6 @@ nonisolated public struct ExecutionLogPage: Hashable, Sendable {
   public var items: [ExecutionLogItem]
   /// Where the next page starts; `nil` on the last.
   public var next: String?
-
   /// Creates a page of execution log items.
   public init(items: [ExecutionLogItem], next: String?) { (self.items, self.next) = (items, next) }
 }
@@ -45,13 +43,11 @@ public struct ExecutionLogSource {
     public var title: String
     /// The session itself, not a sub-agent.
     public var isMain: Bool
-
     /// Creates a log session descriptor.
     public init(id: String, title: String, isMain: Bool) {
       (self.id, self.title, self.isMain) = (id, title, isMain)
     }
   }
-
   /// The session first, then its sub-agents.
   public var sessions: [Session]
   /// Reads a session's page after a cursor: the page, or why it failed.
@@ -60,7 +56,6 @@ public struct ExecutionLogSource {
   public var isRunning: @MainActor () -> Bool
   /// Reads live stream events after an index, or `nil` to offer only stored items.
   public var stream: (@MainActor (String, UInt64?) -> [ExecutionStreamEvent])?
-
   /// Creates an execution log source.
   public init(
     sessions: [Session],
@@ -76,7 +71,6 @@ public struct ExecutionLogSource {
 nonisolated public struct LogReadFailure: Error, Hashable, Sendable {
   /// What to show.
   public var message: String
-
   /// Creates a log read failure.
   public init(message: String) { self.message = message }
 }
@@ -85,12 +79,10 @@ nonisolated public struct LogReadFailure: Error, Hashable, Sendable {
 public struct ExecutionLogsView {
   private let source: ExecutionLogSource
   private let close: @MainActor () -> Void
-
   /// Creates the viewer with its log source and dismissal action.
   public init(source: ExecutionLogSource, close: @escaping @MainActor () -> Void) {
     (self.source, self.close) = (source, close)
   }
-
   /// Builds the session selector, mode switch and log rows.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let column = NativeStack(.vertical, spacing: Theme.Spacing.small)
@@ -142,7 +134,6 @@ public struct ExecutionLogsView {
     return column
   }
 }
-
 private final class LogPageReader {
   let source: ExecutionLogSource
   let sessionID: String
@@ -208,7 +199,6 @@ private final class LogPageReader {
       })
   }
 }
-
 final class ExecutionLogList: NativeSlot {
   struct Entry {
     let number: UInt64
@@ -244,7 +234,6 @@ final class ExecutionLogList: NativeSlot {
     private static let collapsedHeight: CGFloat = 44
     private func configurePlatformList() { list.showsSeparators = true }
   #endif
-
   init(stream: Bool, in context: NativeViewContext) {
     (self.stream, self.context) = (stream, context)
     list = NativeListView(style: .plain, scrolls: true, rowHeight: .fixed(Self.collapsedHeight))
@@ -291,11 +280,7 @@ final class ExecutionLogList: NativeSlot {
     message.content = line
     if entries.isEmpty { list.emptyView = nil }
   }
-  func clearFailure() {
-    hasFailure = false
-    message.content = nil
-    list.emptyView = storedEmpty
-  }
+  func clearFailure() { (hasFailure, message.content, list.emptyView) = (false, nil, storedEmpty) }
   func replace(_ rows: [Entry]) {
     entries = rows
     entriesByNumber = Dictionary(
@@ -359,16 +344,13 @@ nonisolated public struct ExecutionStreamEvent: Hashable, Sendable, Identifiable
   public var compact: String
   /// The event indented.
   public var pretty: String
-
   /// Its place in the log.
   public var id: UInt64 { index }
-
   /// Creates a stream log event.
   public init(index: UInt64, receivedAt: Date, compact: String, pretty: String) {
     (self.index, self.receivedAt, self.compact, self.pretty) = (index, receivedAt, compact, pretty)
   }
 }
-
 struct ExecutionStreamLogView {
   let sessionID: String
   let read: @MainActor (String, UInt64?) -> [ExecutionStreamEvent]
@@ -412,7 +394,6 @@ struct ExecutionStreamLogView {
     return formatter
   }()
 }
-
 struct TerminalPane {
   let status: TerminalStatus
   var keepsPanes = false
@@ -469,7 +450,6 @@ struct TerminalPane {
     status == .sandboxOffline ? "Resume sandbox" : "Resume session"
   }
 }
-
 struct AgentInfoPopover {
   let info: AgentInfo
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -498,10 +478,8 @@ struct AgentInfoPopover {
 /// Sample session console for the demo workspace.
 public struct TerminalPlaceholderView {
   private let harness: String?
-
   /// Creates the placeholder for `harness`.
   public init(harness: String?) { self.harness = harness }
-
   /// The mock terminal.
   public func makeView(in context: NativeViewContext) -> NativeView {
     let name = HarnessAppearance(harness: harness).label

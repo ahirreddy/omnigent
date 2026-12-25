@@ -1,23 +1,5 @@
 #!/usr/bin/env python3
-"""Timed scenarios for the Mac app against the local API, for before/after numbers.
-
-Launches YOUR build by path with a main-thread hitch monitor injected (hitch-monitor.c), then
-measures launch, opening a session by deep link and streaming a reply. Needs no Accessibility
-permission. See apps/apple/docs/performance.md.
-
-    perf.py launch --app <Omnigent.app> [<session-id>]
-    perf.py open --app <Omnigent.app> <session-id> [--sample 6]
-    perf.py stream --app <Omnigent.app> <session-id> [--seconds 12] [--sample 1]
-    perf.py idle --app <Omnigent.app> [--seconds 5] [--sample 1]
-    perf.py type --app <Omnigent.app> [<session-id>] [--sample 1]  # 20 keystrokes, then deletes
-    perf.py shot --app <Omnigent.app> [<file.png>]
-    perf.py drive --app <Omnigent.app> scroll-transcript  # or scroll-sidebar, toggle-panel...
-    perf.py scroll --app <Omnigent.app> [--runs 3] [--style cli] [--fresh-state]  # the long chat
-    perf.py scroll --app <Omnigent.app> --lists table+raster,table+textkit  # rich chat surfaces
-    perf.py scroll --app <Omnigent.app> --variant base= --variant "big=-some:flag value"  # A/B
-    perf.py suite --app <Omnigent.app> [--runs 3]   # every scenario, medians
-    perf.py suite --app <Omnigent.app> --style cli    # the same with the CLI-style transcript
-"""
+"""Timed scenarios for the Mac app against the local API, for before/after numbers."""
 
 from __future__ import annotations
 
@@ -38,20 +20,16 @@ from typing import TypeVar
 
 HERE = Path(__file__).resolve().parent
 CACHE = Path(os.environ.get("TMPDIR", tempfile.gettempdir())) / "omnigent-perf"
-LOG = CACHE / "hitches.log"
-FRAMES = CACHE / "frames.log"
-DRIVE = CACHE / "drive.txt"
-BUSY = CACHE / "busy.log"
+LOG, FRAMES, DRIVE, BUSY = (
+    CACHE / "hitches.log",
+    CACHE / "frames.log",
+    CACHE / "drive.txt",
+    CACHE / "busy.log",
+)
 SERVER = "http://127.0.0.1:6767"
-# Waits of at least this long miss two frames at 60 Hz; 100 ms reads as a stall.
-HITCH_MS = 33.0
-HANG_MS = 100.0
-# Extra launch arguments, for example the transcript style (`--style cli`).
+HITCH_MS, HANG_MS = 33.0, 100.0
 LAUNCH_ARGS: list[str] = []
-# Whether each driven scenario also lists its passes over a 120 Hz frame (`--passes`).
 PRINT_PASSES = False
-# What the Mac UI tests launch with (MacLiveUITestSupport.freshStateArguments): no This Mac
-# server, no notification prompt, the right panel closed and a 1440 x 900 window.
 FRESH_STATE_ARGS = [
     "-desktop.defaultServerURL",
     SERVER,
@@ -66,77 +44,84 @@ FRESH_STATE_ARGS = [
     "-NSWindow Frame OmnigentServerWindow",
     "0 0 1440 900 0 0 1440 900 ",
 ]
-# A main run-loop pass over this misses a 120 Hz frame; over the next, a 60 Hz one.
-FRAME_120_MS = 1000 / 120
-FRAME_60_MS = 1000 / 60
+FRAME_120_MS, FRAME_60_MS = 1000 / 120, 1000 / 60
 
 
 @dataclass
 class Hitches:
-    """Main-thread waits inside a time window."""
-
     waits: list[float]
 
     @property
     def numbers(self) -> dict[str, float]:
-        hitches = [wait for wait in self.waits if wait >= HITCH_MS]
+        hitches = [w for w in self.waits if w >= HITCH_MS]
         return {
             "hitches": len(hitches),
-            "hangs": sum(wait >= HANG_MS for wait in self.waits),
+            "hangs": sum(w >= HANG_MS for w in self.waits),
             "worst_ms": max(self.waits, default=0.0),
             "blocked_ms": sum(hitches),
         }
 
     @property
     def summary(self) -> str:
-        hitches = [wait for wait in self.waits if wait >= HITCH_MS]
-        hangs = [wait for wait in self.waits if wait >= HANG_MS]
-        worst = max(self.waits, default=0.0)
+        n = self.numbers
         return (
-            f"hitches(>={HITCH_MS:.0f}ms)={len(hitches)} hangs(>={HANG_MS:.0f}ms)={len(hangs)} "
-            f"worst={worst:.0f}ms blocked={sum(hitches):.0f}ms"
+            f"hitches(>={HITCH_MS:.0f}ms)={n['hitches']:.0f} "
+            f"hangs(>={HANG_MS:.0f}ms)={n['hangs']:.0f} "
+            f"worst={n['worst_ms']:.0f}ms blocked={n['blocked_ms']:.0f}ms"
         )
 
 
 def current(text: str) -> list[str]:
-    """The log lines the running app wrote: those after the last "# start"."""
+    """Lines written by the latest app run (after the last '# start')."""
     lines = text.splitlines()
-    starts = [index for index, line in enumerate(lines) if line.startswith("# start")]
+    starts = [i for i, line in enumerate(lines) if line.startswith("# start")]
     return [line for line in lines[starts[-1] if starts else 0 :] if line.strip()]
 
 
-def parse_log(text: str, start_ms: float, end_ms: float) -> Hitches:
-    """The waits in ``text`` (hitch-monitor lines) that began inside [start, end)."""
-    waits = []
+def _window_pairs(text: str, start_ms: float, end_ms: float) -> list[tuple[float, float]]:
+    pairs = []
     for line in current(text):
         if line.startswith("#"):
             continue
-        began, wait = line.split()
-        if start_ms <= float(began) < end_ms:
-            waits.append(float(wait))
-    return Hitches(waits)
+        began, value = map(float, line.split())
+        if start_ms <= began < end_ms:
+            pairs.append((began, value))
+    return pairs
+
+
+def _tagged_triples(
+    text: str, prefix: str, start_ms: float, end_ms: float
+) -> list[tuple[float, float, float]]:
+    found = []
+    for line in current(text):
+        if line.startswith(prefix):
+            stamp, a, b, c = map(float, line.split()[2:6])
+            if start_ms <= stamp < end_ms:
+                found.append((a, b, c))
+    return found
+
+
+def parse_log(text: str, start_ms: float, end_ms: float) -> Hitches:
+    return Hitches([wait for _, wait in _window_pairs(text, start_ms, end_ms)])
 
 
 @dataclass
 class Frames:
-    """Display frames the main thread started inside a time window (driver.m's frame log)."""
-
     seconds: float
     frames: int
     period_ms: float
     long: list[float]
-    # Elapsed time between the complete frame reports included in this sample.
     counted_seconds: float = 0.0
 
     @property
     def numbers(self) -> dict[str, float]:
-        period = self.period_ms or 1000 / 60
-        dropped = sum(max(0, round(interval / period) - 1) for interval in self.long)
-        hitch = sum(interval - period for interval in self.long)
+        period = self.period_ms or FRAME_60_MS
+        dropped = sum(max(0, round(iv / period) - 1) for iv in self.long)
+        hitch = sum(iv - period for iv in self.long)
         return {
             "fps": self.frames / self.counted_seconds if self.counted_seconds else 0.0,
             "long_frames": len(self.long),
-            "over_16ms": sum(interval > 1000 / 60 for interval in self.long),
+            "over_16ms": sum(iv > FRAME_60_MS for iv in self.long),
             "dropped": dropped,
             "hitch_ms_per_s": hitch / self.seconds if self.seconds else 0.0,
             "worst_frame_ms": max(self.long, default=period),
@@ -146,7 +131,7 @@ class Frames:
     def summary(self) -> str:
         n = self.numbers
         return (
-            f"{n['fps']:.0f} fps at {1000 / (self.period_ms or 1000 / 60):.0f} Hz, "
+            f"{n['fps']:.0f} fps at {1000 / (self.period_ms or FRAME_60_MS):.0f} Hz, "
             f"long frames {n['long_frames']:.0f} (>16.7ms {n['over_16ms']:.0f}), "
             f"dropped {n['dropped']:.0f}, hitch {n['hitch_ms_per_s']:.0f} ms/s, "
             f"worst frame {n['worst_frame_ms']:.0f}ms"
@@ -154,19 +139,16 @@ class Frames:
 
 
 def parse_frames(text: str, start_ms: float, end_ms: float) -> Frames:
-    """The frames in ``text`` (driver.m lines) inside [start, end)."""
-    frames, counted_ms, period, long = 0, 0.0, 0.0, []
-    previous_stamp = None
+    frames, counted_ms, period, long, prev = 0, 0.0, 0.0, [], None
     for line in current(text):
         parts = line.split()
         if line.startswith("# frames"):
             stamp = float(parts[2])
-            # Reports arrive on the next display tick after the timer interval.
-            if previous_stamp is not None and start_ms <= previous_stamp < stamp <= end_ms:
+            if prev is not None and start_ms <= prev < stamp <= end_ms:
                 frames += int(parts[3])
-                counted_ms += stamp - previous_stamp
+                counted_ms += stamp - prev
                 period = float(parts[4])
-            previous_stamp = stamp
+            prev = stamp
         elif not line.startswith("#"):
             stamp, interval = float(parts[0]), float(parts[1])
             if start_ms <= stamp < end_ms:
@@ -176,31 +158,26 @@ def parse_frames(text: str, start_ms: float, end_ms: float) -> Frames:
 
 @dataclass
 class Busy:
-    """Main run-loop passes of 1 ms or more inside a time window (driver.m's busy log)."""
-
     passes: list[float]
 
     @property
     def numbers(self) -> dict[str, float]:
         ordered = sorted(self.passes)
 
-        def percentile(share: float) -> float:
-            return ordered[min(len(ordered) - 1, int(share * len(ordered)))] if ordered else 0.0
+        def pct(s: float) -> float:
+            return ordered[min(len(ordered) - 1, int(s * len(ordered)))] if ordered else 0.0
 
+        over8 = [b for b in ordered if b > FRAME_120_MS]
         return {
             "busy_ms": sum(ordered),
             "passes": len(ordered),
-            "over_8ms": sum(busy > FRAME_120_MS for busy in ordered),
-            # Of those passes, the share a 120 Hz frame could not hold.
-            "over_8ms_pct": 100
-            * sum(busy > FRAME_120_MS for busy in ordered)
-            / max(len(ordered), 1),
-            # The busy time in those passes: what a 120 Hz frame could not hold.
-            "over_8ms_ms": sum(busy for busy in ordered if busy > FRAME_120_MS),
-            "over_16ms": sum(busy > FRAME_60_MS for busy in ordered),
-            "p50_ms": percentile(0.5),
-            "p90_ms": percentile(0.9),
-            "p99_ms": percentile(0.99),
+            "over_8ms": len(over8),
+            "over_8ms_pct": 100 * len(over8) / max(len(ordered), 1),
+            "over_8ms_ms": sum(over8),
+            "over_16ms": sum(b > FRAME_60_MS for b in ordered),
+            "p50_ms": pct(0.5),
+            "p90_ms": pct(0.9),
+            "p99_ms": pct(0.99),
             "max_ms": ordered[-1] if ordered else 0.0,
         }
 
@@ -217,54 +194,26 @@ class Busy:
 
 
 def busy_passes(text: str, start_ms: float, end_ms: float) -> list[tuple[float, float]]:
-    """(start, length) of the run-loop passes in ``text`` (driver.m busy lines) that began
-    inside [start, end)."""
-    passes = []
-    for line in current(text):
-        if line.startswith("#"):
-            continue
-        began, busy = map(float, line.split())
-        if start_ms <= began < end_ms:
-            passes.append((began, busy))
-    return passes
+    return _window_pairs(text, start_ms, end_ms)
 
 
 def parse_busy(text: str, start_ms: float, end_ms: float) -> Busy:
-    """The run-loop passes in ``text`` (driver.m busy lines) that began inside [start, end)."""
     return Busy([busy for _, busy in busy_passes(text, start_ms, end_ms)])
 
 
 def pass_timeline(passes: list[tuple[float, float]], start_ms: float) -> str:
-    """The passes that missed a 120 Hz frame, as ``+offset:length`` in ms from ``start``."""
-    return " ".join(
-        f"+{began - start_ms:.0f}:{busy:.1f}" for began, busy in passes if busy > FRAME_120_MS
-    )
+    return " ".join(f"+{b - start_ms:.0f}:{d:.1f}" for b, d in passes if d > FRAME_120_MS)
 
 
 def scrolled(text: str, start_ms: float, end_ms: float) -> list[tuple[float, float, float]]:
-    """(from, to, document height) of each scroll the driver reported inside [start, end)."""
-    moves = []
-    for line in current(text):
-        if line.startswith("# scrolled"):
-            stamp, start, end, height = map(float, line.split()[2:6])
-            if start_ms <= stamp < end_ms:
-                moves.append((start, end, height))
-    return moves
+    return _tagged_triples(text, "# scrolled", start_ms, end_ms)
 
 
 def offsets(text: str, start_ms: float, end_ms: float) -> list[tuple[float, float, float]]:
-    """(offset, document height, viewport height) of each ``offset`` step inside [start, end)."""
-    found = []
-    for line in current(text):
-        if line.startswith("# offset"):
-            stamp, offset, height, viewport = map(float, line.split()[2:6])
-            if start_ms <= stamp < end_ms:
-                found.append((offset, height, viewport))
-    return found
+    return _tagged_triples(text, "# offset", start_ms, end_ms)
 
 
 def settle_time(text: str, start_ms: float, quiet_ms: float = 1000.0) -> float:
-    """Milliseconds from ``start`` to the end of the last hitch before ``quiet_ms`` without one."""
     ends = []
     for line in current(text):
         if line.startswith("#"):
@@ -281,7 +230,6 @@ def settle_time(text: str, start_ms: float, quiet_ms: float = 1000.0) -> float:
 
 
 def main_thread_busy(sample_text: str) -> tuple[int, int]:
-    """(on-CPU, total) main-thread samples in a ``sample`` report: leaves that are not a wait."""
     lines = sample_text.split("\n")
     start = next(
         i
@@ -293,30 +241,25 @@ def main_thread_busy(sample_text: str) -> tuple[int, int]:
         len(lines),
     )
     pattern = re.compile(r"^([ +!:|]*)(\d+) (.+)")
-    parsed = [
-        (len(m.group(1)), int(m.group(2)), m.group(3))
-        for m in map(pattern.match, lines[start:end])
-        if m
-    ]
+    parsed = [(len(m[1]), int(m[2]), m[3]) for m in map(pattern.match, lines[start:end]) if m]
     total = parsed[0][1]
-    waiting = 0
-    for index, (depth, count, name) in enumerate(parsed):
-        is_leaf = index + 1 == len(parsed) or parsed[index + 1][0] <= depth
-        if is_leaf and any(
-            wait in name
-            for wait in ("mach_msg2_trap", "__psynch_cvwait", "__ulock_wait", "__semwait")
-        ):
-            waiting += count
+    waits = ("mach_msg2_trap", "__psynch_cvwait", "__ulock_wait", "__semwait")
+    waiting = sum(
+        count
+        for i, (depth, count, name) in enumerate(parsed)
+        if (i + 1 == len(parsed) or parsed[i + 1][0] <= depth) and any(w in name for w in waits)
+    )
     return total - waiting, total
 
 
 def build_tools() -> tuple[str, Path]:
-    """The injected libraries (hitch monitor and typist) and the window probe, rebuilt when
-    their sources change."""
     CACHE.mkdir(parents=True, exist_ok=True)
-    dylib, probe = CACHE / "hitch-monitor.dylib", CACHE / "window-probe"
-    typist = CACHE / "typist.dylib"
-    driver = CACHE / "driver.dylib"
+    dylib, probe, typist, driver = (
+        CACHE / "hitch-monitor.dylib",
+        CACHE / "window-probe",
+        CACHE / "typist.dylib",
+        CACHE / "driver.dylib",
+    )
     builds = {
         dylib: ["clang", "-dynamiclib", "-O2", "-o", dylib, HERE / "hitch-monitor.c"],
         typist: [
@@ -355,35 +298,29 @@ def build_tools() -> tuple[str, Path]:
             HERE / "window-probe.c",
         ],
     }
-    for output, command in builds.items():
-        if not output.exists() or output.stat().st_mtime < command[-1].stat().st_mtime:
-            subprocess.run(command, check=True)
+    for out, cmd in builds.items():
+        if not out.exists() or out.stat().st_mtime < cmd[-1].stat().st_mtime:
+            subprocess.run(cmd, check=True)
     return f"{dylib}:{typist}:{driver}", probe
 
 
 def app_pid(app: Path) -> int | None:
-    """The pid of the app at ``app``, if it runs."""
-    result = subprocess.run(
+    out = subprocess.run(
         ["pgrep", "-f", f"{app}/Contents/MacOS/"], capture_output=True, text=True
-    )
-    pids = [int(pid) for pid in result.stdout.split()]
+    ).stdout
+    pids = [int(p) for p in out.split()]
     return pids[0] if pids else None
 
 
 def main_cpu_ms(pid: int) -> float:
-    """CPU time the app's main thread has used, in ms (``ps -M``: its first thread). Unlike
-    wall-clock times it barely moves with the machine's load."""
     row = (
         subprocess.run(["ps", "-M", "-p", str(pid)], capture_output=True, text=True, check=True)
         .stdout.splitlines()[1]
         .split()
     )
-
-    def milliseconds(field: str) -> float:
-        minutes, seconds = field.split(":")
-        return (int(minutes) * 60 + float(seconds)) * 1000
-
-    return milliseconds(row[6]) + milliseconds(row[7])
+    return sum(
+        (int(m) * 60 + float(s)) * 1000 for f in (row[6], row[7]) for m, s in [f.split(":")]
+    )
 
 
 def now_ms() -> float:
@@ -391,8 +328,6 @@ def now_ms() -> float:
 
 
 def quiet_since(text: str, start_ms: float) -> float:
-    """How long the monitor has seen the main thread answer since the last hitch after
-    ``start``: 0 while a long stall lasts or before the monitor reported in."""
     lines = current(text)
     alive = [float(line.split()[2]) for line in lines if line.startswith("# alive")]
     if not alive or lines[-1].startswith("# stalled"):
@@ -401,7 +336,6 @@ def quiet_since(text: str, start_ms: float) -> float:
 
 
 def wait_settled(start_ms: float, limit_s: float = 60.0) -> float:
-    """Waits until the main thread had a quiet second, and returns the settle time in ms."""
     deadline = time.time() + limit_s
     while time.time() < deadline:
         time.sleep(0.25)
@@ -412,46 +346,35 @@ def wait_settled(start_ms: float, limit_s: float = 60.0) -> float:
 
 
 def sample(pid: int, seconds: int, name: str) -> str:
-    """Samples ``pid`` and returns the report path; prints the main thread's busy share."""
     path = CACHE / f"{name}.sample.txt"
     subprocess.run(
         ["sample", str(pid), str(seconds), "-file", path], capture_output=True, check=True
     )
     busy, total = main_thread_busy(path.read_text())
-    print(
-        f"  main thread on CPU: {100 * busy / max(total, 1):.0f}% ({busy}/{total} samples), "
-        f"report {path}"
-    )
+    pct = 100 * busy / max(total, 1)
+    print(f"  main thread on CPU: {pct:.0f}% ({busy}/{total} samples), report {path}")
     return str(path)
 
 
 def saved_tabs() -> dict:
-    """A saved-tabs file with one window and one New Tab, so every launch starts the same."""
     tab_id, window_id = str(uuid.uuid4()).upper(), str(uuid.uuid4()).upper()
-    snapshot = {
+    record = {
         "closed": [],
         "selectedID": tab_id,
         "tabs": [{"content": {"newTab": {}}, "id": tab_id, "isPinned": False}],
+        "launch": str(uuid.uuid4()).upper(),
+        "window": window_id,
+        "savedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
-    record = dict(
-        snapshot,
-        launch=str(uuid.uuid4()).upper(),
-        window=window_id,
-        savedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-    )
     return {"server": SERVER, "version": 1, "windows": [record]}
 
 
 def tabs_file(bundle_id: str) -> Path:
-    """The local fixture viewer's tabs in the benchmark's private state directory."""
     key = hashlib.sha256(f"{SERVER}\nlocal".encode()).digest()[:12].hex()
     return CACHE / "tabs" / bundle_id / f"{key}.json"
 
 
 def launch(app: Path, session_id: str | None, extra: list[str] | None = None) -> dict[str, float]:
-    """Quits the app, starts it with the hitch monitor on one window that opens ``session_id``
-    (else a New Tab), and reports time to window and settle. ``extra`` follows the launch
-    arguments (a variant's)."""
     libraries, probe = build_tools()
     quit_app(app)
     bundle_id = subprocess.run(
@@ -469,12 +392,10 @@ def launch(app: Path, session_id: str | None, extra: list[str] | None = None) ->
     tabs.parent.mkdir(parents=True, exist_ok=True)
     seed = json.dumps(saved_tabs())
     tabs.write_text(seed)
-    # Older builds under comparison read their tabs using just the server URL.
     legacy_key = hashlib.sha256(SERVER.lower().encode()).digest()[:12].hex()
     tabs.with_name(f"{legacy_key}.json").write_text(seed)
-    LOG.write_text("")
-    FRAMES.write_text("")
-    BUSY.write_text("")
+    for path in (LOG, FRAMES, BUSY):
+        path.write_text("")
     start = now_ms()
     target = (
         f"omnigent://127.0.0.1:6767/c/{session_id}" if session_id else "omnigent://127.0.0.1:6767"
@@ -511,8 +432,6 @@ def launch(app: Path, session_id: str | None, extra: list[str] | None = None) ->
     shown = float(
         subprocess.run([probe, str(pid)], capture_output=True, text=True, check=True).stdout
     )
-    # A cold start by link waits for a window that never opens, so the link follows the first
-    # window; it opens the local server's window (and the session) beside it.
     subprocess.run(["open", "-a", app, target], check=True)
     settled = wait_settled(start)
     cpu = main_cpu_ms(pid)
@@ -530,22 +449,19 @@ def launch(app: Path, session_id: str | None, extra: list[str] | None = None) ->
 
 
 def quit_app(app: Path) -> None:
-    """Quits every running copy of ``app``, killing one that does not exit within 10 s."""
     deadline = time.time() + 10
     while (pid := app_pid(app)) is not None:
-        signal = "-TERM" if time.time() < deadline else "-KILL"
-        subprocess.run(["kill", signal, str(pid)], capture_output=True)
+        subprocess.run(
+            ["kill", "-TERM" if time.time() < deadline else "-KILL", str(pid)], capture_output=True
+        )
         time.sleep(0.5)
 
 
 def long_session(index: int) -> str:
-    """The id seed-large-fixtures.py gives its long transcript ``index``."""
     return hashlib.sha256(f"perf-long/{index}".encode()).hexdigest()[:32]
 
 
 def first_answer_link(session: str) -> str:
-    """A link to the first answer seed-large-fixtures.py stores in ``session`` (its response id):
-    the chat pages in all of its history to show it."""
     response = "resp_" + hashlib.sha256(f"{session}/resp/1".encode()).hexdigest()[:32]
     return f"omnigent://127.0.0.1:6767/c/{session}?message={response}"
 
@@ -558,11 +474,9 @@ def require_monitored(app: Path) -> int:
 
 
 def open_session(app: Path, session_id: str, sample_seconds: int = 0) -> dict[str, float]:
-    """Opens ``session_id`` by deep link and reports time to settle and the hitches on the way."""
     pid = require_monitored(app)
     wait_settled(now_ms())
-    cpu = main_cpu_ms(pid)
-    start = now_ms()
+    cpu, start = main_cpu_ms(pid), now_ms()
     subprocess.run(["open", "-a", app, f"omnigent://127.0.0.1:6767/c/{session_id}"], check=True)
     if sample_seconds:
         sample(pid, sample_seconds, f"open-{session_id[:8]}")
@@ -571,15 +485,13 @@ def open_session(app: Path, session_id: str, sample_seconds: int = 0) -> dict[st
     hitches = parse_log(LOG.read_text(), start, start + settled + 1)
     frames = parse_frames(FRAMES.read_text(), start, start + settled + 1)
     print(
-        f"open {session_id[:8]}: settled {settled:.0f}ms, main thread CPU {cpu:.0f}ms; "
-        f"{hitches.summary}; {frames.summary}"
+        f"open {session_id[:8]}: settled {settled:.0f}ms, "
+        f"main thread CPU {cpu:.0f}ms; {hitches.summary}; {frames.summary}"
     )
     return {"settled_ms": settled, "main_cpu_ms": cpu, **hitches.numbers, **frames.numbers}
 
 
 def stream(app: Path, session_id: str, seconds: int, sampled: bool = False) -> dict[str, float]:
-    """Sends a message to ``session_id`` (the mock model streams a reply) and reports the
-    main thread while it streams."""
     pid = require_monitored(app)
     body = {
         "type": "message",
@@ -595,72 +507,55 @@ def stream(app: Path, session_id: str, seconds: int, sampled: bool = False) -> d
         headers={"Content-Type": "application/json"},
     )
     wait_settled(now_ms())
-    cpu = main_cpu_ms(pid)
-    start = now_ms()
+    cpu, start = main_cpu_ms(pid), now_ms()
     urllib.request.urlopen(request, timeout=30).read()
-    # Sampling suspends the app briefly per sample, so hitch counts come from unsampled runs.
-    if sampled:
-        sample(pid, seconds, f"stream-{session_id[:8]}")
-    else:
-        time.sleep(seconds)
+    sample(pid, seconds, f"stream-{session_id[:8]}") if sampled else time.sleep(seconds)
     end = now_ms()
-    hitches = parse_log(LOG.read_text(), start, end)
-    frames = parse_frames(FRAMES.read_text(), start, end)
-    cpu = main_cpu_ms(pid) - cpu
-    print(
-        f"stream {session_id[:8]} ({seconds}s): main thread CPU {cpu:.0f}ms; {hitches.summary}; "
-        f"{frames.summary}"
+    hitches, frames, cpu = (
+        parse_log(LOG.read_text(), start, end),
+        parse_frames(FRAMES.read_text(), start, end),
+        main_cpu_ms(pid) - cpu,
     )
-    # Let the turn finish so the next run starts idle.
+    print(
+        f"stream {session_id[:8]} ({seconds}s): "
+        f"main thread CPU {cpu:.0f}ms; {hitches.summary}; {frames.summary}"
+    )
     wait_settled(now_ms())
     return {"main_cpu_ms": cpu, **hitches.numbers, **frames.numbers}
 
 
 def type_burst(app: Path, sampled: bool = False, count: int = 20) -> dict[str, float]:
-    """Focuses the open session's composer and types ``count`` characters, one every 80 ms,
-    then deletes them (typist.m), and reports the main thread meanwhile."""
     pid = require_monitored(app)
     wait_settled(now_ms())
-    cpu = main_cpu_ms(pid)
-    start = now_ms()
+    cpu, start = main_cpu_ms(pid), now_ms()
     subprocess.run(["kill", "-USR1", str(pid)], check=True)
     seconds = 0.3 + 0.08 * 2 * count + 0.5
-    if sampled:
-        sample(pid, max(1, round(seconds)), "type")
-    else:
-        time.sleep(seconds)
+    sample(pid, max(1, round(seconds)), "type") if sampled else time.sleep(seconds)
     wait_settled(now_ms())
     end = now_ms()
-    hitches = parse_log(LOG.read_text(), start, end)
-    frames = parse_frames(FRAMES.read_text(), start, end)
-    cpu = main_cpu_ms(pid) - cpu
+    hitches, frames, cpu = (
+        parse_log(LOG.read_text(), start, end),
+        parse_frames(FRAMES.read_text(), start, end),
+        main_cpu_ms(pid) - cpu,
+    )
     print(
-        f"type {count} characters, then delete: main thread CPU {cpu:.0f}ms; {hitches.summary}; "
-        f"{frames.summary}"
+        f"type {count} characters, then delete: "
+        f"main thread CPU {cpu:.0f}ms; {hitches.summary}; {frames.summary}"
     )
     return {"main_cpu_ms": cpu, **hitches.numbers, **frames.numbers}
 
 
 SIDEBAR_TOGGLES = ["offset 0.6 0.5", *["key s ct", "wait 900"] * 6, "offset 0.6 0.5"]
-
-# Driven scenarios (driver.m steps). Fractions of the window: the sidebar is the left fifth.
 SCENARIOS = {
     "scroll-transcript": ["scroll 0.6 0.5 -60 90", "scroll 0.6 0.5 60 90"],
-    # A chat opens at its last turn, so these go up into rows not built yet, then back down.
     "scroll-transcript-up": ["scroll 0.6 0.5 60 90", "scroll 0.6 0.5 -60 90"],
     "scroll-transcript-fast": ["scroll 0.6 0.5 150 60", "scroll 0.6 0.5 -150 60"],
-    # From the first answer with the whole history read (SETUPS): rows not built yet, no paging.
     "scroll-loaded": ["scroll 0.6 0.5 -60 90", "scroll 0.6 0.5 60 90"],
-    # Three trackpad flicks up, each about 2,300 pt with its momentum, then three down.
     "swipe-transcript": [*["swipe 0.6 0.5 60 8"] * 3, *["swipe 0.6 0.5 -60 8"] * 3],
-    # Up and down 60 pt among rows already built: what a scroll frame costs with no new row.
     "jiggle-transcript": ["scroll 0.6 0.5 30 2", "scroll 0.6 0.5 -30 2"] * 60,
-    # The AppKit views in the transcript's document, by class.
     "count-views": ["views 0.6 0.5"],
     "scroll-sidebar": ["scroll 0.08 0.6 -60 90", "scroll 0.08 0.6 60 90"],
     "toggle-sidebar": ["key s ct", "wait 700", "key s ct"],
-    # The sidebar hidden and shown three times, each animation let finish, with where the reader
-    # is before and after; `-mid` first scrolls the reader up from the end (PREPARE).
     "sidebar-toggles": SIDEBAR_TOGGLES,
     "sidebar-toggles-mid": SIDEBAR_TOGGLES,
     "toggle-panel": ["key ] co", "wait 900", "key ] co"],
@@ -668,7 +563,6 @@ SCENARIOS = {
     "palette": ["key k c", "wait 700", "key esc"],
     "new-session": ["key n c"],
     "settings": ["key , c", "wait 1500", "key w c"],
-    # Find Session focuses the sidebar's search; each letter filters every session.
     "search": [
         "key s co",
         "wait 300",
@@ -679,16 +573,11 @@ SCENARIOS = {
         "key esc",
     ],
 }
-
-
-# Links a scenario opens before it starts, for the long transcript's session.
 SETUPS = {"scroll-loaded": first_answer_link}
-# Driver steps run, and waited out, before a scenario's first pass; not measured.
 PREPARE = {"sidebar-toggles-mid": ["scroll 0.6 0.5 60 60"]}
 
 
 def prepare(app: Path, name: str) -> None:
-    """Opens ``name``'s link and runs its unmeasured steps, if it has them."""
     if name in SETUPS:
         open_link(app, SETUPS[name](long_session(0)))
     steps = PREPARE.get(name)
@@ -699,42 +588,35 @@ def prepare(app: Path, name: str) -> None:
     DRIVE.write_text("\n".join(steps) + "\n")
     start = now_ms()
     subprocess.run(["kill", "-USR2", str(pid)], check=True)
-    time.sleep(0.5 + sum(step_seconds(step) for step in steps))
+    time.sleep(0.5 + sum(step_seconds(s) for s in steps))
     print(f"prepare {name}: settled {wait_settled(start):.0f}ms")
 
 
 def drive(app: Path, name: str, steps: list[str], sampled: bool = False) -> dict[str, float]:
-    """Runs driver steps in the app and reports the main thread and frames meanwhile."""
     pid = require_monitored(app)
     wait_settled(now_ms())
     DRIVE.write_text("\n".join(steps) + "\n")
-    cpu = main_cpu_ms(pid)
-    start = now_ms()
+    cpu, start = main_cpu_ms(pid), now_ms()
     subprocess.run(["kill", "-USR2", str(pid)], check=True)
-    seconds = 0.5 + sum(step_seconds(step) for step in steps)
-    if sampled:
-        sample(pid, max(1, round(seconds)), name)
-    else:
-        time.sleep(seconds)
-    # Work that outlasts the steps counts until the main thread is quiet.
+    seconds = 0.5 + sum(step_seconds(s) for s in steps)
+    sample(pid, max(1, round(seconds)), name) if sampled else time.sleep(seconds)
     end = max(now_ms(), start + wait_settled(start))
     hitches = parse_log(LOG.read_text(), start, end)
     frame_text = FRAMES.read_text()
     frames = parse_frames(frame_text, start, end)
     passes = busy_passes(BUSY.read_text(), start, end) if BUSY.exists() else []
-    busy = Busy([length for _, length in passes])
-    cpu = main_cpu_ms(pid) - cpu
+    busy, cpu = Busy([length for _, length in passes]), main_cpu_ms(pid) - cpu
     moves = scrolled(frame_text, start, end)
-    distance = sum(abs(to - start) for start, to, _ in moves)
+    distance = sum(abs(to - frm) for frm, to, _ in moves)
+    move_note = (
+        f", {moves[0][0]:.0f} -> {moves[0][1]:.0f} first, "
+        f"ends at {moves[-1][1]:.0f} of {moves[-1][2]:.0f}"
+        if moves
+        else ""
+    )
     print(
         f"{name}: main thread CPU {cpu:.0f}ms; {hitches.summary}; {frames.summary}; "
-        f"{busy.summary}; scrolled {distance:.0f}pt in {len(moves)} moves"
-        + (
-            f", {moves[0][0]:.0f} -> {moves[0][1]:.0f} first, ends at {moves[-1][1]:.0f} "
-            f"of {moves[-1][2]:.0f}"
-            if moves
-            else ""
-        )
+        f"{busy.summary}; scrolled {distance:.0f}pt in {len(moves)} moves{move_note}"
     )
     for line in current(frame_text):
         if line.startswith("# views") and start <= float(line.split()[2]) < end:
@@ -746,8 +628,7 @@ def drive(app: Path, name: str, steps: list[str], sampled: bool = False) -> dict
         print(
             "  reader at "
             + ", then ".join(
-                f"{offset:.0f} of {height:.0f} ({height - viewport - offset:.0f} above the end)"
-                for offset, height, viewport in places
+                f"{off:.0f} of {h:.0f} ({h - vp - off:.0f} above the end)" for off, h, vp in places
             )
         )
     return {
@@ -760,15 +641,12 @@ def drive(app: Path, name: str, steps: list[str], sampled: bool = False) -> dict
 
 
 def step_seconds(step: str) -> float:
-    """How long a driver step takes."""
-    parts = step.split()
-    frame = 1 / 60
+    parts, frame = step.split(), 1 / 60
     if parts[0] == "wait":
         return float(parts[1]) / 1000
     if parts[0] == "scroll":
         return frame * (int(parts[4]) + 1)
     if parts[0] == "swipe":
-        # The gesture, its momentum-shaped tail down to half a point (0.967 a frame), its end.
         speed, momentum = abs(float(parts[3])), 0
         while speed >= 0.5:
             speed, momentum = speed * 0.967, momentum + 1
@@ -781,23 +659,11 @@ def step_seconds(step: str) -> float:
 def idle(app: Path, seconds: int, sampled: bool) -> None:
     pid = require_monitored(app)
     start = now_ms()
-    if sampled:
-        sample(pid, seconds, "idle")
-    else:
-        time.sleep(seconds)
+    sample(pid, seconds, "idle") if sampled else time.sleep(seconds)
     print(f"idle ({seconds}s): {parse_log(LOG.read_text(), start, now_ms()).summary}")
 
 
 def suite(app: Path, runs: int, sessions: list[str]) -> None:
-    """Each scenario ``runs`` times, then the median of each number:
-
-    - launch: cold start to the first window and to a quiet main thread, on a New Tab;
-    - open: a long session from that New Tab (deep link), until the main thread is quiet;
-    - open second: another long session in a second tab, the first staying built;
-    - switch: back to the first long session's tab from a second one;
-    - type: 20 characters typed into its composer and deleted again;
-    - stream: a mock-model reply streamed into the open long session, 12 s.
-    """
     results: dict[str, list[dict[str, float]]] = {}
     for _ in range(runs):
         results.setdefault("launch", []).append(launch(app, None))
@@ -820,23 +686,17 @@ def suite(app: Path, runs: int, sessions: list[str]) -> None:
             results.setdefault(name, []).append(drive(app, name, SCENARIOS[name]))
     print(f"\nmedians of {runs} runs ({app}):")
     for scenario, rows in results.items():
-        keys = rows[0].keys()
-        medians = {key: statistics.median(row[key] for row in rows) for key in keys}
-        print(
-            f"  {scenario:17s} "
-            + "  ".join(f"{key}={value:.0f}" for key, value in medians.items())
-        )
+        medians = {k: statistics.median(r[k] for r in rows) for k in rows[0]}
+        print(f"  {scenario:17s} " + "  ".join(f"{k}={v:.0f}" for k, v in medians.items()))
 
 
 def open_link(app: Path, link: str) -> None:
-    """Opens ``link`` in the running app and waits for its main thread to be quiet."""
     require_monitored(app)
     start = now_ms()
     subprocess.run(["open", "-a", app, link], check=True)
     print(f"open {link.split('/c/')[-1][:40]}: settled {wait_settled(start, 120):.0f}ms")
 
 
-# AppKit table options shared by the native message surfaces.
 LIST_EXTRAS = {
     "full": ["-omnigent:message-text-viewport", "full"],
     "livecursor": ["-omnigent:transcript-cursor-rects", "live"],
@@ -846,31 +706,37 @@ LIST_EXTRAS = {
 
 
 def list_args(name: str | None, style: str | None = None) -> list[str]:
-    """Choose a rich chat surface and optional table settings for this launch."""
     if name is None:
         return []
     kind, *extras = name.split("+")
     options = set(extras)
-    unknown = options - LIST_EXTRAS.keys() - {"raster", "textkit"}
-    if not name or kind not in ("", "table") or unknown:
+    if (
+        not name
+        or kind not in ("", "table")
+        or (options - LIST_EXTRAS.keys() - {"raster", "textkit"})
+    ):
         raise ValueError(
             f"unsupported transcript preset {name!r}: stack and hosted rows were removed. "
             "Use table+raster or table+textkit."
         )
-    live = bool(options & {"textkit", "full"})
-    drawn = bool(options & {"raster", "chromeviews"})
+    live, drawn = bool(options & {"textkit", "full"}), bool(options & {"raster", "chromeviews"})
     if live and drawn:
         raise ValueError(f"{name!r} combines incompatible raster and live TextKit options")
     if style == "cli" and (live or drawn):
         raise ValueError(f"{name!r} requires --style chat because CLI uses its own text cells")
     args = []
     if live or drawn:
-        # The table only uses these surfaces for rich chat. Override saved preferences.
         if style is None:
             args.extend(["-omnigent:transcript-style", "chat"])
-        args.extend(["-omnigent:chat-output-rendering", "rich"])
-        args.extend(["-omnigent:message-text-surface", "textkit" if live else "raster"])
-    return args + [word for extra in extras if extra in LIST_EXTRAS for word in LIST_EXTRAS[extra]]
+        args.extend(
+            [
+                "-omnigent:chat-output-rendering",
+                "rich",
+                "-omnigent:message-text-surface",
+                "textkit" if live else "raster",
+            ]
+        )
+    return args + [w for e in extras if e in LIST_EXTRAS for w in LIST_EXTRAS[e]]
 
 
 Launched = TypeVar("Launched")
@@ -879,9 +745,7 @@ Launched = TypeVar("Launched")
 def bench_order(
     scenarios: list[str], runs: int, variants: list[Launched]
 ) -> list[tuple[str, Launched]]:
-    """The (scenario, variant) launches of a scroll bench: each scenario's runs in turn, and within
-    each run every variant, so the variants share the machine's state as evenly as one job can."""
-    return [(name, variant) for name in scenarios for _ in range(runs) for variant in variants]
+    return [(name, v) for name in scenarios for _ in range(runs) for v in variants]
 
 
 SCROLL_KEYS = (
@@ -902,81 +766,6 @@ SCROLL_KEYS = (
     "fps",
     "scrolled_pt",
 )
-
-
-@dataclass
-class Variant:
-    """A named set of extra launch arguments, compared with the others in one run."""
-
-    name: str
-    args: list[str]
-
-    @staticmethod
-    def parse(text: str) -> Variant:
-        """``NAME=ARGS``: the arguments split on spaces; ``NAME=`` launches with none."""
-        name, separator, args = text.partition("=")
-        if not separator or not name:
-            raise ValueError(f"a variant is NAME=ARGS, not {text!r}")
-        return Variant(name, args.split())
-
-
-def bench_variants(
-    lists: list[str], variants: list[Variant], style: str | None = None
-) -> list[Variant]:
-    """What each run launches: every transcript list with every variant, named ``list-variant``;
-    the build as it is when there are neither."""
-    listed = [Variant(name, list_args(name, style)) for name in lists] or [Variant("", [])]
-    extras = variants or [Variant("", [])]
-    return [
-        Variant("-".join(part for part in (kind.name, extra.name) if part), kind.args + extra.args)
-        for kind in listed
-        for extra in extras
-    ]
-
-
-def scroll_bench(
-    app: Path,
-    runs: int,
-    scenarios: list[str],
-    sample_seconds: int,
-    variants: list[Variant] | None = None,
-) -> None:
-    """Each scroll scenario ``runs`` times on the long transcript, from a fresh launch each run:
-    a cold pass (rows built for the first time since the chat opened), then the same steps again
-    (warm); then the medians. A first launch, not counted, takes what a first run of the build
-    pays. With ``variants``, each run launches every variant in turn, so they share the
-    machine's state. With ``sample_seconds``, one more launch per scenario and variant samples
-    both passes."""
-    variants = variants or [Variant("", [])]
-    session = long_session(0)
-    launch(app, session)
-    results: dict[str, dict[str, list[dict[str, float]]]] = {}
-    for name, variant in bench_order(scenarios, runs, variants):
-        launch(app, session, variant.args)
-        prepare(app, name)
-        for label in ("cold", "warm"):
-            tag = f"{name} ({label}{', ' + variant.name if variant.name else ''})"
-            results.setdefault(variant.name, {}).setdefault(f"{name} {label}", []).append(
-                drive(app, tag, SCENARIOS[name])
-            )
-    for variant in variants:
-        arguments = " ".join(LAUNCH_ARGS[-2:] + variant.args)
-        title = f"{variant.name}: " if variant.name else ""
-        print(f"\n{title}medians of {runs} runs ({app}, {arguments}):")
-        print_medians(results[variant.name])
-    if len(variants) > 1:
-        print_comparison(variants, results)
-    for name in scenarios if sample_seconds else []:
-        for variant in variants:
-            launch(app, session, variant.args)
-            prepare(app, name)
-            for label in ("cold", "warm"):
-                suffix = f"-{variant.name}" if variant.name else ""
-                drive(app, f"{name}-{label}{suffix}-sampled", SCENARIOS[name], sampled=True)
-
-
-# What the comparison shows: 60 and 120 Hz frames missed, the slow tail, the main thread's work
-# and how far the pass scrolled.
 COMPARED = (
     "over_16ms",
     "over_8ms_pct",
@@ -989,44 +778,102 @@ COMPARED = (
 )
 
 
+@dataclass
+class Variant:
+    name: str
+    args: list[str]
+
+    @staticmethod
+    def parse(text: str) -> Variant:
+        name, sep, args = text.partition("=")
+        if not sep or not name:
+            raise ValueError(f"a variant is NAME=ARGS, not {text!r}")
+        return Variant(name, args.split())
+
+
+def bench_variants(
+    lists: list[str], variants: list[Variant], style: str | None = None
+) -> list[Variant]:
+    listed = [Variant(name, list_args(name, style)) for name in lists] or [Variant("", [])]
+    extras = variants or [Variant("", [])]
+    return [
+        Variant("-".join(p for p in (k.name, e.name) if p), k.args + e.args)
+        for k in listed
+        for e in extras
+    ]
+
+
+def scroll_bench(
+    app: Path,
+    runs: int,
+    scenarios: list[str],
+    sample_seconds: int,
+    variants: list[Variant] | None = None,
+) -> None:
+    variants = variants or [Variant("", [])]
+    session = long_session(0)
+    launch(app, session)
+    results: dict[str, dict[str, list[dict[str, float]]]] = {}
+    for name, v in bench_order(scenarios, runs, variants):
+        launch(app, session, v.args)
+        prepare(app, name)
+        for label in ("cold", "warm"):
+            tag = f"{name} ({label}{', ' + v.name if v.name else ''})"
+            results.setdefault(v.name, {}).setdefault(f"{name} {label}", []).append(
+                drive(app, tag, SCENARIOS[name])
+            )
+    for v in variants:
+        title = f"{v.name}: " if v.name else ""
+        print(f"\n{title}medians of {runs} runs ({app}, {' '.join(LAUNCH_ARGS[-2:] + v.args)}):")
+        print_medians(results[v.name])
+    if len(variants) > 1:
+        print_comparison(variants, results)
+    for name in scenarios if sample_seconds else []:
+        for v in variants:
+            launch(app, session, v.args)
+            prepare(app, name)
+            for label in ("cold", "warm"):
+                drive(
+                    app,
+                    f"{name}-{label}{'-' + v.name if v.name else ''}-sampled",
+                    SCENARIOS[name],
+                    sampled=True,
+                )
+
+
 def print_comparison(
     variants: list[Variant], results: dict[str, dict[str, list[dict[str, float]]]]
 ) -> None:
-    """One line per scenario and variant: the medians of ``COMPARED``."""
     print("\ncomparison (medians):")
     for scenario in results[variants[0].name]:
-        for variant in variants:
-            rows = results[variant.name].get(scenario, [])
+        for v in variants:
+            rows = results[v.name].get(scenario, [])
             if not rows:
                 continue
-            medians = {key: statistics.median(row[key] for row in rows) for key in COMPARED}
+            medians = {k: statistics.median(r[k] for r in rows) for k in COMPARED}
             print(
-                f"  {scenario:28s} {variant.name:18s} "
-                + "  ".join(f"{key}={value:.1f}" for key, value in medians.items())
+                f"  {scenario:28s} {v.name:18s} "
+                + "  ".join(f"{k}={val:.1f}" for k, val in medians.items())
             )
 
 
 def print_medians(results: dict[str, list[dict[str, float]]]) -> None:
-    """Each scenario's medians, one line each."""
     for scenario, rows in results.items():
-        medians = {key: statistics.median(row[key] for row in rows) for key in SCROLL_KEYS}
+        medians = {k: statistics.median(r[k] for r in rows) for k in SCROLL_KEYS}
         print(
             f"  {scenario:28s} "
             + "  ".join(
-                f"{key}={value:.1f}" if key.startswith("p") else f"{key}={value:.0f}"
-                for key, value in medians.items()
+                f"{k}={v:.1f}" if k.startswith("p") else f"{k}={v:.0f}" for k, v in medians.items()
             )
         )
 
 
 def screenshot(app: Path, path: Path) -> None:
-    """Saves the app's first window (only that window) to ``path``."""
     pid = require_monitored(app)
     _, probe = build_tools()
-    windows = subprocess.run(
+    window = subprocess.run(
         [probe, str(pid), "--list"], capture_output=True, text=True, check=True
-    )
-    window = windows.stdout.split()[0]
+    ).stdout.split()[0]
     subprocess.run(["screencapture", "-x", "-o", "-l", window, path], check=True)
     print(f"window {window} saved to {path}")
 
@@ -1042,51 +889,32 @@ def main() -> None:
     parser.add_argument("--seconds", type=int, default=10)
     parser.add_argument("--runs", type=int, default=3, help="suite: runs per scenario")
     parser.add_argument(
-        "--sample",
-        type=int,
-        default=0,
-        help="sample for N seconds (stream and idle: any N > 0 samples the whole run)",
+        "--sample", type=int, default=0, help="sample for N seconds (stream/idle: any N > 0)"
     )
     parser.add_argument(
-        "--style",
-        choices=["chat", "cli"],
-        help="launch with this transcript style (a launch argument; the saved setting is kept)",
+        "--style", choices=["chat", "cli"], help="transcript style launch argument"
     )
     parser.add_argument(
-        "--fresh-state",
-        action="store_true",
-        help="launch as the Mac UI tests do (no This Mac server or notification prompt, the right "
-        "panel closed, a 1440 x 900 window); for a test VM",
+        "--fresh-state", action="store_true", help="launch with UI test fresh-state arguments"
     )
     parser.add_argument(
         "--scenarios",
-        default="scroll-transcript,scroll-transcript-fast,scroll-loaded,swipe-transcript,"
-        "jiggle-transcript",
-        help="scroll: the driven scenarios to run, comma-separated",
+        default="scroll-transcript,scroll-transcript-fast,scroll-loaded,swipe-transcript,jiggle-transcript",
+        help="scroll: comma-separated driven scenarios",
     )
-    parser.add_argument(
-        "--lists",
-        help="scroll: native table presets to compare, comma-separated "
-        "(table uses current settings, table+raster and table+textkit select rich chat surfaces)",
-    )
+    parser.add_argument("--lists", help="scroll: comma-separated native table presets")
     parser.add_argument(
         "--variant",
         action="append",
         default=[],
         metavar="NAME=ARGS",
-        help="scroll: also launch with these extra arguments, interleaved with the other variants "
-        "run by run (NAME= for none); repeat for each",
+        help="scroll: extra launch args variant",
     )
     parser.add_argument(
-        "--scrollers",
-        choices=["overlay", "legacy"],
-        help="launch with this scroller style: overlay as with a trackpad, legacy (always shown, "
-        "taking width) as with a mouse; a VM without a trackpad has legacy ones by default",
+        "--scrollers", choices=["overlay", "legacy"], help="scroller style launch argument"
     )
     parser.add_argument(
-        "--passes",
-        action="store_true",
-        help="drive and scroll: also list each run-loop pass over a 120 Hz frame, by its start",
+        "--passes", action="store_true", help="drive/scroll: list run-loop passes over 8.3 ms"
     )
     args = parser.parse_args()
     app = args.app.resolve()
@@ -1095,8 +923,12 @@ def main() -> None:
     if args.fresh_state:
         LAUNCH_ARGS.extend(FRESH_STATE_ARGS)
     if args.scrollers:
-        shown = {"overlay": "WhenScrolling", "legacy": "Always"}[args.scrollers]
-        LAUNCH_ARGS.extend(["-AppleShowScrollBars", shown])
+        LAUNCH_ARGS.extend(
+            [
+                "-AppleShowScrollBars",
+                {"overlay": "WhenScrolling", "legacy": "Always"}[args.scrollers],
+            ]
+        )
     if args.style:
         LAUNCH_ARGS.extend(["-omnigent:transcript-style", args.style])
     if args.command == "launch":
@@ -1113,14 +945,11 @@ def main() -> None:
         drive(app, args.session, SCENARIOS[args.session], args.sample > 0)
     elif args.command == "scroll":
         names = args.scenarios.split(",")
-        unknown = [name for name in names if name not in SCENARIOS]
-        if unknown:
+        if unknown := [n for n in names if n not in SCENARIOS]:
             raise SystemExit(f"unknown scenarios: {', '.join(unknown)}")
         try:
             lists = args.lists.split(",") if args.lists else []
-            variants = bench_variants(
-                lists, [Variant.parse(text) for text in args.variant], args.style
-            )
+            variants = bench_variants(lists, [Variant.parse(t) for t in args.variant], args.style)
         except ValueError as error:
             raise SystemExit(str(error)) from error
         scroll_bench(app, args.runs, names, args.sample, variants)

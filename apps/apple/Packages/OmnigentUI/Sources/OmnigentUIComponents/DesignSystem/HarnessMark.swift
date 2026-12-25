@@ -10,7 +10,6 @@ import QuartzCore
 #else
   public import UIKit
 #endif
-
 /// Display label, tint, and glyph metadata for a harness identifier.
 nonisolated public struct HarnessAppearance: Hashable, Sendable {
   /// Stable harness identifier such as `codex` or `claude`.
@@ -68,8 +67,8 @@ struct HarnessGlyph {
   var size: CGFloat = 18
   var isMonochrome = false
   func makeView(in context: NativeViewContext) -> NativeView {
-    HarnessIcon(harness: harness, style: isMonochrome ? .monochrome : .color, size: size)
-      .makeView(in: context, monogram: true)
+    HarnessIcon(harness: harness, style: isMonochrome ? .monochrome : .color, size: size).makeView(
+      in: context, monogram: true)
   }
 }
 struct StatusPresentation: Hashable {
@@ -152,8 +151,7 @@ nonisolated struct HarnessMark: Sendable {
     style == .color && !color.isEmpty ? color : mono
   }
 }
-@MainActor
-final class HarnessMarkPaths {
+@MainActor final class HarnessMarkPaths {
   static let shared = HarnessMarkPaths()
   struct Drawing {
     let parts: [(part: HarnessMark.Part, path: CGPath)]
@@ -184,9 +182,8 @@ struct HarnessIcon {
   func makeView(in context: NativeViewContext, monogram: Bool = false) -> NativeView {
     let view = NativeIcon()
     view.image = AgentHarnessImageKey(
-      identifier: harness, style: style, scheme: context.colorScheme,
-      scale: context.displayScale, side: size, monogram: monogram,
-      rightToLeft: context.isRightToLeft, foreground: foreground
+      identifier: harness, style: style, scheme: context.colorScheme, scale: context.displayScale,
+      side: size, monogram: monogram, rightToLeft: context.isRightToLeft, foreground: foreground
     ).image()
     view.configureAccessibility(label: HarnessAppearance(harness: harness).label, isElement: true)
     view.isHidden = style == .hidden
@@ -231,8 +228,7 @@ nonisolated extension HarnessMark {
         749BFF 3.159 M28.71 17.471C27.297 19.12 23.61 18.279 20.474 15.593C17.339 12.906 15.943 9.392 17.356 7.743C18.768 6.094 22.456 6.935 25.591 9.621C28.726 12.307 30.123 15.821 28.71 17.471Z
         FC413D 2.669 M18.163 9.077C23.973 13.007 30.665 13.267 33.109 9.654C35.552 6.042 32.822 -0.073 27.011 -4.004C21.201 -7.935 14.509 -8.194 12.065 -4.581C9.622 -0.969 12.352 5.146 18.163 9.077Z
         FFEE48 3.303 M-0.915 2.684C-2.355 6.157 -1.885 9.651 0.135 10.488C2.155 11.325 4.959 9.188 6.399 5.716C7.839 2.243 7.369 -1.251 5.349 -2.088C3.329 -2.925 0.525 -0.788 -0.915 2.684Z
-        """),
-      clip: outline)
+        """), clip: outline)
   }
   private static var claudeMark: HarnessMark {
     let path =
@@ -372,8 +368,7 @@ struct AgentHarnessImageKey: Hashable {
     return image
   }
 }
-@MainActor
-enum HarnessMarkBitmap {
+@MainActor enum HarnessMarkBitmap {
   static func image(for key: AgentHarnessImageKey) -> CGImage? {
     let (appearance, side) = (HarnessAppearance(harness: key.identifier), key.side)
     guard key.style != .hidden, side.isFinite, key.scale.isFinite, side > 0, key.scale > 0,
@@ -382,8 +377,8 @@ enum HarnessMarkBitmap {
     let pixels = Int((side * key.scale).rounded(.up))
     guard pixels > 0, let space = CGColorSpace(name: CGColorSpace.sRGB),
       let context = unsafe CGContext(
-        data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
-        space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     else { return nil }
     let factor = side * key.scale / HarnessMark.side
     context.translateBy(x: 0, y: CGFloat(pixels))
@@ -400,8 +395,8 @@ enum HarnessMarkBitmap {
     return render(drawing, in: context, environment: environment, key: key, factor: factor)
   }
   private static func render(
-    _ drawing: HarnessMarkPaths.Drawing, in context: CGContext,
-    environment: NativeViewContext, key: AgentHarnessImageKey, factor: CGFloat
+    _ drawing: HarnessMarkPaths.Drawing, in context: CGContext, environment: NativeViewContext,
+    key: AgentHarnessImageKey, factor: CGFloat
   ) -> CGImage? {
     if let clip = drawing.clip {
       context.addPath(clip)
@@ -437,8 +432,9 @@ enum HarnessMarkBitmap {
         context.setFillColor(NativeColor(hex: hex).resolved(in: environment).cgColor)
         context.fillPath(using: rule)
       case .gradient(let stops):
-        guard fill(stops, end: CGPoint(x: 0, y: HarnessMark.side), in: context, rule: rule)
-        else { return nil }
+        guard fill(stops, end: CGPoint(x: 0, y: HarnessMark.side), in: context, rule: rule) else {
+          return nil
+        }
       case .sweep(let stops, let opacity):
         let trailing = CGPoint(x: HarnessMark.side, y: 0)
         let reversed = environment.layoutDirection == .rightToLeft
@@ -559,8 +555,9 @@ final class LoopingLayerHost: NativeView {
     setInteractionEnabled(false)
     addSublayer(content)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+  @available(*, unavailable) required init?(coder: NSCoder) {
+    fatalError("init(coder:) is not supported")
+  }
   var isAnimating: Bool { wantsAnimation && isOnScreen }
   func configure(
     shape: LoopingShape, motion: LoopingMotion, colors: LoopingColors, isAnimating: Bool
@@ -632,48 +629,48 @@ final class LoopingLayerHost: NativeView {
     }
   }
   private func layoutParts() {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    defer { CATransaction.commit() }
-    content.frame = bounds
-    let size = bounds.size
-    switch shape {
-    case .dot(let diameter):
-      let frame = CGRect(
-        x: (size.width - diameter) / 2, y: (size.height - diameter) / 2, width: diameter,
-        height: diameter)
-      (parts.first as? CAShapeLayer)?.path = unsafe CGPath(ellipseIn: frame, transform: nil)
-    case .dots(let count, let diameter, let spacing):
-      let total = CGFloat(count) * diameter + CGFloat(max(count - 1, 0)) * spacing
-      for (index, part) in parts.enumerated() {
+    withoutLayerAnimations {
+      content.frame = bounds
+      let size = bounds.size
+      switch shape {
+      case .dot(let diameter):
         let frame = CGRect(
-          x: (size.width - total) / 2 + CGFloat(index) * (diameter + spacing),
-          y: (size.height - diameter) / 2, width: diameter, height: diameter)
-        part.frame = frame
-        (part as? CAShapeLayer)?.path =
-          unsafe CGPath(ellipseIn: CGRect(origin: .zero, size: frame.size), transform: nil)
-      }
-    case .glyph(let glyph, let points):
-      guard let text = parts.first as? CATextLayer else { return }
-      (text.frame, text.string, text.font, text.fontSize, text.contentsScale, text.alignmentMode) =
+          x: (size.width - diameter) / 2, y: (size.height - diameter) / 2, width: diameter,
+          height: diameter)
+        (parts.first as? CAShapeLayer)?.path = unsafe CGPath(ellipseIn: frame, transform: nil)
+      case .dots(let count, let diameter, let spacing):
+        let total = CGFloat(count) * diameter + CGFloat(max(count - 1, 0)) * spacing
+        for (index, part) in parts.enumerated() {
+          let frame = CGRect(
+            x: (size.width - total) / 2 + CGFloat(index) * (diameter + spacing),
+            y: (size.height - diameter) / 2, width: diameter, height: diameter)
+          part.frame = frame
+          (part as? CAShapeLayer)?.path = unsafe CGPath(
+            ellipseIn: CGRect(origin: .zero, size: frame.size), transform: nil)
+        }
+      case .glyph(let glyph, let points):
+        guard let text = parts.first as? CATextLayer else { return }
         (
+          text.frame, text.string, text.font, text.fontSize, text.contentsScale, text.alignmentMode
+        ) = (
           CGRect(origin: .zero, size: size), glyph, NativeFont.monospaced(size: points) as CTFont,
           points, displayScale, .left
         )
-    case .otto:
-      let scale = min(size.width, size.height) / 1_024
-      let transform = CGAffineTransform(
-        translationX: (size.width - 1_024 * scale) / 2, y: (size.height - 1_024 * scale) / 2
-      ).scaledBy(x: scale, y: scale)
-      for (index, part) in parts.enumerated() {
-        var placement =
-          OttoArt.parts[index].role == .pupil
-          ? transform.translatedBy(
-            x: max(-1, min(1, gaze.width)) * 9.3, y: max(-1, min(1, gaze.height)) * 9.3)
-          : transform
-        (part as? CAShapeLayer)?.path = unsafe OttoArt.paths[index].copy(using: &placement)
+      case .otto:
+        let scale = min(size.width, size.height) / 1_024
+        let transform = CGAffineTransform(
+          translationX: (size.width - 1_024 * scale) / 2, y: (size.height - 1_024 * scale) / 2
+        ).scaledBy(x: scale, y: scale)
+        for (index, part) in parts.enumerated() {
+          var placement =
+            OttoArt.parts[index].role == .pupil
+            ? transform.translatedBy(
+              x: max(-1, min(1, gaze.width)) * 9.3, y: max(-1, min(1, gaze.height)) * 9.3)
+            : transform
+          (part as? CAShapeLayer)?.path = unsafe OttoArt.paths[index].copy(using: &placement)
+        }
+      case nil: break
       }
-    case nil: break
     }
   }
   private func updateAnimation(restart: Bool) {
@@ -800,8 +797,7 @@ enum OttoArt {
     "T": NativeColor(hex: 0x26A079), "H": NativeColor(hex: 0xE60C7F),
     "W": NativeColor(hex: 0xFEFEFE), "K": .black,
   ]
-  static let parts: [Part] =
-    """
+  static let parts: [Part] = """
     b P M208.314 574.639L207.775 574.256C200.279 568.835 188.565 557.989 181.44 551.295C146.313 518.29 100.931 480.158 90.8455 430.852C84.1266 398.005 107.268 372.184 138.92 367.367C172.339 362.281 200.387 376.193 231.657 384.892C266.688 394.637 313.524 404.556 348.456 390.123C386.67 374.334 398.114 315.034 408.23 278.633C412.496 263.73 416.887 248.862 421.401 234.032C434.557 189.666 457.748 108.663 511.512 98.8481C537.704 95.2681 554.804 110.543 568.668 130.231C583.499 151.286 587.863 170.243 596.376 193.36C614.434 242.395 620.239 312.72 647.301 356.702C652.208 364.709 658.611 371.695 666.16 377.278C701.071 402.818 762.618 386.831 799.582 372.604C810.401 368.413 821.107 363.934 831.682 359.172C857.388 347.543 889.292 330.628 916.148 349.956C925.853 356.942 932.715 371.654 933.473 383.419C938.309 458.672 880.367 516.694 828.371 561.885L804.227 582.642C791.561 593.479 781.987 601.127 772.211 615.046C749.499 647.394 760.027 680.915 771.659 714.956C784.409 752.252 800.162 789.474 802.52 829.328C803.928 854.006 801.851 883.098 786.177 903.439C777.085 915.244 763.713 921.657 749.022 923.069C691.683 928.018 635.234 880.581 591.446 848.996C575.758 837.682 557.176 823.356 539.688 816.667C529.716 812.762 518.907 811.499 508.308 813.01C481.254 816.756 456.192 841.906 434.594 859.038C391.171 893.491 331.131 939.08 272.085 920.838C249.715 913.93 237.89 886.456 236.686 865.189C235.154 841.695 238.73 815.601 242.662 792.35C242.177 791.976 240.904 791.359 240.328 791.167C228.207 787.093 218.215 796.752 209.381 802.944C195.642 812.575 169.172 833.066 151.552 825.577C124.923 814.268 143.15 769.769 146.622 749.165C147.382 744.671 148.893 739.806 148.244 735.321C147.709 731.612 146.163 728.127 143.778 725.237C140.235 720.868 135.317 717.865 130.829 714.236C118.261 704.077 100.06 692.281 92.8478 677.487C90.3487 672.361 90.0943 665.35 92.4409 660.181C102.426 640.088 135.569 639.035 154.679 636.566C172.695 634.237 187.362 635.644 193.133 614.812C194.091 611.356 195.963 606.973 197.169 603.489C200.545 593.727 204.056 584.05 208.314 574.639Z
     b M M208.315 574.639C209.839 569.041 218.811 557.539 224.681 554.841C240.202 547.698 250.629 557.885 257.772 570.622C268.032 588.923 270.436 609.77 281.298 627.347C283.281 630.556 288.578 633.371 292.108 634.419C301.252 636.926 310.507 636.963 319.757 637.772C333.108 638.937 351.253 641.252 362.6 648.334C366.207 650.583 369.422 654.54 371.932 657.721C373.598 668.708 373.739 674.189 366.806 683.937C361.796 690.985 355.395 696.57 349.367 702.65C345.552 705.386 343.834 706.49 340.717 709.989C314.826 730.915 318.282 734.699 327.379 766.13C330.104 775.55 330.483 784.198 332.572 793.014L333.201 798.608C332.523 802.467 331.724 809.82 330.121 812.921C320.793 829.169 305.684 826.419 290.775 820.619C283.367 818.257 265.363 806.321 258.424 801.765C252.802 798.08 249.431 794.736 242.662 792.35C242.177 791.976 240.905 791.359 240.329 791.167C228.207 787.093 218.215 796.751 209.382 802.944C195.643 812.574 169.172 833.065 151.552 825.577C124.924 814.268 143.151 769.768 146.623 749.165C147.383 744.67 148.894 739.806 148.245 735.321C147.709 731.612 146.164 728.127 143.778 725.237C140.236 720.868 135.317 717.865 130.829 714.236C118.262 704.077 100.061 692.281 92.8483 677.487C90.3493 672.361 90.0949 665.349 92.4414 660.181C102.426 640.088 135.57 639.035 154.68 636.566C172.695 634.236 187.362 635.644 193.133 614.812C194.091 611.355 195.963 606.973 197.169 603.488C200.545 593.727 204.056 584.05 208.315 574.639Z
     b T M168.773 776.494C190.268 775.269 183.762 803.431 167.716 807.841C164.872 807.925 162.22 808.145 159.681 806.887C149.284 801.742 153.674 787.402 160.63 781.204C163.814 778.365 165.011 777.776 168.773 776.494Z
@@ -849,5 +845,4 @@ enum OttoArt {
       let role: Role = pieces[0] == "p" ? .pupil : (pieces[0] == "e" ? .eye : .body)
       return Part(path: String(pieces[2]), fill: palette[pieces[1]] ?? .black, role: role)
     }
-}
-// swiftlint:enable line_length
+}  // swiftlint:enable line_length

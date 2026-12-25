@@ -1,8 +1,3 @@
-#![allow(
-    clippy::redundant_pub_crate,
-    reason = "crate-internal helpers of a private module; `pub` would trip rustc's unreachable_pub"
-)]
-
 use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 
@@ -45,15 +40,11 @@ pub(crate) struct Prepared {
 pub(super) fn encoded_body(
     encoded: Result<Vec<u8>, serde_json::Error>,
 ) -> Result<Vec<u8>, SessionError> {
-    encoded.map_err(|error| SessionError::MalformedResponse {
-        detail: format!("could not encode the request body: {error}"),
-    })
+    encoded.map_err(|error| malformed_detail(format!("could not encode the request body: {error}")))
 }
 
 pub(super) fn connected_base_url(base_url: &str) -> Result<Url, SessionError> {
-    Url::parse(base_url).map_err(|error| SessionError::MalformedResponse {
-        detail: format!("connected base URL: {error}"),
-    })
+    Url::parse(base_url).map_err(|error| malformed_detail(format!("connected base URL: {error}")))
 }
 
 pub(super) fn invalid_input(reason: impl Into<String>) -> SessionError {
@@ -74,14 +65,29 @@ pub(super) fn uncertain(detail: impl Into<String>) -> SessionError {
     }
 }
 
+pub(super) fn resource_path(prefix: &str, id: &str, suffix: &str) -> Result<String, SessionError> {
+    validate_identifier(id)?;
+    Ok(format!("{prefix}/{id}{suffix}"))
+}
+
 pub(super) fn session_path(session_id: &str, suffix: &str) -> Result<String, SessionError> {
-    validate_identifier(session_id)?;
-    Ok(format!("/v1/sessions/{session_id}{suffix}"))
+    resource_path("/v1/sessions", session_id, suffix)
 }
 
 pub(super) fn host_path(host_id: &str, suffix: &str) -> Result<String, SessionError> {
-    validate_identifier(host_id)?;
-    Ok(format!("/v1/hosts/{host_id}{suffix}"))
+    resource_path("/v1/hosts", host_id, suffix)
+}
+
+pub(super) fn validate_ids(ids: &[&str]) -> Result<(), SessionError> {
+    ids.iter().try_for_each(|id| validate_identifier(id))
+}
+
+pub(super) fn cursor_query(limit: u32, after: Option<&str>) -> Vec<(&'static str, String)> {
+    let mut query = vec![("limit", limit.to_string())];
+    if let Some(after) = after {
+        query.push(("after", after.to_owned()));
+    }
+    query
 }
 
 pub(crate) fn validate_identifier(value: &str) -> Result<(), SessionError> {
@@ -132,12 +138,8 @@ pub(super) fn decode_list_field<R>(
     key: &str,
     decode: impl Fn(&Value) -> Result<R, String>,
 ) -> Result<Vec<R>, SessionError> {
-    let object = super::json::as_object(value, path).map_err(malformed(path))?;
-    super::json::req_array(object, key)
-        .map_err(malformed(path))?
-        .iter()
-        .map(decode)
-        .collect::<Result<_, _>>()
+    super::json::Obj::of(value, path)
+        .and_then(|obj| obj.req_list(key, decode))
         .map_err(malformed(path))
 }
 
@@ -224,6 +226,14 @@ fn read_transport_error(error: TransportError) -> SessionError {
     }
 }
 
+fn push_slice_key(request: &mut HttpRequest, addressing: &Addressing) {
+    if let (Some(host), true) = (&addressing.host, addressing.keyed) {
+        request
+            .headers
+            .push(HttpHeader::new(SLICE_KEY_HEADER, host.as_str()));
+    }
+}
+
 pub(super) fn address_built_request(
     state: &super::State,
     request: &mut HttpRequest,
@@ -239,27 +249,17 @@ pub(super) fn address_built_request(
         .unwrap_or_else(|| url.path())
         .to_owned();
     let addressing = state.routing.address(&request.method, &path, &[], None);
-    if let (Some(host), true) = (&addressing.host, addressing.keyed) {
-        request
-            .headers
-            .push(HttpHeader::new(SLICE_KEY_HEADER, host.as_str()));
-    }
+    push_slice_key(request, &addressing);
     Some(addressing)
 }
 
 fn keyed_by(mut request: HttpRequest, addressing: &Addressing) -> HttpRequest {
-    if let (Some(host), true) = (&addressing.host, addressing.keyed) {
-        request
-            .headers
-            .push(HttpHeader::new(SLICE_KEY_HEADER, host.as_str()));
-    }
+    push_slice_key(&mut request, addressing);
     request
 }
 
 fn parse_json(response: &HttpResponse, path: &str) -> Result<Value, SessionError> {
-    serde_json::from_slice(&response.body).map_err(|error| SessionError::MalformedResponse {
-        detail: format!("{path}: {error}"),
-    })
+    serde_json::from_slice(&response.body).map_err(|error| malformed(path)(error.to_string()))
 }
 
 impl<T: HttpTransport> ClientCore<T> {
@@ -289,15 +289,8 @@ impl<T: HttpTransport> ClientCore<T> {
         let addressing = state
             .routes_by_host()
             .then(|| state.routing.address(method, path, query, body));
-        if let Some(Addressing {
-            host: Some(host),
-            keyed: true,
-            ..
-        }) = &addressing
-        {
-            request
-                .headers
-                .push(HttpHeader::new(SLICE_KEY_HEADER, host.as_str()));
+        if let Some(addressing) = &addressing {
+            push_slice_key(&mut request, addressing);
         }
         if state.background_titles_off && starts_session_turn(method, path) {
             request
@@ -648,7 +641,6 @@ impl<T: HttpTransport> ClientCore<T> {
             .send_routed(prepared.request, prepared.addressing)
             .await;
         let mut state = lock(&self.state);
-        let uncertain = |detail: String| SessionError::DeliveryUncertain { detail };
         // A connection never made sent nothing: the write did not deliver, whatever came after.
         let response = result.map_err(|error| FailedWrite {
             link_lost: matches!(
@@ -662,9 +654,7 @@ impl<T: HttpTransport> ClientCore<T> {
             },
         })?;
         if state.epoch != prepared.epoch || !state.is_connected() {
-            return Err(
-                uncertain("the connection ended while the write was in flight".into()).into(),
-            );
+            return Err(uncertain("the connection ended while the write was in flight").into());
         }
         let answer = match response.status {
             200..=202 | 204 => Ok(response),
@@ -679,10 +669,7 @@ impl<T: HttpTransport> ClientCore<T> {
                 })
             }
             403 => Err(SessionError::Forbidden),
-            status @ 400..=499 => Err(SessionError::Rejected {
-                status,
-                message: rejection_message(&response.body, status),
-            }),
+            status @ 400..=499 => Err(rejected(status, rejection_message(&response.body, status))),
             503 if error_code(&response.body).as_deref() == Some(HOST_OFFLINE_CODE) => {
                 Err(SessionError::HostOffline {
                     message: rejection_message(&response.body, 503),
@@ -710,9 +697,8 @@ impl<T: HttpTransport> ClientCore<T> {
 }
 
 pub(crate) fn acknowledgement(path: &str, response: &HttpResponse) -> Result<Value, SessionError> {
-    serde_json::from_slice(&response.body).map_err(|error| SessionError::DeliveryUncertain {
-        detail: format!("unreadable acknowledgement from {path}: {error}"),
-    })
+    serde_json::from_slice(&response.body)
+        .map_err(|error| uncertain(format!("unreadable acknowledgement from {path}: {error}")))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -743,9 +729,7 @@ impl<T: HttpTransport> ClientCore<T> {
         query: &[(&str, String)],
         decode: impl FnOnce(&Value) -> Result<R, String>,
     ) -> Result<R, SessionError> {
-        let result = self.get_json(path, query).await;
-        self.dispatch();
-        decode(&result?).map_err(malformed(path))
+        decode(&dispatch!(self, self.get_json(path, query).await)?).map_err(malformed(path))
     }
 
     pub(super) async fn get_list<R>(
@@ -755,9 +739,25 @@ impl<T: HttpTransport> ClientCore<T> {
         key: &str,
         decode: impl Fn(&Value) -> Result<R, String>,
     ) -> Result<Vec<R>, SessionError> {
-        let result = self.get_json(path, query).await;
-        self.dispatch();
-        decode_list_field(&result?, path, key, decode)
+        decode_list_field(
+            &dispatch!(self, self.get_json(path, query).await)?,
+            path,
+            key,
+            decode,
+        )
+    }
+
+    pub(super) async fn get_list_opt<R>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        key: &str,
+        decode: impl Fn(&Value) -> Result<R, String>,
+    ) -> Result<Vec<R>, SessionError> {
+        self.get_decoded(path, query, |v| {
+            super::json::Obj::of(v, path)?.list(key, &decode)
+        })
+        .await
     }
 
     pub(super) async fn write_empty(
@@ -766,12 +766,15 @@ impl<T: HttpTransport> ClientCore<T> {
         path: &str,
         body: Option<&Value>,
     ) -> Result<(), SessionError> {
-        let result = match self.prepare(method, path, &[], body) {
-            Ok(prepared) => self.write(prepared).await.map(drop),
-            Err(error) => Err(error),
-        };
-        self.dispatch();
-        result
+        dispatched!(self, {
+            self.write(self.prepare(method, path, &[], body)?)
+                .await
+                .map(drop)
+        })
+    }
+
+    pub(super) async fn delete(&self, path: &str) -> Result<(), SessionError> {
+        self.write_empty("DELETE", path, None).await
     }
 
     pub(super) async fn write_decoded<R>(
@@ -781,9 +784,8 @@ impl<T: HttpTransport> ClientCore<T> {
         body: &Value,
         decode: impl FnOnce(&Value) -> Result<R, String>,
     ) -> Result<R, SessionError> {
-        let result = self.write_json(method, path, body).await;
-        self.dispatch();
-        decode(&result?).map_err(malformed(path))
+        decode(&dispatch!(self, self.write_json(method, path, body).await)?)
+            .map_err(malformed(path))
     }
 
     pub(super) async fn write_json_empty(
@@ -792,9 +794,7 @@ impl<T: HttpTransport> ClientCore<T> {
         path: &str,
         body: &Value,
     ) -> Result<(), SessionError> {
-        let result = self.write_json(method, path, body).await;
-        self.dispatch();
-        result.map(drop)
+        dispatch!(self, self.write_json(method, path, body).await).map(drop)
     }
 
     pub(super) async fn collect_pages<R>(
@@ -831,9 +831,8 @@ impl<T: HttpTransport> ClientCore<T> {
         body: &Value,
         decode: impl FnOnce(&Value) -> Result<R, String>,
     ) -> Result<R, SessionError> {
-        let result = self.write_json(method, path, body).await;
-        self.dispatch();
-        decode(&result?).map_err(uncertain_ack(path))
+        decode(&dispatch!(self, self.write_json(method, path, body).await)?)
+            .map_err(uncertain_ack(path))
     }
 
     pub(crate) async fn write_json_or_conflict(
@@ -850,9 +849,7 @@ impl<T: HttpTransport> ClientCore<T> {
         }
         parsed
             .map(Ok)
-            .map_err(|error| SessionError::DeliveryUncertain {
-                detail: format!("unreadable acknowledgement from {path}: {error}"),
-            })
+            .map_err(|error| uncertain(format!("unreadable acknowledgement from {path}: {error}")))
     }
 }
 
@@ -862,13 +859,8 @@ fn redact_query(url: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{
-        Reply, RouteTransport, connected, lines_after_connect, still_pending,
-    };
+    use super::super::test_support::prelude::*;
     use super::*;
-    use crate::testing::{chk, eqs, for_cases};
-    use futures::executor::block_on;
-    use serde_json::json;
     use std::pin::pin;
     const WRITE_PATH: &str = "/v1/sessions/conv_a/read-state";
     fn write_core(reply: Reply) -> ClientCore<RouteTransport> {
@@ -880,14 +872,14 @@ mod tests {
     #[test]
     fn write_delivery_uncertainty_disconnect_and_malformed_read() {
         use SessionError as E;
-        let post = |reply| block_on(write_core(reply).write_json("POST", WRITE_PATH, &json!({})));
+        let post = |reply| run(write_core(reply).write_json("POST", WRITE_PATH, &json!({})));
         let c401 = write_core(Reply::json(401, r#"{"detail":"expired"}"#));
-        let r401 = block_on(c401.write_json("POST", WRITE_PATH, &json!({})));
+        let r401 = run(c401.write_json("POST", WRITE_PATH, &json!({})));
         assert!(!lock(&c401.state).is_connected());
         let msg = || "no answer".to_owned();
         let failed = |err: TransportError| {
             let core = write_core(Reply::Fail(err));
-            let res = block_on(core.write_json("POST", WRITE_PATH, &json!({})));
+            let res = run(core.write_json("POST", WRITE_PATH, &json!({})));
             assert_eq!(lines_after_connect(&core), [format!("POST {WRITE_PATH}")]);
             res.unwrap_err()
         };
@@ -903,14 +895,12 @@ mod tests {
         assert!(still_pending(w.as_mut()));
         disc.disconnect();
         gate.open();
-        let rt = RouteTransport::local();
-        rt.ok("/v1/odd", "bad");
         chk! {
             post(Reply::json(302, "")) => Err(E::DeliveryUncertain { detail }) if detail.contains("HTTP 302");
             post(Reply::json(200, "bad")) => Err(E::DeliveryUncertain { detail }) if detail.contains("unreadable");
             r401 => Err(E::Unauthorized { .. });
-            block_on(w) => Err(E::DeliveryUncertain { detail }) if detail.contains("in flight");
-            block_on(connected(rt).get_json("/v1/odd", &[])) => Err(E::MalformedResponse { detail }) if detail.starts_with("/v1/odd: ");
+            run(w) => Err(E::DeliveryUncertain { detail }) if detail.contains("in flight");
+            run(core_ok("/v1/odd", "bad").get_json("/v1/odd", &[])) => Err(E::MalformedResponse { detail }) if detail.starts_with("/v1/odd: ");
         }
     }
 
@@ -927,10 +917,7 @@ mod tests {
         let gone = E::SessionNotFound {
             session_id: "c".into(),
         };
-        let rej = |status| E::Rejected {
-            status,
-            message: "no".into(),
-        };
+        let rej = |status| rejected(status, "no");
         eqs! {
             (page_query(None, 0), page_query(None, 1001), page_query(Some(""), 5)) => (Err(E::InvalidPageLimit { limit: 0 }), Err(E::InvalidPageLimit { limit: 1001 }), Err(E::InvalidPagination));
             page_query(Some("c"), 1000).unwrap() => [("limit", "1000".into()), ("order", "desc".into()), ("after", "c".into())];

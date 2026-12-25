@@ -4,19 +4,16 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::pull_request_detail::{github_resource, pr_query};
-use super::requests::{invalid_input, uncertain};
+use super::requests::{invalid_input, malformed_detail, uncertain};
 use super::workspace_pull_requests::method_missing;
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 use crate::macros::pub_structs;
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestMergeQueue"))] pub struct MergeQueue => "The session host's merge queue read for one pull request." {
-        pub enabled: Option<bool> => "Whether the provider uses a queue for this base branch.",
-        pub queued: Option<bool> => "Whether this pull request currently belongs to the queue.",
-        pub position: Option<u64> => "One-based queue position, where known.",
-        pub state: Option<String> => "Provider's state for the entry.",
-        pub head_sha: Option<String> => "The head the host observed.",
+    #[derive(Debug, Clone, PartialEq, Eq, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestMergeQueue"))] pub struct MergeQueue => "Merge queue read for one pull request." {
+        pub enabled: Option<bool>, pub queued: Option<bool>, pub position: Option<u64>,
+        pub state: Option<String>, pub head_sha: Option<String>,
     }
 }
 
@@ -56,8 +53,6 @@ pub(super) fn confirmed(method: &str, request: &Value, payload: &Value) -> bool 
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Reads merge queue membership for a PR on a host advertising the service.
-    /// # Errors
-    /// Returns the host error or an invalid membership response.
     pub async fn pull_request_merge_queue(
         &self,
         session: &str,
@@ -68,14 +63,11 @@ impl<T: HttpTransport> ClientCore<T> {
             .read_host_pull_request_resource(&path, &[], &pr_query(Some(url)))
             .await?
             .ok_or_else(|| method_missing("GetMergeQueue"))?;
-        parse(&value, url).ok_or_else(|| SessionError::MalformedResponse {
-            detail: "The host returned an unreadable merge queue.".into(),
-        })
+        parse(&value, url)
+            .ok_or_else(|| malformed_detail("The host returned an unreadable merge queue."))
     }
 
     /// Adds the displayed head to the merge queue, or removes the PR when no head is provided.
-    /// # Errors
-    /// Returns the provider refusal or an uncertain result when membership was not confirmed.
     pub async fn change_pull_request_queue(
         &self,
         session: &str,

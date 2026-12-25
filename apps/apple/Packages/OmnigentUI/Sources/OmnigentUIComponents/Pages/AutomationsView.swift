@@ -6,7 +6,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Automations, shared automations, and integration templates.
 public struct AutomationsView {
   fileprivate let state: AutomationsViewState
@@ -59,8 +58,8 @@ public struct AutomationsView {
         vCol(
           Theme.Spacing.extraSmall,
           [
-            context.text(card.title, style: .headline),
-            context.muted(card.description), context.formDetail(card.requirement),
+            context.text(card.title, style: .headline), context.muted(card.description),
+            context.formDetail(card.requirement),
           ]), insets: .init(Theme.Spacing.medium))
       return context.pressable(
         PageCard(line, in: context), label: card.title, id: "automations-trigger-\(card.id)",
@@ -95,15 +94,12 @@ private final class AutomationsPage: ScrollPage {
   private let controls = vCol(Theme.Spacing.medium)
   private let tab: NativeValue<AutomationsTab>
   private let filter = NativeValue.local(AutomationsFilter.all)
-  private let order = NativeValue.local(AutomationsSort.nextRun)
-  private let search = NativeValue.local("")
+  private let (order, search) = (NativeValue.local(AutomationsSort.nextRun), NativeValue.local(""))
   init(initialTab: AutomationsTab) {
     tab = .local(initialTab)
     super.init(spacing: Theme.Spacing.large)
     page.fields.set([header, tabs, controls, list, more, suggested])
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   override func renderContent() {
     guard let input else { return }
     if !input.tabs.contains(tab.value) { tab.value = .yours }
@@ -112,8 +108,7 @@ private final class AutomationsPage: ScrollPage {
       context.segmentedPicker(
         "Automation views", options: input.tabs, label: \.title, selection: tab,
         id: "automations-tabs"
-      ) {
-        [weak self] chosen in
+      ) { [weak self] chosen in
         self?.render()
         if chosen == .shared { self?.input?.actions.loadShared?() }
       }
@@ -227,8 +222,8 @@ private final class AutomationsPage: ScrollPage {
     {
       more.display(
         context.loadMoreButton(
-          "Show more", loading: shared.isLoadingMore, id: "automations-shared-more",
-          centered: true, spinner: true, action: load))
+          "Show more", loading: shared.isLoadingMore, id: "automations-shared-more", centered: true,
+          spinner: true, action: load))
     }
   }
   private func showRows(_ rows: [AutomationRow], input: AutomationsView, identifier: String) {
@@ -380,8 +375,7 @@ private final class AutomationGuide: AdaptivePage {
           Theme.Spacing.extraSmall,
           source.steps.enumerated().map { row($0.element, offset: $0.offset, compact: compact) }),
       ])
-    let split = hRow(0, alignment: .fill)
-    let column = NativeStack()
+    let (split, column) = (hRow(0, alignment: .fill), NativeStack())
     column.append(NativeScrollPane(content: steps), share: 1)
     column.append(buttons(source))
     split.append(column, share: compact ? 1 : 0.525)
@@ -473,8 +467,7 @@ private final class AutomationGuide: AdaptivePage {
         list.append(contentDivider())
         list.append(
           NativeStack.spread(
-            context.muted(item),
-            [contentIcon("checkmark", color: context.controlAccent)]))
+            context.muted(item), [contentIcon("checkmark", color: context.controlAccent)]))
       }
       items = [SizedContent(list, width: 288)]
     }
@@ -488,8 +481,8 @@ private final class AutomationGuide: AdaptivePage {
   private func card(_ text: String, symbol: String) -> NativeView {
     let line = NativeStack.iconRow(
       contentIcon(symbol, color: context.controlAccent),
-      context.text(text, style: .callout, weight: .medium),
-      insets: .init(Theme.Spacing.medium), alignment: .center)
+      context.text(text, style: .callout, weight: .medium), insets: .init(Theme.Spacing.medium),
+      alignment: .center)
     line.backdrop = AutomationStyle.card(in: context)
     return line
   }
@@ -605,8 +598,7 @@ public struct WorkflowDetailView {
         state.isDraft ? inspectorBadge("Draft", in: context).named("workflow-detail-draft") : nil,
         state.sharedBy.map { context.formDetail("Shared by \($0)").named("workflow-detail-owner") },
       ])
-    let strip = hRow()
-    let options = otherActions(in: context)
+    let (strip, options) = (hRow(), otherActions(in: context))
     if !compact {
       for option in options {
         if option.identifier == "workflow-detail-clone", state.isCloning {
@@ -721,10 +713,7 @@ private final class WorkflowDetailSurface: NativeLayoutView {
   #if os(macOS)
     private let (divider, expansion) = (NativeRule(.vertical), NativeObservation())
     private var expanded = false
-    private func configurePlatform() {
-      addSubview(divider)
-      addSubview(chat)
-    }
+    private func configurePlatform() { addSubviews([divider, chat]) }
     private func syncPlatform(_ source: WorkflowDetailView, in context: NativeViewContext) {
       let value = source.plannerExpanded
       expansion.bind(
@@ -824,9 +813,8 @@ private final class WorkflowDetailPage: ScrollPage {
       case .loaded(let rows) where rows.isEmpty:
         context.formDetail("No automations yet.").named("workflow-automations-empty")
       case .loaded(let rows):
-        vCol(
-          Theme.Spacing.extraSmall, rows.map { automationRow($0, actions: actions) }
-        ).named("workflow-automations")
+        vCol(Theme.Spacing.extraSmall, rows.map { automationRow($0, actions: actions) }).named(
+          "workflow-automations")
       }
     return vCol([context.formHeading("Automations"), body])
   }
@@ -839,15 +827,14 @@ private final class WorkflowDetailPage: ScrollPage {
     let schedule = hRow(
       0,
       [
-        context.formDetail(row.schedule),
-        row.lastRun != nil ? context.formDetail(" · ") : nil,
+        context.formDetail(row.schedule), row.lastRun != nil ? context.formDetail(" · ") : nil,
         row.lastRun.map {
           context.formDetail($0, color: row.lastRunFailed ? .systemRed : .secondaryText)
         },
       ])
     let line = NativeStack.iconRow(
-      contentIcon("clock"), fixed: 20,
-      vCol(Theme.Spacing.tiny, [name, schedule]), insets: .init(Theme.Spacing.small))
+      contentIcon("clock"), fixed: 20, vCol(Theme.Spacing.tiny, [name, schedule]),
+      insets: .init(Theme.Spacing.small))
     return context.pressable(
       line, label: "\(row.name), \(row.schedule)", id: "workflow-automation-\(row.id)"
     ) { actions.openAutomation?(row.id) }
@@ -953,9 +940,7 @@ private final class WorkflowDescriptionSection: NativeSlot {
     ) { [weak self] in self?.edit() }
     let heading = hRow(
       Theme.Spacing.extraSmall,
-      [
-        title, !state.isReadOnly && input.actions.saveDescription != nil ? editBtn : nil,
-      ])
+      [title, !state.isReadOnly && input.actions.saveDescription != nil ? editBtn : nil])
     let detail: NativeView
     if let proposal = state.proposedDescription {
       let compact = context.layoutWidth == .compact
@@ -988,9 +973,7 @@ private final class WorkflowDescriptionSection: NativeSlot {
       ])
     let card = vCol(
       Theme.Spacing.extraSmall, insets: .init(Theme.Spacing.medium),
-      [
-        name, context.text(text, style: .callout),
-      ])
+      [name, context.text(text, style: .callout)])
     card.backdrop = AutomationStyle.card(in: context, highlighted: chosen)
     let action = context.pressable(
       card, label: "\(title), \(text)",
@@ -1036,8 +1019,6 @@ private final class WorkflowDescriptionEditor: NativeSlot {
     error.isHidden = true
     content = vCol([context.formHeading("Description"), editor, error, buttons()])
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   private func buttons() -> NativeView {
     let save = context.button("Save", style: .primary, id: "workflow-description-save") {
       [weak self] in self?.save()

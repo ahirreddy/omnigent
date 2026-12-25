@@ -76,7 +76,6 @@ def check_port():
 
 
 def wait_api(timeout):
-    # At login both jobs can load together; never register against a port squatter.
     check = (
         Services().api_ready if os.environ.get("XPC_SERVICE_NAME") == LABELS["host"] else check_api
     )
@@ -84,7 +83,6 @@ def wait_api(timeout):
 
 
 def host_identity(repo, create=False):
-    # The CLI's default identity path ignores OMNIGENT_CONFIG_HOME.
     import yaml
 
     from omnigent.host.identity import HostIdentity, load_or_create_host_identity
@@ -94,8 +92,7 @@ def host_identity(repo, create=False):
         return load_or_create_host_identity(path)
     if not path.exists():
         raise ServiceError("NativeLab host identity has not been created yet")
-    data = yaml.safe_load(path.read_text()) or {}
-    host = data.get("host", {})
+    host = (yaml.safe_load(path.read_text()) or {}).get("host", {})
     if not host.get("host_id") or not host.get("name"):
         raise ServiceError(f"Invalid NativeLab host identity in {path}")
     return HostIdentity(host_id=host["host_id"].removeprefix("host_"), name=host["name"])
@@ -143,7 +140,6 @@ class Services:
         return {"pid": int(pid[1]) if pid else None, "state": state[1] if state else "unknown"}
 
     def definition(self, kind):
-        # Capture executable directories, never shell credentials or a session CODEX_HOME.
         dirs = [str(self.repo / ".venv/bin")]
         for binary in ("codex", "claude", "node", "tmux"):
             found = shutil.which(binary)
@@ -162,10 +158,7 @@ class Services:
         )
         return {
             "Label": LABELS[kind],
-            "ProgramArguments": [
-                "/bin/bash",
-                str(self.repo / "apps/apple/Tools" / SCRIPTS[kind]),
-            ],
+            "ProgramArguments": ["/bin/bash", str(self.repo / "apps/apple/Tools" / SCRIPTS[kind])],
             "WorkingDirectory": str(self.repo),
             "EnvironmentVariables": {
                 "HOME": str(self.home),
@@ -190,9 +183,10 @@ class Services:
         with path.open("rb") as stream:
             value = plistlib.load(stream)
         expected = self.definition(kind)
-        for key in ("Label", "ProgramArguments", "WorkingDirectory"):
-            if value.get(key) != expected[key]:
-                raise ServiceError(f"{path} belongs to another installation; leaving it alone")
+        if any(
+            value.get(k) != expected[k] for k in ("Label", "ProgramArguments", "WorkingDirectory")
+        ):
+            raise ServiceError(f"{path} belongs to another installation; leaving it alone")
 
     def preflight(self):
         for kind in LABELS:
@@ -237,8 +231,9 @@ class Services:
             text=True,
             timeout=5,
         )
-        owners = {int(line[1:]) for line in result.stdout.splitlines() if line.startswith("p")}
-        addresses = {line[1:] for line in result.stdout.splitlines() if line.startswith("n")}
+        lines = result.stdout.splitlines()
+        owners = {int(row[1:]) for row in lines if row.startswith("p")}
+        addresses = {row[1:] for row in lines if row.startswith("n")}
         if owners != {expected_pid} or addresses != {"127.0.0.1:6767"}:
             raise ServiceError(
                 f"Expected only launchd API pid={expected_pid} on 127.0.0.1:6767; "
@@ -270,33 +265,30 @@ class Services:
 
     def start(self, timeout):
         self.preflight()
-        for kind in LABELS:
-            if not self.plist_path(kind).exists():
-                raise ServiceError(
-                    "Services are not installed. Run local-services.sh install first"
-                )
+        if any(not self.plist_path(kind).exists() for kind in LABELS):
+            raise ServiceError("Services are not installed. Run local-services.sh install first")
         if not self.job("api"):
             check_port()
         for kind, check in (("api", self.api_ready), ("host", self.host_ready)):
             self.launchctl("enable", self.target(kind))
             if not self.job(kind):
                 self.launchctl("bootstrap", self.domain, str(self.plist_path(kind)))
-            # Never kickstart -k: repeated start must preserve live streaming turns.
             wait_for(check, timeout)
         return self.status()
 
     def status(self):
-        report = {"url": BASE_URL, "logs": str(self.logs), "healthy": False, "jobs": {}}
-        for kind in LABELS:
-            report["jobs"][kind] = {
-                "installed": self.plist_path(kind).exists(),
-                "launchd": self.job(kind),
-            }
+        report = {
+            "url": BASE_URL,
+            "logs": str(self.logs),
+            "healthy": False,
+            "jobs": {
+                k: {"installed": self.plist_path(k).exists(), "launchd": self.job(k)}
+                for k in LABELS
+            },
+        }
         try:
             self.api_ready()
-            report["identity"] = "local"
-            report["host"] = self.host_ready()
-            report["healthy"] = True
+            report.update(identity="local", host=self.host_ready(), healthy=True)
         except (OSError, ValueError, ServiceError) as exc:
             report["error"] = str(exc)
         print(json.dumps(report, indent=2))
@@ -305,7 +297,6 @@ class Services:
     def stop(self):
         self.preflight()
         for kind in ("host", "api"):
-            # disable persists the explicit stop across the next login too.
             self.launchctl("disable", self.target(kind))
             if self.job(kind):
                 self.launchctl("bootout", self.target(kind))
@@ -363,9 +354,11 @@ def main():
             if args.command == "status":
                 return services.status()
             with services.lock():
-                if args.command == "start":
-                    return services.start(args.timeout)
-                getattr(services, args.command)()
+                return (
+                    services.start(args.timeout)
+                    if args.command == "start"
+                    else getattr(services, args.command)()
+                )
     except (OSError, ValueError, ServiceError, subprocess.TimeoutExpired) as exc:
         print(
             f"NativeLab: {exc}\nLogs: {REPO / '.native-lab-server/service-logs'}", file=sys.stderr

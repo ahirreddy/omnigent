@@ -38,7 +38,11 @@ struct WorkspacePanelSlots {
       let commit: (@MainActor (String) -> Void)? =
         if panel.usesHostPullRequests, let url = panel.openPullRequest,
           let open = tabRoutes?.openPullRequestCommit
-        { { open(url, $0) } } else { nil }
+        {
+          { @MainActor in open(url, $0) }
+        } else {
+          nil
+        }
       slots.pullRequestPanel = PullRequestPanelSlots.extras(
         panel, canEdit: canEdit, sandbox: pullRequestSandbox, openCommitInTab: commit, in: context)
       if panel.usesHostPullRequests, let open = tabRoutes?.openPullRequest {
@@ -111,15 +115,13 @@ struct WorkspacePanelSlots {
       showPanel: { workspace.hideDocument() }, content: viewer)
   }
   static func tab(_ document: WorkspaceDocument) -> InspectorDocumentTab {
-    let name = WorkspacePaths.name(of: document.path)
-    if case .diff = document {
-      return InspectorDocumentTab(
-        id: document.tabID, title: name, detail: "\(document.path) (changes)",
-        systemImage: "plus.forwardslash.minus")
-    }
+    let (name, isDiff) = (
+      WorkspacePaths.name(of: document.path), { if case .diff = document { true } else { false } }()
+    )
     return InspectorDocumentTab(
-      id: document.tabID, title: name, detail: document.path,
-      systemImage: FileIcons.symbol(forName: name))
+      id: document.tabID, title: name,
+      detail: isDiff ? "\(document.path) (changes)" : document.path,
+      systemImage: isDiff ? "plus.forwardslash.minus" : FileIcons.symbol(forName: name))
   }
   private var openNew: [InspectorMenuSection] {
     guard let tabRoutes else { return [] }
@@ -197,7 +199,21 @@ final class WorkspaceDownloadDestination: NativeSlot {
     host.source = workspace
     var local = actions
     #if !os(macOS)
-      local.download = { [weak host] path in host?.prepare(workspace, path: path, report: report) }
+      local.download = { [weak host] path in
+        guard let host else { return }
+        host.download?.cancel()
+        host.download = Task { [weak host] in
+          do {
+            let file = try await workspace.source.download(path)
+            guard !Task.isCancelled, let host, host.isAttachedToWindow else { return }
+            try host.exportDocument(
+              file.data, filename: WorkspaceFileExport.completeName(for: file))
+          } catch {
+            guard !Task.isCancelled else { return }
+            report((error as? WorkspaceFailure)?.message ?? String(describing: error))
+          }
+        }
+      }
     #endif
     let screen = content(local)
     host.show = { [weak host] in
@@ -212,24 +228,6 @@ final class WorkspaceDownloadDestination: NativeSlot {
     if host.contentIsAttached { host.show?() }
     return host
   }
-  #if !os(macOS)
-    private func prepare(
-      _ workspace: WorkspaceBrowserModel, path: String,
-      report: @escaping @MainActor (String) -> Void
-    ) {
-      download?.cancel()
-      download = Task { [weak self] in
-        do {
-          let file = try await workspace.source.download(path)
-          guard !Task.isCancelled, let self, isAttachedToWindow else { return }
-          try exportDocument(file.data, filename: WorkspaceFileExport.completeName(for: file))
-        } catch {
-          guard !Task.isCancelled else { return }
-          report((error as? WorkspaceFailure)?.message ?? String(describing: error))
-        }
-      }
-    }
-  #endif
 }
 final class WorkspacePanelDefaults {
   private let choices = NativeObservation()
@@ -240,26 +238,26 @@ final class WorkspacePanelDefaults {
     defaults: UserDefaults = .standard
   ) {
     var initial = true
-    choices.bind {
-      choice.value
-    } update: { selected in
-      defer { initial = false }
-      guard !initial, let selected, WorkspacePanelDefault.stored(in: defaults) != selected else {
-        return
-      }
-      defaults.set(selected.rawValue, forKey: InterfacePreferences.workspacePanelKey)
-    }
+    choices.bind(
+      { choice.value },
+      update: { selected in
+        defer { initial = false }
+        guard !initial, let selected, WorkspacePanelDefault.stored(in: defaults) != selected else {
+          return
+        }
+        defaults.set(selected.rawValue, forKey: InterfacePreferences.workspacePanelKey)
+      })
     guard workspace !== owner else { return }
     owner = workspace
     var attaching = true
-    documents.bind {
-      workspace?.document?.tabID
-    } update: { opened in
-      defer { attaching = false }
-      // Returning to a session with a retained document is not a new open request.
-      if attaching, choice.value == .collapsed { return }
-      if opened != nil, choice.value != .open { choice.value = .open }
-    }
+    documents.bind(
+      { workspace?.document?.tabID },
+      update: { opened in
+        defer { attaching = false }
+        // Returning to a session with a retained document is not a new open request.
+        if attaching, choice.value == .collapsed { return }
+        if opened != nil, choice.value != .open { choice.value = .open }
+      })
   }
   func stop() {
     owner = nil

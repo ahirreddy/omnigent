@@ -8,7 +8,6 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 struct ScheduleFields {
   @NativeValue var choice: ScheduleChoice
   var anchoredScheduling = true
@@ -93,8 +92,7 @@ struct ScheduleFields {
       })
   }
   private func visualFields(in ctx: NativeViewContext) -> NativeView {
-    let controls = vCol()
-    let activePreset = currentPickerPreset
+    let (controls, activePreset) = (vCol(), currentPickerPreset)
     let presets = PickerPreset.allCases.filter {
       anchoredScheduling || ![.interval, .custom].contains($0) || $0 == activePreset
     }
@@ -258,8 +256,9 @@ struct ScheduleFields {
     NativeValue(
       { choice.monthDays.map(String.init).joined(separator: ", ") },
       { text in
-        let days = text.split(separator: ",").compactMap { Int($0.trimmedSpaces) }
-          .filter { (1...31).contains($0) }.map { UInt16(clamping: $0) }
+        let days = text.split(separator: ",").compactMap { Int($0.trimmedSpaces) }.filter {
+          (1...31).contains($0)
+        }.map { UInt16(clamping: $0) }
         if !days.isEmpty { choice.monthDays = days }
       })
   }
@@ -320,9 +319,7 @@ struct ScheduleEndFields {
       ) { "\($0) occurrences" }
     }
   }
-  private enum EndKind: Hashable {
-    case never, until, count
-  }
+  private enum EndKind: Hashable { case never, until, count }
   private var endKind: NativeValue<EndKind> {
     NativeValue(
       {
@@ -456,9 +453,7 @@ struct AutomationTriggerCopy {
     return (trigger.target ?? "").trimmedSpaces.isEmpty
   }
 }
-private enum TriggerPanel: String, Hashable, CaseIterable {
-  case trigger, instructions
-}
+private enum TriggerPanel: String, Hashable, CaseIterable { case trigger, instructions }
 struct AutomationTriggerFields {
   @NativeValue var editor: AutomationEditorSheet
   @NativeValue var trigger: AutomationTriggerDraft
@@ -541,8 +536,7 @@ struct AutomationTriggerFields {
       ObservedContent({ HeaderKey(copy: copy, editor: editor) }, { _ in triggerHeader(in: ctx) }),
       ctx.formChoice(
         "Event", selection: event, options: template.events.map { ($0.id, $0.label) },
-        identifier: "automation-trigger-event"),
-      scopeOp, scopeRow(in: ctx), targetPair, targetHint,
+        identifier: "automation-trigger-event"), scopeOp, scopeRow(in: ctx), targetPair, targetHint,
       TriggerConditionsView(trigger: $trigger, template: template, fields: copy.fields, in: ctx),
       ContentToggle(
         template.linkBackLabel, isOn: link, identifier: "automation-trigger-link-back", in: ctx),
@@ -746,8 +740,6 @@ private final class TriggerConditionsView: NativeSlot {
           })
       })
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   private struct RowKey: Equatable {
     let field: String
     let operation: TriggerOperator
@@ -789,8 +781,7 @@ private final class TriggerConditionsView: NativeSlot {
               "Remove condition", symbol: "xmark", iconOnly: true,
               id: "automation-trigger-remove-\(id)"
             ) { trigger.value.removeCondition(id: id) }
-          ],
-          spacing: Theme.Spacing.small, alignment: .center)
+          ], spacing: Theme.Spacing.small, alignment: .center)
         return vCol(
           Theme.Spacing.extraSmall,
           [
@@ -937,7 +928,5 @@ extension AutomationEditorSheet {
   }
   private func groupHeading(_ title: String, _ note: String?, in env: NativeViewContext)
     -> NativeView
-  {
-    vCol(Theme.Spacing.extraSmall, [env.formHeading(title), note.map { env.formDetail($0) }])
-  }
+  { vCol(Theme.Spacing.extraSmall, [env.formHeading(title), note.map { env.formDetail($0) }]) }
 }

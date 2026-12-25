@@ -138,7 +138,10 @@ fn task_error(fields: &Map<String, Value>) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_tree::AgentActivity;
+    use crate::{
+        agent_tree::AgentActivity,
+        testing::{eqs, for_cases},
+    };
     fn fields(raw: &str) -> Map<String, Value> {
         serde_json::from_str(raw).unwrap()
     }
@@ -153,59 +156,38 @@ mod tests {
     fn classification_errors_and_ordering() {
         use AgentActivity as A;
         let f = fields(r#"{"last_task_error":"boom"}"#);
-        let st = child_status("conv_c", &f);
-        assert_eq!((st.activity, st.label.as_str()), (A::Failed, "Failed"));
-        assert_eq!(
-            (st.detail.as_deref(), error_message(&f)),
-            (Some("boom"), Some("boom"))
+        let (st, num, c) = (
+            child_status("conv_c", &f),
+            fields(r#"{"last_task_error":5}"#),
+            child_status("c", &fields(r#"{"current_task_status":"cancelled"}"#)),
         );
-        let num = fields(r#"{"last_task_error":5}"#);
-        assert_eq!((error_message(&num), task_error(&num)), (None, None));
-        for (raw, want) in [
-            (
-                r#"{"last_task_error":{"code":"required_terminal_exited"}}"#,
-                A::Failed,
-            ),
-            (
-                r#"{"busy":true,"pending_elicitations_count":2}"#,
-                A::NeedsYou,
-            ),
-            (
-                r#"{"busy":false,"current_task_status":"launching"}"#,
-                A::Launching,
-            ),
-            (r#"{"busy":true}"#, A::Working),
-            (
-                r#"{"busy":false,"current_task_status":"completed"}"#,
-                A::Done,
-            ),
-            (r#"{"current_task_status":"failed"}"#, A::Failed),
-            (
-                r#"{"busy":true,"last_task_error":{"message":"exit 1"}}"#,
-                A::Working,
-            ),
-            (
-                r#"{"last_task_error":{"code":"runner_disconnected","message":"gone"}}"#,
-                A::Disconnected,
-            ),
-            (r#"{"busy":false,"current_task_status":null}"#, A::Idle),
-            (r#"{"agent_name":"Codex"}"#, A::Idle),
-        ] {
-            assert_eq!(child_status("conv_c", &fields(raw)).activity, want);
-        }
-        let c = child_status("c", &fields(r#"{"current_task_status":"cancelled"}"#));
-        assert_eq!((c.activity, c.label.as_str()), (A::Other, "cancelled"));
-        let (a, b, c) = ("a".to_owned(), "b".to_owned(), "c".to_owned());
+        for_cases! { (raw, want) in {
+            (r#"{"last_task_error":{"code":"required_terminal_exited"}}"#, A::Failed);
+            (r#"{"busy":true,"pending_elicitations_count":2}"#, A::NeedsYou);
+            (r#"{"busy":false,"current_task_status":"launching"}"#, A::Launching);
+            (r#"{"busy":true}"#, A::Working);
+            (r#"{"busy":false,"current_task_status":"completed"}"#, A::Done);
+            (r#"{"current_task_status":"failed"}"#, A::Failed);
+            (r#"{"busy":true,"last_task_error":{"message":"exit 1"}}"#, A::Working);
+            (r#"{"last_task_error":{"code":"runner_disconnected","message":"gone"}}"#, A::Disconnected);
+            (r#"{"busy":false,"current_task_status":null}"#, A::Idle);
+            (r#"{"agent_name":"Codex"}"#, A::Idle);
+        } { assert_eq!(child_status("conv_c", &fields(raw)).activity, want); } }
+        let (a, b, cid) = ("a".to_owned(), "b".to_owned(), "c".to_owned());
         let (early, late, unk) = (
             fields(r#"{"created_at":10}"#),
             fields(r#"{"created_at":20}"#),
             Map::new(),
         );
-        let ord: Vec<_> = ordered([(&a, &unk), (&b, &late), (&c, &early)])
+        let ord: Vec<_> = ordered([(&a, &unk), (&b, &late), (&cid, &early)])
             .into_iter()
             .map(|(id, _)| id.as_str())
             .collect();
-        assert_eq!(ord, ["c", "b", "a"]);
+        eqs! {
+            (st.activity, st.label.as_str(), st.detail.as_deref(), error_message(&f)) => (A::Failed, "Failed", Some("boom"), Some("boom"));
+            (error_message(&num), task_error(&num), c.activity, c.label.as_str()) => (None, None, A::Other, "cancelled");
+            ord => ["c", "b", "a"];
+        }
     }
 
     #[test]
@@ -215,47 +197,24 @@ mod tests {
             "conv_c1",
             r#"{"title":"researcher:auth","task_summary":"Write tests","tool":"researcher","busy":true,"pending_elicitations_count":1,"last_message_preview":"Running","created_at":1700000000}"#,
         );
-        assert_eq!(
-            (sec.id.as_str(), sec.title.as_str()),
-            ("child-conv_c1", "researcher:auth")
-        );
-        assert_eq!(
-            (sec.summary.as_str(), sec.session_id.as_deref()),
-            ("Needs you", Some("conv_c1"))
-        );
-        for (k, want) in [
-            ("state", Some("needs_you")),
-            ("goal", Some("Write tests")),
-            ("child-name", Some("Write tests")),
-            ("activity", Some("Running")),
-            ("agent", Some("researcher")),
-            ("pending", Some("1")),
-            ("started", Some("1700000000")),
-            ("id", Some("conv_c1")),
-            ("error", None),
-            ("kind", None),
-        ] {
-            assert_eq!(detail(&sec, k), want, "{k}");
-        }
+        for_cases! { (k, want) in {
+            ("state", Some("needs_you")); ("goal", Some("Write tests")); ("child-name", Some("Write tests")); ("activity", Some("Running"));
+            ("agent", Some("researcher")); ("pending", Some("1")); ("started", Some("1700000000")); ("id", Some("conv_c1")); ("error", None); ("kind", None);
+        } { assert_eq!(detail(&sec, k), want, "{k}"); } }
         let created = cs("conv_c2", r#"{"agent_name":"Codex"}"#);
-        assert_eq!(
-            (created.title.as_str(), created.summary.as_str()),
-            ("Codex", "Idle")
+        let side = cs(
+            "conv_s",
+            r#"{"tool":"Side chat","labels":{"omnigent.wrapper":"codex-native-ui-subagent","omnigent.codex_native.agent_nickname":"Side chat"}}"#,
         );
-        assert_eq!(detail(&created, "child-name"), Some("Codex"));
-        assert_eq!(
-            (detail(&created, "state"), detail(&created, "goal")),
-            (Some("idle"), None)
-        );
-        let side_raw = r#"{"tool":"Side chat","labels":{"omnigent.wrapper":"codex-native-ui-subagent","omnigent.codex_native.agent_nickname":"Side chat"}}"#;
-        let side = cs("conv_s", side_raw);
-        assert_eq!(detail(&side, "child-name"), Some("Side chat"));
-        assert_eq!(detail(&side, "kind"), Some(SIDE_CHAT_KIND));
         let w = cs(
             "conv_w",
             r#"{"labels":{"omnigent.codex_native.agent_nickname":"Euclid"}}"#,
         );
         let odd = cs("conv_o", r#"{"labels":["Side chat"]}"#);
-        assert_eq!((detail(&w, "kind"), detail(&odd, "kind")), (None, None));
+        eqs! {
+            (sec.id.as_str(), sec.title.as_str(), sec.summary.as_str(), sec.session_id.as_deref()) => ("child-conv_c1", "researcher:auth", "Needs you", Some("conv_c1"));
+            (created.title.as_str(), created.summary.as_str(), detail(&created, "child-name"), detail(&created, "state"), detail(&created, "goal")) => ("Codex", "Idle", Some("Codex"), Some("idle"), None);
+            (detail(&side, "child-name"), detail(&side, "kind"), detail(&w, "kind"), detail(&odd, "kind")) => (Some("Side chat"), Some(SIDE_CHAT_KIND), None, None);
+        }
     }
 }

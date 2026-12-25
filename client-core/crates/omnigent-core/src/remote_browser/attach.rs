@@ -47,18 +47,12 @@ pub const CLOSE_PROTOCOL_UNSUPPORTED: u16 = 4426;
 pub const CLOSE_SERVER_ERROR: u16 = 4500;
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AttachOptions => "Options for one attach." {
-        pub mode: AttachMode => "`view` or `control` (`?mode=`).",
-        pub slice_key: Option<String> => "The session's host id, sent as `omnigent_slice_key`. Dropped after a 4400 close.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AttachOptions { pub mode: AttachMode, pub slice_key: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AttachConfig {
+        pub retry: RetryConfig, pub max_reconnects: u32, pub ping_interval_ms: u64, pub silence_timeout_ms: u64, pub input_interval_ms: u64, pub client_name: String,
     }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AttachConfig => "Tunables for [`RemoteBrowserAttach`]." {
-        pub retry: RetryConfig => "Reconnect policy.",
-        pub max_reconnects: u32 => "Consecutive failed reconnects before the attach gives up.",
-        pub ping_interval_ms: u64 => "How often to ping.",
-        pub silence_timeout_ms: u64 => "Inbound silence that ends the connection.",
-        pub input_interval_ms: u64 => "Mouse move and wheel coalescing interval.",
-        pub client_name: String => "The `client` string of the client `hello`.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct TimerToken { pub kind: TimerKind, pub id: u64 }
+    #[derive(Debug, Clone, PartialEq)] pub struct ViewportRequest { pub viewport: Viewport, pub mobile: MobileEmulation }
 }
 
 impl Default for AttachConfig {
@@ -75,35 +69,44 @@ impl Default for AttachConfig {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum TimerKind => "What a timer is for." {
-        Reconnect => "The wait before the next connection attempt.",
-        Ping => "The next `ping`.",
-        Watchdog => "The silence check.",
-        InputFlush => "The coalesced mouse flush.",
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum TimerKind { Reconnect, Ping, Watchdog, InputFlush }
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "RemoteBrowserClosedReason"))] pub enum ClosedReason {
+        TabEnded { reason: Option<TabClosedReason>, detail: String }, ServerClosed { code: u16, reason: String }
     }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct TimerToken => "Identifies one scheduled timer. A fired token the machine no longer expects is dropped." {
-        pub kind: TimerKind => "What it is for.",
-        pub id: u64 => "Unique per machine.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum AttachFailure {
+        #[error("sign in again to view this browser tab: {detail}")] AuthenticationRequired { detail: String },
+        #[error("not allowed to attach to this browser tab in {mode} mode: {detail}")] AccessDenied { detail: String, mode: AttachMode },
+        #[error("the server could not attach the browser tab: {reason}")] ServerError { reason: String },
+        #[error("no server replica could reach this browser tab's host")] WrongReplica,
+        #[error("the browser host speaks an unsupported protocol: {detail}")] ProtocolUnsupported { detail: String },
+        #[error("the browser connection broke the protocol (close {code}): {reason}")] ProtocolViolation { code: u16, reason: String },
+        #[error("lost the browser connection after {attempts} reconnect attempts: {last}")] ReconnectBudgetExhausted { last: LinkError, attempts: u32 },
+        #[error("{0}")] Unrecoverable(LinkError)
     }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "RemoteBrowserClosedReason"))] pub enum ClosedReason => "Why the attach closed without an error." {
-        TabEnded { reason: Option<TabClosedReason> => "What `tab_closed` said, when it came first.", detail: String => "The close reason.", } => "4404: the tab is gone.",
-        ServerClosed { code: u16 => "The close code.", reason: String => "The close reason.", } => "The server or host closed the attach on purpose with another code.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ConnectionState {
+        Idle, Connecting, Attached { mode: AttachMode }, Reconnecting { reason: LinkError, failures: u32, delay_ms: u64 },
+        Closed { reason: ClosedReason }, Stopped, Failed { error: AttachFailure }
     }
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum AttachFailure => "A failure that stops the attach until the caller starts it again." {
-        #[error("sign in again to view this browser tab: {detail}")] AuthenticationRequired { detail: String => "What the server or platform said." } => "Sign in again (401, an auth challenge, or 1008 \"authentication required\").",
-        #[error("not allowed to attach to this browser tab in {mode} mode: {detail}")] AccessDenied { detail: String => "What the server said.", mode: AttachMode => "The mode that was denied; a `view` attach may still work after a denied `control`.", } => "Not allowed to attach this way (403, 1008, or 4403 for a control attach).",
-        #[error("the server could not attach the browser tab: {reason}")] ServerError { reason: String => "The close reason." } => "4500: the server's relay failed.",
-        #[error("no server replica could reach this browser tab's host")] WrongReplica => "4400 again after redialling without the slice key.",
-        #[error("the browser host speaks an unsupported protocol: {detail}")] ProtocolUnsupported { detail: String => "Detail." } => "4426, or a host `hello` with another protocol version.",
-        #[error("the browser connection broke the protocol (close {code}): {reason}")] ProtocolViolation { code: u16 => "The close code.", reason: String => "The close reason.", } => "1002 or 1009: one side broke the protocol.",
-        #[error("lost the browser connection after {attempts} reconnect attempts: {last}")] ReconnectBudgetExhausted { last: LinkError => "Why the last attempt ended.", attempts: u32 => "Attempts made.", } => "The reconnect budget ran out.",
-        #[error("{0}")] Unrecoverable(LinkError) => "A failure retrying cannot fix.",
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum InputKind { Mouse, Key, Ime, Nav, Resize, DialogReply, Control, Settings, Still, Edit, Touch, MobileEmulation }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum DropReason { NotAttached, ReadOnly, NotInControl, Unsupported }
+    #[derive(Debug, Clone, PartialEq)] pub enum Notice {
+        ChromeNotice(String), UnknownMessage { message_type: String }, MalformedMessage(MessageError), MalformedFrame(HeaderError),
+        UnknownMediaKind { kind: u8 }, VideoDropped(VideoDrop), HostError(HostError), InputDropped { input: InputKind, reason: DropReason }, InvalidInput(InputError)
+    }
+    #[derive(Debug, Clone, PartialEq)] pub enum AttachInput {
+        ChromeTab(ChromeTabAction), Start, Stop, Foreground, SetVisible { visible: bool }, RequestKeyframe { reason: KeyframeReason },
+        RequestStill { kind: StillKind }, Mouse(MouseEvent), Key(KeyEvent), Ime(ImeEvent), Nav(NavCommand), Resize(Viewport),
+        SetViewport(Option<ViewportRequest>), Edit(EditCommand), Touch(TouchEvent), DialogReply(DialogReply), TakeControl, ReleaseControl,
+        UpdateSettings(SettingsUpdate), ConnectFailed { attempt: AttemptId, error: TransportError }, Opened { attempt: AttemptId },
+        Message { attempt: AttemptId, message: SocketMessage }, Ended { attempt: AttemptId, end: SocketEnd },
+        SendFailed { attempt: AttemptId, error: TransportError }, TimerFired { token: TimerToken }
+    }
+    #[derive(Debug, Clone, PartialEq)] pub enum AttachOutput {
+        Connect { attempt: AttemptId, options: AttachOptions }, Send { attempt: AttemptId, message: SocketMessage },
+        Close { attempt: AttemptId, code: u16, reason: String }, ScheduleTimer { token: TimerToken, delay_ms: u64 },
+        CancelTimer { token: TimerToken }, ConnectionChanged { state: ConnectionState }, TabChanged, Video(VideoFrame),
+        ChromeFrame { width: u32, height: u32, jpeg: Vec<u8> }, Still { kind: StillKind, pts_us: u64, jpeg: Vec<u8> },
+        Clipboard { op: EditOp, text: String }, TabEnded { reason: Option<TabClosedReason> }, Notice(Notice)
     }
 }
 
@@ -116,150 +119,24 @@ impl AttachFailure {
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ConnectionState => "The connection's user-visible state." {
-        Idle => "Never started.",
-        Connecting => "The first attempt since `Start` is in flight.",
-        Attached { mode: AttachMode => "The authoritative mode." } => "The host's `hello` arrived.",
-        Reconnecting { reason: LinkError => "Why the last attempt ended.", failures: u32 => "Consecutive failed attempts.", delay_ms: u64 => "The wait before the next attempt, in ms.", } => "The connection was lost; another attempt is pending or in flight.",
-        Closed { reason: ClosedReason => "Why." } => "Ended on purpose; nothing reconnects until the caller starts again.",
-        Stopped => "The caller detached.",
-        Failed { error: AttachFailure => "The failure." } => "A failure.",
-    }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum InputKind => "Which input was dropped." {
-        Mouse => "A mouse button or leave event.",
-        Key => "A key event.",
-        Ime => "An IME event.",
-        Nav => "A navigation command.",
-        Resize => "A resize.",
-        DialogReply => "A dialog reply.",
-        Control => "Take or release control.",
-        Settings => "Settings.",
-        Still => "A still request.",
-        Edit => "An edit command (v1.1).",
-        Touch => "A touch event (v1.1).",
-        MobileEmulation => "Mobile emulation (v1.1).",
-    }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum DropReason => "Why input was not sent." {
-        NotAttached => "Not attached; input is never buffered for a later connection.",
-        ReadOnly => "A view-mode attach.",
-        NotInControl => "Another connection, or the agent, holds control.",
-        Unsupported => "The host does not announce the protocol v1.1 feature this needs.",
-    }
-}
-
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq)] pub struct ViewportRequest => "The viewport the client wants while it holds control (v1.1)." {
-        pub viewport: Viewport => "The viewport.",
-        pub mobile: MobileEmulation => "Mobile emulation.",
+    #[derive(Debug, Clone)] struct Attempt { id: AttemptId, opened_at_ms: Option<u64>, hello: bool, last_inbound_ms: u64, chrome_sequence: Option<u64> }
+    /// Pure state machine for one remote browser attach. See the [module docs](self).
+    #[allow(clippy::struct_excessive_bools, reason = "independent connection flags, each with its own transitions")]
+    #[derive(Debug, Clone)] pub struct RemoteBrowserAttach<J> {
+        config: AttachConfig, options: AttachOptions, keyless: bool, jitter: J, next_attempt: u64,
+        next_timer: u64, retry: Retry, state: ConnectionState, attempt: Option<Attempt>,
+        reconnect_timer: Option<TimerToken>, ping_timer: Option<TimerToken>,
+        watchdog_timer: Option<TimerToken>, input_timer: Option<TimerToken>, next_nonce: u64,
+        tab: TabState, chrome: Option<ChromeState>, video: VideoTrack, coalescer: InputCoalescer,
+        visible: bool, wants_control: bool, take_awaiting_hello: bool, stats_wanted: bool,
+        desired_viewport: Option<ViewportRequest>, sent_viewport: Option<ResizeRequest>,
+        restore_viewport: Option<Viewport>, mobile_unsupported_reported: bool,
     }
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq)] pub enum Notice => "Something worth showing or logging that does not change the connection." {
-        ChromeNotice(String) => "The Chrome runner declined a viewer action.",
-        UnknownMessage { message_type: String => "Its `type`." } => "A message type this client does not know.",
-        MalformedMessage(MessageError) => "A text frame that could not be decoded.",
-        MalformedFrame(HeaderError) => "A binary frame that could not be decoded.",
-        UnknownMediaKind { kind: u8 => "The kind." } => "A binary kind this client does not know (acked and ignored).",
-        VideoDropped(VideoDrop) => "A video frame that was not delivered.",
-        HostError(HostError) => "The host reported an error.",
-        InputDropped { input: InputKind => "What.", reason: DropReason => "Why." } => "Input that was not sent.",
-        InvalidInput(InputError) => "Input that breaks the protocol, rejected before sending.",
-    }
-    #[derive(Debug, Clone, PartialEq)] pub enum AttachInput => "Inputs to [`RemoteBrowserAttach::handle`]." {
-        ChromeTab(ChromeTabAction) => "Act on a page of the session's Chrome browser.",
-        Start => "Attach, or reattach after `Closed`, `Stopped` or `Failed`, with a fresh reconnect budget.",
-        Stop => "Detach and close the socket.",
-        Foreground => "The app became visible: a pending reconnect dials now, an exhausted budget starts over.",
-        SetVisible { visible: bool => "Shown." } => "The local tab was shown or hidden.",
-        RequestKeyframe { reason: KeyframeReason => "Why." } => "The renderer needs an IDR.",
-        RequestStill { kind: StillKind => "Which." } => "Ask for one JPEG.",
-        Mouse(MouseEvent) => "Mouse input.",
-        Key(KeyEvent) => "Key input (already resolved to DOM `code` and `key`).",
-        Ime(ImeEvent) => "IME input.",
-        Nav(NavCommand) => "Navigation.",
-        Resize(Viewport) => "\"Fit to window\": a v1, tab-scoped resize.",
-        SetViewport(Option<ViewportRequest>) => "The viewport this client wants while it holds control; `None` is the agent's (v1.1).",
-        Edit(EditCommand) => "An edit command (v1.1).",
-        Touch(TouchEvent) => "A touch point (v1.1).",
-        DialogReply(DialogReply) => "Answer a JS dialog.",
-        TakeControl => "Take control.",
-        ReleaseControl => "Hand control back to the agent.",
-        UpdateSettings(SettingsUpdate) => "Change settings.",
-        ConnectFailed { attempt: AttemptId => "The attempt.", error: TransportError => "The host's error.", } => "[`crate::realtime::WebSocketTransport::connect`] resolved `Err`.",
-        Opened { attempt: AttemptId => "The attempt." } => "[`crate::realtime::MessageSink::opened`].",
-        Message { attempt: AttemptId => "The attempt.", message: SocketMessage => "The frame.", } => "[`crate::realtime::MessageSink::message`].",
-        Ended { attempt: AttemptId => "The attempt.", end: SocketEnd => "How it ended.", } => "[`crate::realtime::MessageSink::ended`].",
-        SendFailed { attempt: AttemptId => "The attempt.", error: TransportError => "The host's error.", } => "Sending an [`AttachOutput::Send`] failed.",
-        TimerFired { token: TimerToken => "Its token." } => "A timer fired.",
-    }
-    #[derive(Debug, Clone, PartialEq)] pub enum AttachOutput => "Work for the driver, in execution order." {
-        Connect { attempt: AttemptId => "The new attempt.", options: AttachOptions => "The options; the slice key is dropped after a 4400 close.", } => "Build the upgrade request with these options (fresh credentials) and connect it.",
-        Send { attempt: AttemptId => "The attempt.", message: SocketMessage => "The frame.", } => "Send `message` on `attempt`'s socket. Report a failure with [`AttachInput::SendFailed`].",
-        Close { attempt: AttemptId => "The attempt.", code: u16 => "The close code.", reason: String => "The close reason.", } => "Close `attempt`'s socket, or cancel its handshake.",
-        ScheduleTimer { token: TimerToken => "The token.", delay_ms: u64 => "Delay from the current `now_ms`.", } => "Deliver [`AttachInput::TimerFired`] after `delay_ms`.",
-        CancelTimer { token: TimerToken => "The token." } => "The timer is no longer needed.",
-        ConnectionChanged { state: ConnectionState => "The new state." } => "The connection state changed ([`RemoteBrowserAttach::connection`]).",
-        TabChanged => "The tab state changed ([`RemoteBrowserAttach::tab`]).",
-        Video(VideoFrame) => "A video frame for the decoder.",
-        ChromeFrame { width: u32 => "Page width.", height: u32 => "Page height.", jpeg: Vec<u8> => "JPEG image, potentially at a higher pixel density.", } => "An independent Chrome frame. Dimensions describe the page in CSS pixels.",
-        Still { kind: StillKind => "Still or thumbnail.", pts_us: u64 => "Host capture time, µs.", jpeg: Vec<u8> => "The JPEG.", } => "A JPEG.",
-        Clipboard { op: EditOp => "`Copy` or `Cut`.", text: String => "The text.", } => "Text the page copied or cut (v1.1), for the local pasteboard.",
-        TabEnded { reason: Option<TabClosedReason> => "What `tab_closed` said, when it came first." } => "The tab ended (4404). Sent once, after `ConnectionChanged` to `Closed`.",
-        Notice(Notice) => "Something to show or log.",
-    }
-}
-
-#[derive(Debug, Clone)]
-struct Attempt {
-    id: AttemptId,
-    opened_at_ms: Option<u64>,
-    hello: bool,
-    last_inbound_ms: u64,
-    chrome_sequence: Option<u64>,
-}
-
-enum Loss {
-    Retry(LinkError),
-    Fail(AttachFailure),
-    Close(ClosedReason),
-    Keyless(LinkError),
-}
-
-/// Pure state machine for one remote browser attach. See the [module docs](self).
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent connection flags, each with its own transitions"
-)]
-#[derive(Debug, Clone)]
-pub struct RemoteBrowserAttach<J> {
-    config: AttachConfig,
-    options: AttachOptions,
-    keyless: bool,
-    jitter: J,
-    next_attempt: u64,
-    next_timer: u64,
-    retry: Retry,
-    state: ConnectionState,
-    attempt: Option<Attempt>,
-    reconnect_timer: Option<TimerToken>,
-    ping_timer: Option<TimerToken>,
-    watchdog_timer: Option<TimerToken>,
-    input_timer: Option<TimerToken>,
-    next_nonce: u64,
-    tab: TabState,
-    chrome: Option<ChromeState>,
-    video: VideoTrack,
-    coalescer: InputCoalescer,
-    visible: bool,
-    wants_control: bool,
-    take_awaiting_hello: bool,
-    stats_wanted: bool,
-    desired_viewport: Option<ViewportRequest>,
-    sent_viewport: Option<ResizeRequest>,
-    restore_viewport: Option<Viewport>,
-    mobile_unsupported_reported: bool,
+    enum Loss { Retry(LinkError), Fail(AttachFailure), Close(ClosedReason), Keyless(LinkError) }
 }
 
 impl<J: JitterSource> RemoteBrowserAttach<J> {
@@ -356,39 +233,34 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
             AttachInput::TakeControl => self.take_control(&mut out),
             AttachInput::ReleaseControl => self.release_control(now_ms, &mut out),
             AttachInput::UpdateSettings(update) => self.update_settings(update, &mut out),
-            AttachInput::ConnectFailed { attempt, error } => {
-                if self.is_current(attempt) {
-                    let loss = connection_loss(ConnectionFailure::Transport(error));
-                    self.lose(now_ms, loss, false, &mut out);
-                }
+            AttachInput::ConnectFailed { attempt, error } if self.is_current(attempt) => {
+                self.lose(
+                    now_ms,
+                    connection_loss(ConnectionFailure::Transport(error)),
+                    false,
+                    &mut out,
+                );
             }
-            AttachInput::Opened { attempt } => {
-                if self.is_current(attempt) {
-                    self.opened(now_ms, &mut out);
-                }
+            AttachInput::Opened { attempt } if self.is_current(attempt) => {
+                self.opened(now_ms, &mut out);
             }
-            AttachInput::Message { attempt, message } => {
-                if self.is_current(attempt) {
-                    self.message(now_ms, message, &mut out);
-                }
+            AttachInput::Message { attempt, message } if self.is_current(attempt) => {
+                self.message(now_ms, message, &mut out);
             }
-            AttachInput::Ended { attempt, end } => {
-                if self.is_current(attempt) {
-                    let loss = self.classify_end(end);
-                    self.lose(now_ms, loss, false, &mut out);
-                }
+            AttachInput::Ended { attempt, end } if self.is_current(attempt) => {
+                let loss = self.classify_end(end);
+                self.lose(now_ms, loss, false, &mut out);
             }
-            AttachInput::SendFailed { attempt, error } => {
-                if self.is_current(attempt) {
-                    self.lose(
-                        now_ms,
-                        Loss::Retry(LinkError::SendFailed(error)),
-                        true,
-                        &mut out,
-                    );
-                }
+            AttachInput::SendFailed { attempt, error } if self.is_current(attempt) => {
+                self.lose(
+                    now_ms,
+                    Loss::Retry(LinkError::SendFailed(error)),
+                    true,
+                    &mut out,
+                );
             }
             AttachInput::TimerFired { token } => self.timer(now_ms, token, &mut out),
+            _ => {}
         }
         out
     }
@@ -604,11 +476,7 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
             AttachInput::Resize(viewport) => (
                 InputKind::Resize,
                 validate_viewport(&viewport),
-                ClientMessage::Resize(ResizeRequest {
-                    viewport,
-                    scope: None,
-                    mobile: None,
-                }),
+                ClientMessage::Resize(plain_resize(viewport)),
             ),
             AttachInput::Edit(command) => {
                 if !self.feature_or_drop(features::EDIT, InputKind::Edit, out) {
@@ -803,16 +671,23 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
         }
     }
 
+    fn contract_violation(&mut self, now_ms: u64, message: &str, out: &mut Vec<AttachOutput>) {
+        let loss = Loss::Fail(AttachFailure::Unrecoverable(LinkError::HostContract {
+            message: message.to_owned(),
+        }));
+        self.lose(now_ms, loss, true, out);
+    }
+
     fn opened(&mut self, now_ms: u64, out: &mut Vec<AttachOutput>) {
         let Some(attempt) = self.attempt.as_mut() else {
             return;
         };
         if attempt.opened_at_ms.is_some() {
-            let loss = Loss::Fail(AttachFailure::Unrecoverable(LinkError::HostContract {
-                message: "opened was reported twice for one socket".to_owned(),
-            }));
-            self.lose(now_ms, loss, true, out);
-            return;
+            return self.contract_violation(
+                now_ms,
+                "opened was reported twice for one socket",
+                out,
+            );
         }
         attempt.opened_at_ms = Some(now_ms);
         attempt.last_inbound_ms = now_ms;
@@ -831,14 +706,10 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
         let hello = ClientMessage::Hello(ClientHello {
             protocol: PROTOCOL_VERSION,
             client: self.config.client_name.clone(),
-            decoders: vec!["h264".to_owned(), "jpeg".to_owned()],
+            decoders: vec!["h264".into(), "jpeg".into()],
             mode: self.options.mode.clone(),
             visible: self.visible,
-            // The v1.1 reports this client shows (design doc section 16.6).
-            features: vec![
-                features::SELECTION.to_owned(),
-                features::SCROLL_METRICS.to_owned(),
-            ],
+            features: vec![features::SELECTION.into(), features::SCROLL_METRICS.into()],
         });
         send(id, &hello, out);
         self.watchdog_timer =
@@ -851,11 +722,11 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
             return;
         };
         if attempt.opened_at_ms.is_none() {
-            let loss = Loss::Fail(AttachFailure::Unrecoverable(LinkError::HostContract {
-                message: "a message arrived before the socket opened".to_owned(),
-            }));
-            self.lose(now_ms, loss, true, out);
-            return;
+            return self.contract_violation(
+                now_ms,
+                "a message arrived before the socket opened",
+                out,
+            );
         }
         let id = attempt.id;
         if self.chrome.is_some() {
@@ -942,12 +813,7 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
         self.cancel_connection_timers(out);
         let detail =
             format!("the host offered protocol {version}, this client speaks {PROTOCOL_VERSION}");
-        self.set_state(
-            ConnectionState::Failed {
-                error: AttachFailure::ProtocolUnsupported { detail },
-            },
-            out,
-        );
+        self.fail(AttachFailure::ProtocolUnsupported { detail }, out);
     }
 
     fn on_hello(&mut self, attempt: AttemptId, mode: AttachMode, out: &mut Vec<AttachOutput>) {
@@ -975,11 +841,14 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
             self.wants_control = false;
         }
         if self.stats_wanted {
-            let update = SettingsUpdate {
-                stats: Some(true),
-                ..SettingsUpdate::default()
-            };
-            send(attempt, &ClientMessage::Settings(update), out);
+            send(
+                attempt,
+                &ClientMessage::Settings(SettingsUpdate {
+                    stats: Some(true),
+                    ..SettingsUpdate::default()
+                }),
+                out,
+            );
         }
     }
 
@@ -1080,23 +949,25 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
     }
 
     fn classify_end(&self, end: SocketEnd) -> Loss {
+        use AttachFailure as F;
         match end {
             SocketEnd::Closed { code, reason } => self.classify_close(code, reason),
-            SocketEnd::HandshakeRejected { status } => match status {
-                401 => Loss::Fail(AttachFailure::AuthenticationRequired {
-                    detail: "the server answered the attach with HTTP 401".to_owned(),
-                }),
-                403 => Loss::Fail(AttachFailure::AccessDenied {
-                    detail: "the server answered the attach with HTTP 403".to_owned(),
-                    mode: self.options.mode.clone(),
-                }),
-                status => Loss::Retry(LinkError::HttpStatus { status }),
-            },
+            SocketEnd::HandshakeRejected { status: 401 } => Loss::Fail(F::AuthenticationRequired {
+                detail: "the server answered the attach with HTTP 401".into(),
+            }),
+            SocketEnd::HandshakeRejected { status: 403 } => Loss::Fail(F::AccessDenied {
+                detail: "the server answered the attach with HTTP 403".into(),
+                mode: self.options.mode.clone(),
+            }),
+            SocketEnd::HandshakeRejected { status } => {
+                Loss::Retry(LinkError::HttpStatus { status })
+            }
             SocketEnd::Failed(failure) => connection_loss(failure),
         }
     }
 
     fn classify_close(&self, code: u16, reason: String) -> Loss {
+        use AttachFailure as F;
         if self.chrome.is_some()
             && let Some(loss) = self.chrome_close(code, &reason)
         {
@@ -1107,33 +978,25 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
                 reason: self.tab.closed.clone(),
                 detail: reason,
             }),
-            CLOSE_SERVER_ERROR => Loss::Fail(AttachFailure::ServerError { reason }),
-            CLOSE_WRONG_REPLICA => {
-                if self.options.slice_key.is_some() && !self.keyless {
-                    Loss::Keyless(LinkError::SocketClosed { code, reason })
-                } else {
-                    Loss::Fail(AttachFailure::WrongReplica)
-                }
+            CLOSE_SERVER_ERROR => Loss::Fail(F::ServerError { reason }),
+            CLOSE_WRONG_REPLICA if self.options.slice_key.is_some() && !self.keyless => {
+                Loss::Keyless(LinkError::SocketClosed { code, reason })
             }
-            CLOSE_POLICY_VIOLATION => {
-                if reason == "authentication required" {
-                    Loss::Fail(AttachFailure::AuthenticationRequired { detail: reason })
-                } else {
-                    Loss::Fail(AttachFailure::AccessDenied {
-                        detail: reason,
-                        mode: self.options.mode.clone(),
-                    })
-                }
+            CLOSE_WRONG_REPLICA => Loss::Fail(F::WrongReplica),
+            CLOSE_POLICY_VIOLATION if reason == "authentication required" => {
+                Loss::Fail(F::AuthenticationRequired { detail: reason })
             }
-            CLOSE_CONTROL_NOT_PERMITTED => Loss::Fail(AttachFailure::AccessDenied {
+            CLOSE_POLICY_VIOLATION => Loss::Fail(F::AccessDenied {
+                detail: reason,
+                mode: self.options.mode.clone(),
+            }),
+            CLOSE_CONTROL_NOT_PERMITTED => Loss::Fail(F::AccessDenied {
                 detail: reason,
                 mode: AttachMode::Control,
             }),
-            CLOSE_PROTOCOL_UNSUPPORTED => {
-                Loss::Fail(AttachFailure::ProtocolUnsupported { detail: reason })
-            }
+            CLOSE_PROTOCOL_UNSUPPORTED => Loss::Fail(F::ProtocolUnsupported { detail: reason }),
             CLOSE_PROTOCOL_ERROR | CLOSE_TOO_BIG => {
-                Loss::Fail(AttachFailure::ProtocolViolation { code, reason })
+                Loss::Fail(F::ProtocolViolation { code, reason })
             }
             code if is_transport_close(code) || code == CLOSE_TRY_AGAIN_LATER => {
                 Loss::Retry(LinkError::SocketClosed { code, reason })
@@ -1181,7 +1044,7 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
             .end_attempt(close.then_some("client reconnecting"), out)
             .map(|opened_at| now_ms.saturating_sub(opened_at));
         let error = match loss {
-            Loss::Fail(error) => return self.set_state(ConnectionState::Failed { error }, out),
+            Loss::Fail(error) => return self.fail(error, out),
             Loss::Close(reason) => {
                 let ended = match &reason {
                     ClosedReason::TabEnded { reason, .. } => Some(reason.clone()),
@@ -1208,19 +1071,12 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
             Loss::Retry(error) => error,
         };
         match self.retry.after_loss(&error, live_for_ms, &mut self.jitter) {
-            RetryDecision::GiveUp => self.set_state(
-                ConnectionState::Failed {
-                    error: AttachFailure::Unrecoverable(error),
-                },
-                out,
-            ),
+            RetryDecision::GiveUp => self.fail(AttachFailure::Unrecoverable(error), out),
             RetryDecision::Reconnect { failures, .. } if failures > self.config.max_reconnects => {
-                self.set_state(
-                    ConnectionState::Failed {
-                        error: AttachFailure::ReconnectBudgetExhausted {
-                            last: error,
-                            attempts: failures - 1,
-                        },
+                self.fail(
+                    AttachFailure::ReconnectBudgetExhausted {
+                        last: error,
+                        attempts: failures - 1,
                     },
                     out,
                 );
@@ -1241,6 +1097,10 @@ impl<J: JitterSource> RemoteBrowserAttach<J> {
                 }
             }
         }
+    }
+
+    fn fail(&mut self, error: AttachFailure, out: &mut Vec<AttachOutput>) {
+        self.set_state(ConnectionState::Failed { error }, out);
     }
 
     fn set_state(&mut self, state: ConnectionState, out: &mut Vec<AttachOutput>) {

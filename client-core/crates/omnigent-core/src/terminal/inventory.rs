@@ -11,33 +11,14 @@ use crate::macros::{pub_enums, pub_structs};
 pub const ACTIVITY_WINDOW_MS: u64 = 1_500;
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TerminalStatus => "The badge a terminal row shows." {
-        Active => "Running, with output in the last [`ACTIVITY_WINDOW_MS`].",
-        Idle => "Running and quiet.",
-        Exited => "The runner reports the tmux session is not running.",
-        Unknown => "The runner did not say whether it is running.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TerminalStatus { Active, Idle, Exited, Unknown }
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum InventoryError { #[error("terminal resource in session.resource.created is malformed: {message}")] MalformedResource { message: String } }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalRow => "One row of the list." {
-        pub resource: TerminalResource => "The terminal.",
-        pub status: TerminalStatus => "Its badge.",
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum InventoryError => "Why a stream event could not be applied." {
-        #[error("terminal resource in session.resource.created is malformed: {message}")] MalformedResource { message: String => "The decoder's message." } => "A `session.resource.created` event for a terminal whose resource is malformed.",
-    }
-}
-
-/// The terminals of one session. See the [module docs](self).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TerminalInventory {
-    session_id: String,
-    terminals: Vec<TerminalResource>,
-    activity: BTreeMap<String, u64>,
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalRow { pub resource: TerminalResource, pub status: TerminalStatus }
+    /// The terminals of one session. See the [module docs](self).
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalInventory { session_id: String, terminals: Vec<TerminalResource>, activity: BTreeMap<String, u64> }
 }
 
 impl TerminalInventory {
@@ -203,14 +184,17 @@ impl TerminalInventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{eqs, for_cases};
     use serde_json::json;
     fn terminal(id: &str, running: Option<bool>) -> TerminalResource {
         let mut meta = serde_json::Map::new();
         if let Some(r) = running {
             meta.insert("running".into(), json!(r));
         }
-        let v = json!({"id": id, "type": "terminal", "session_id": "conv_1", "metadata": meta});
-        TerminalResource::decode(v).unwrap()
+        TerminalResource::decode(
+            json!({"id": id, "type": "terminal", "session_id": "conv_1", "metadata": meta}),
+        )
+        .unwrap()
     }
     fn ev(raw: &str) -> ServerStreamEvent {
         serde_json::from_str(raw).unwrap()
@@ -218,63 +202,51 @@ mod tests {
 
     #[test]
     fn events_pulses_filtering_and_snapshot_badges() {
-        assert_eq!(TerminalInventory::new("conv_a").session_id(), "conv_a");
         let mut inv = TerminalInventory::new("conv_1");
         inv.apply_snapshot(vec![terminal("terminal_claude_main", Some(true))]);
         let created = ev(
             r#"{"type":"session.resource.created","resource":{"id":"terminal_zsh_u-1","type":"terminal","session_id":"conv_1","name":"zsh:u-1","metadata":{"running":true}}}"#,
         );
-        assert_eq!(inv.apply_event(&created, 0), Ok(true));
-        assert_eq!(inv.apply_event(&created, 0), Ok(true));
-        assert_eq!((inv.terminals().len(), inv.user_shells(0).len()), (2, 1));
         let pulse = ev(
             r#"{"type":"session.terminal.activity","session_id":"conv_1","terminal_id":"terminal_zsh_u-1"}"#,
         );
-        assert_eq!(inv.apply_event(&pulse, 10_000), Ok(true));
-        let shell = inv.get("terminal_zsh_u-1").unwrap().clone();
-        assert_eq!(inv.status(&shell, 10_000), TerminalStatus::Active);
-        assert_eq!(inv.next_activity_expiry(10_000), Some(11_500));
-        assert_eq!(inv.status(&shell, 11_500), TerminalStatus::Idle);
-        assert_eq!(inv.next_activity_expiry(11_500), None);
         let del = ev(
             r#"{"type":"session.resource.deleted","resource_id":"terminal_zsh_u-1","resource_type":"terminal","session_id":"conv_1"}"#,
         );
-        assert_eq!(inv.apply_event(&del, 0), Ok(true));
-        assert_eq!(
-            (inv.terminals().len(), inv.apply_event(&del, 0)),
-            (1, Ok(false))
-        );
-        let mut filt = TerminalInventory::new("conv_1");
-        for raw in [
-            r#"{"type":"session.resource.created","resource":{"id":"f1","type":"file"}}"#,
-            r#"{"type":"session.resource.created","resource":{"id":"t1","type":"terminal","session_id":"conv_2"}}"#,
-            r#"{"type":"session.resource.deleted","resource_id":"t1","resource_type":"environment"}"#,
-            r#"{"type":"session.terminal.activity","session_id":"conv_2","terminal_id":"t1"}"#,
-            r#"{"type":"session.heartbeat"}"#,
-        ] {
-            assert_eq!(filt.apply_event(&ev(raw), 0), Ok(false));
+        eqs! {
+            TerminalInventory::new("conv_a").session_id() => "conv_a";
+            inv.apply_event(&created, 0) => Ok(true); inv.apply_event(&created, 0) => Ok(true);
+            (inv.terminals().len(), inv.user_shells(0).len()) => (2, 1);
+            inv.apply_event(&pulse, 10_000) => Ok(true);
         }
-        assert_eq!(filt.terminals(), []);
-        let bad =
-            ev(r#"{"type":"session.resource.created","resource":{"id":"a/b","type":"terminal"}}"#);
-        assert!(filt.apply_event(&bad, 0).is_err());
+        let shell = inv.get("terminal_zsh_u-1").unwrap().clone();
+        eqs! {
+            (inv.status(&shell, 10_000), inv.next_activity_expiry(10_000)) => (TerminalStatus::Active, Some(11_500));
+            (inv.status(&shell, 11_500), inv.next_activity_expiry(11_500)) => (TerminalStatus::Idle, None);
+            inv.apply_event(&del, 0) => Ok(true); (inv.terminals().len(), inv.apply_event(&del, 0)) => (1, Ok(false));
+        }
+        let mut filt = TerminalInventory::new("conv_1");
+        for_cases! { raw in {
+            r#"{"type":"session.resource.created","resource":{"id":"f1","type":"file"}}"#;
+            r#"{"type":"session.resource.created","resource":{"id":"t1","type":"terminal","session_id":"conv_2"}}"#;
+            r#"{"type":"session.resource.deleted","resource_id":"t1","resource_type":"environment"}"#;
+            r#"{"type":"session.terminal.activity","session_id":"conv_2","terminal_id":"t1"}"#;
+            r#"{"type":"session.heartbeat"}"#;
+        } { assert_eq!(filt.apply_event(&ev(raw), 0), Ok(false)); }}
+        assert!(filt.terminals().is_empty() && filt.apply_event(&ev(r#"{"type":"session.resource.created","resource":{"id":"a/b","type":"terminal"}}"#), 0).is_err());
         filt.apply_snapshot(vec![
             terminal("t1", Some(false)),
             terminal("t2", None),
             terminal("t2", Some(true)),
         ]);
         let rows = filt.rows(0);
-        assert_eq!(
-            (rows.len(), rows[0].status, rows[1].status),
-            (2, TerminalStatus::Exited, TerminalStatus::Idle)
-        );
-        let act = ev(r#"{"type":"session.terminal.activity","terminal_id":"t1"}"#);
-        filt.apply_event(&act, 0).unwrap();
-        assert_eq!(filt.rows(0)[0].status, TerminalStatus::Exited);
+        filt.apply_event(
+            &ev(r#"{"type":"session.terminal.activity","terminal_id":"t1"}"#),
+            0,
+        )
+        .unwrap();
+        eqs! { (rows.len(), rows[0].status, rows[1].status, filt.rows(0)[0].status) => (2, TerminalStatus::Exited, TerminalStatus::Idle, TerminalStatus::Exited); }
         filt.apply_snapshot(vec![terminal("t2", None)]);
-        assert_eq!(
-            (filt.rows(0)[0].status, filt.next_activity_expiry(0)),
-            (TerminalStatus::Unknown, None)
-        );
+        eqs! { (filt.rows(0)[0].status, filt.next_activity_expiry(0)) => (TerminalStatus::Unknown, None); }
     }
 }

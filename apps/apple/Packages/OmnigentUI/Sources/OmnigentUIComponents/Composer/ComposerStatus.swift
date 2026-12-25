@@ -11,40 +11,37 @@ import UniformTypeIdentifiers
 #else
   import UIKit
 #endif
-
 final class ComposerMenuBindings {
   private(set) var current = ComposerActions(send: {})
   func update(_ actions: ComposerActions) { current = actions }
-
-  private func relay(_ path: KeyPath<ComposerActions, (@MainActor () -> Void)?>)
-    -> (@MainActor () -> Void)?
-  {
+  private func relay(_ path: KeyPath<ComposerActions, (@MainActor () -> Void)?>) -> (
+    @MainActor () -> Void
+  )? {
     guard current[keyPath: path] != nil else { return nil }
     return { [weak self] in self?.current[keyPath: path]?() }
   }
-
-  private func relay<Arg>(_ path: KeyPath<ComposerActions, (@MainActor (Arg) -> Void)?>)
-    -> (@MainActor (Arg) -> Void)?
-  {
+  private func relay<Arg>(_ path: KeyPath<ComposerActions, (@MainActor (Arg) -> Void)?>) -> (
+    @MainActor (Arg) -> Void
+  )? {
     guard current[keyPath: path] != nil else { return nil }
     return { [weak self] arg in self?.current[keyPath: path]?(arg) }
   }
-
   var forwarded: ComposerActions {
     var result = ComposerActions(send: {})
-    result.selectAgent = relay(\.selectAgent)
-    result.selectModel = relay(\.selectModel)
-    result.selectEffort = relay(\.selectEffort)
-    result.extras.createAgent = relay(\.extras.createAgent)
-    result.extras.importAgentBundle = relay(\.extras.importAgentBundle)
-    result.extras.setSmartRouting = relay(\.extras.setSmartRouting)
-    result.extras.selectHost = relay(\.extras.selectHost)
-    result.extras.connectHost = relay(\.extras.connectHost)
-    result.extras.isPlanOn = current.extras.isPlanOn
-    result.extras.togglePlan = relay(\.extras.togglePlan)
+    (result.selectAgent, result.selectModel, result.selectEffort) = (
+      relay(\.selectAgent), relay(\.selectModel), relay(\.selectEffort)
+    )
+    (
+      result.extras.createAgent, result.extras.importAgentBundle, result.extras.setSmartRouting,
+      result.extras.selectHost, result.extras.connectHost, result.extras.isPlanOn,
+      result.extras.togglePlan
+    ) = (
+      relay(\.extras.createAgent), relay(\.extras.importAgentBundle),
+      relay(\.extras.setSmartRouting), relay(\.extras.selectHost), relay(\.extras.connectHost),
+      current.extras.isPlanOn, relay(\.extras.togglePlan)
+    )
     return result
   }
-
   struct Options: Equatable {
     let agent: Bool
     let model: Bool
@@ -56,7 +53,6 @@ final class ComposerMenuBindings {
     let connect: Bool
     let plan: Bool
     let canTogglePlan: Bool
-
     init(_ actions: ComposerActions) {
       (agent, model, effort, create, bundle) = (
         actions.selectAgent != nil, actions.selectModel != nil, actions.selectEffort != nil,
@@ -64,13 +60,11 @@ final class ComposerMenuBindings {
       )
       (routing, host, connect, plan, canTogglePlan) = (
         actions.extras.setSmartRouting != nil, actions.extras.selectHost != nil,
-        actions.extras.connectHost != nil, actions.extras.isPlanOn,
-        actions.extras.togglePlan != nil
+        actions.extras.connectHost != nil, actions.extras.isPlanOn, actions.extras.togglePlan != nil
       )
     }
   }
 }
-
 struct ComposerBarStyle: Equatable {
   let appearance: TranscriptAppearance
   let layout: ComposerLayoutStyle
@@ -86,7 +80,6 @@ struct ComposerBarStyle: Equatable {
   let managesHosts: Bool
   let locale: Locale
   let theme: OmnigentTheme
-
   init(_ context: NativeViewContext) {
     (appearance, layout, width, size, locale, theme) = (
       context.transcriptAppearance, context.composerLayoutStyle, context.layoutWidth,
@@ -102,36 +95,27 @@ struct ComposerBarStyle: Equatable {
     )
   }
 }
-
 final class ComposerStatus: NativeSlot {
   enum Kind { case footer, tray, cli }
-  let menus = ComposerMenuBindings()
-  let model = NativeSlot(frame: .zero)
+  let (menus, model) = (ComposerMenuBindings(), NativeSlot(frame: .zero))
   let approvals = NativeSlot(frame: .zero)
   let indicators: ComposerIndicatorsView.Body
-  let requests = NativeSlot(frame: .zero)
-  let usage = NativeSlot(frame: .zero)
+  let (requests, usage) = (NativeSlot(frame: .zero), NativeSlot(frame: .zero))
   let goal = NativeSlot(frame: .zero)
   let kind: Kind
-  private var layout: Layout?
-  private var configuration: ComposerConfiguration?
-  private var lastUsage: Usage?
-  private var lastGoal: ComposerGoal?
+  private var (layout, configuration): (Layout?, ComposerConfiguration?) = (nil, nil)
+  private var (lastUsage, lastGoal): (Usage?, ComposerGoal?) = (nil, nil)
   private var canOpenGoal = false
   private var approvalLabel: ApprovalModeOption?
-
   init(_ kind: Kind) {
     self.kind = kind
     indicators = ComposerIndicatorsView.Body(wraps: kind == .footer)
     super.init(frame: .zero)
   }
-  @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
   private struct Usage: Equatable {
     let fraction: Double?
     let tokens: ContextTokens?
   }
-
   private struct Layout: Equatable {
     let style: ComposerBarStyle
     let options: ComposerMenuBindings.Options
@@ -154,7 +138,6 @@ final class ComposerStatus: NativeSlot {
     let warnings: [String]
     let palette: CLIPalette?
   }
-
   func apply(
     _ state: ComposerViewState, actions: ComposerActions, in context: NativeViewContext,
     isEditable: Bool, details: Bool = false, warnings: [String] = [], build: () -> NativeView
@@ -181,7 +164,9 @@ final class ComposerStatus: NativeSlot {
         label: label, status: tray.pullRequestStatus, preview: tray.pullRequestPreview,
         open: links.openPullRequests, openOne: links.openPullRequest
       ).mount(in: requests, context: context)
-    } else { requests.content = nil }
+    } else {
+      requests.content = nil
+    }
     configureApproval(state.approvalModes, editable: isEditable, restyle: restyle, in: context)
     let rebuild = layout != key
     if rebuild || configuration != state.configuration {
@@ -193,7 +178,6 @@ final class ComposerStatus: NativeSlot {
       content = build()
     }
   }
-
   private func configureUsage(_ tray: ComposerTray?, restyle: Bool, in context: NativeViewContext) {
     let next = Usage(fraction: tray?.contextFraction, tokens: tray?.contextTokens)
     guard restyle || lastUsage != next else { return }
@@ -206,7 +190,6 @@ final class ComposerStatus: NativeSlot {
           showsPercent: kind == .tray && context.layoutWidth != .compact, in: context)
     }
   }
-
   private func configureModel(_ layout: Layout, in context: NativeViewContext) {
     let cli = kind == .cli
     guard let configuration, kind != .tray, !cli || !context.showsModelInSessionToolbar else {
@@ -221,7 +204,6 @@ final class ComposerStatus: NativeSlot {
       \.isEnabled, layout.isEditable && context.isEnabled && (!cli || !layout.readOnly))
     model.content = cli ? menu.statusLineView(in: values) : menu.makeView(in: values)
   }
-
   private func configureGoal(_ current: ComposerGoal?, restyle: Bool, in context: NativeViewContext)
   {
     let enabled = menus.current.extras.indicators.openGoal != nil
@@ -231,7 +213,6 @@ final class ComposerStatus: NativeSlot {
       if enabled { { [weak menus] in menus?.current.extras.indicators.openGoal?() } } else { nil }
     goal.content = current.map { ComposerGoalButton(goal: $0, open: open).makeView(in: context) }
   }
-
   private func configureApproval(
     _ modes: ApprovalModes?, editable: Bool, restyle: Bool, in context: NativeViewContext
   ) {
@@ -254,16 +235,15 @@ final class ComposerStatus: NativeSlot {
       kind == .cli ? .statusLine(points: CLIFontSize(context).points) : .footer
     approvals.mount(
       NativeApprovalMenu(modes: modes, style: style, select: select),
-      in: context.setting(\.isEnabled, context.isEnabled && (kind == .cli || editable) && select != nil))
+      in: context.setting(
+        \.isEnabled, context.isEnabled && (kind == .cli || editable) && select != nil))
   }
 }
-
 struct DeliveryBanner {
   let delivery: DeliveryState
   let acknowledge: (@MainActor () -> Void)?
   let dismiss: (@MainActor () -> Void)?
   var restore: (@MainActor () -> Void)?
-
   func makeView(in context: NativeViewContext) -> NativeView? {
     switch delivery {
     case .idle, .sending: return nil
@@ -280,23 +260,20 @@ struct DeliveryBanner {
     case .failed(let message):
       return ErrorBanner(
         message: message, title: "Message not sent", dismiss: dismiss, retry: restore,
-        dismissTitle: restore == nil ? "Dismiss" : "Discard message",
-        retryTitle: "Restore message", identifier: "composer-delivery-error"
+        dismissTitle: restore == nil ? "Dismiss" : "Discard message", retryTitle: "Restore message",
+        identifier: "composer-delivery-error"
       ).makeView(in: context)
     }
   }
 }
-
 protocol PickedPhoto {
   var supportedContentTypes: [UTType] { get }
   func loadData() async throws -> Data?
 }
-
 struct ComposerAttachmentPickers {
   @NativeValue var isImporting: Bool
   @NativeValue var isPickingPhotos: Bool
   let loaded: @MainActor (AttachmentLoading.Result) -> Void
-
   func makeView(in context: NativeViewContext) -> NativeView {
     ObservedContent {
       guard isImporting || isPickingPhotos else { return nil }
@@ -306,7 +283,6 @@ struct ComposerAttachmentPickers {
       ) { if files { isImporting = false } else { isPickingPhotos = false } }.makeView(in: context)
     }
   }
-
   func filesPicked(_ result: Result<[URL], any Error>) {
     switch result {
     case .success(let urls): loaded(.init(inputs: urls.map { .file(url: $0) }))
@@ -314,19 +290,16 @@ struct ComposerAttachmentPickers {
       loaded(.init(failures: ["Could not open the files: \(error.localizedDescription)"]))
     }
   }
-
   private func photosPicked(_ items: [any PickedPhoto]) {
     guard !items.isEmpty else { return }
     Task { loaded(await AttachmentLoading.photos(items)) }
   }
 }
-
 enum AttachmentLoading {
   struct Result {
     var inputs: [ComposerAttachmentInput] = []
     var failures: [String] = []
   }
-
   static func photos(_ items: [any PickedPhoto]) async -> Result {
     var result = Result()
     for (offset, item) in items.enumerated() {
@@ -342,23 +315,19 @@ enum AttachmentLoading {
     }
     return result
   }
-
   static func unavailable(_ reason: String?) -> String {
     ["This conversation can't take attachments right now.", reason].compactMap { $0 }.joined(
       separator: " ")
   }
-
   static func providers(_ providers: [NSItemProvider]) async -> Result {
     var result = Result()
     for (offset, provider) in providers.enumerated() {
-      do { result.inputs.append(try await ItemProviderLoader.load(provider, index: offset)) } catch {
-        result.failures.append(error.localizedDescription)
-      }
+      do { result.inputs.append(try await ItemProviderLoader.load(provider, index: offset)) } catch
+      { result.failures.append(error.localizedDescription) }
     }
     return result
   }
 }
-
 private struct PickedMediaProvider: PickedPhoto {
   let provider: NSItemProvider
   var supportedContentTypes: [UTType] {
@@ -371,16 +340,14 @@ private struct PickedMediaProvider: PickedPhoto {
     return try await ItemProviderLoader.optionalData(from: provider, type: type)
   }
 }
-
 struct ComposerAttachmentPickerPresenter: NativeControlConfiguration {
   enum Kind { case files, photos }
   let kind: Kind
   let files: (Result<[URL], any Error>) -> Void
   let photos: ([any PickedPhoto]) -> Void
   let dismiss: () -> Void
-  typealias Coordinator = Void
   typealias Control = Anchor
-
+  typealias Coordinator = Void
   func makeControl(context: Context) -> Anchor {
     let view = Anchor(frame: .zero)
     view.configureAccessibility(isElement: false)
@@ -389,35 +356,29 @@ struct ComposerAttachmentPickerPresenter: NativeControlConfiguration {
   }
   func refresh(_ view: Anchor, context: Context) { view.update(self) }
   static func releaseControl(_ view: Anchor, coordinator: Void) { view.stop() }
-
   static func makePhotoPicker() -> PHPickerViewController {
     var configuration = PHPickerConfiguration()
     (configuration.selectionLimit, configuration.filter) = (0, .any(of: [.images, .videos]))
     return PHPickerViewController(configuration: configuration)
   }
-
   func pickedMedia(_ providers: [NSItemProvider]) {
     if !providers.isEmpty { photos(providers.map(PickedMediaProvider.init)) }
   }
-
   final class Anchor: NativeLayoutView, PHPickerViewControllerDelegate {
     fileprivate var request: ComposerAttachmentPickerPresenter?
     private var scheduled = false
     #if os(macOS)
       private var started = false
-      private var filePanel: NSOpenPanel?
-      private var photoSheet: NSWindow?
+      private var (filePanel, photoSheet): (NSOpenPanel?, NSWindow?) = (nil, nil)
     #else
       fileprivate var picker: UIViewController?
       fileprivate var finishing = false
     #endif
-
     override init(frame: CGRect) {
       super.init(frame: frame)
       hitTestBehavior = .ignoreAll
       attachmentDidChange = { [weak self] attached in if attached { self?.schedule() } }
     }
-
     func update(_ request: ComposerAttachmentPickerPresenter) {
       #if os(iOS)
         guard picker == nil else { return }
@@ -425,7 +386,6 @@ struct ComposerAttachmentPickerPresenter: NativeControlConfiguration {
       self.request = request
       schedule()
     }
-
     private func schedule() {
       #if os(macOS)
         let busy = started
@@ -434,13 +394,11 @@ struct ComposerAttachmentPickerPresenter: NativeControlConfiguration {
       #endif
       guard !busy, !scheduled, request != nil, isAttachedToWindow else { return }
       scheduled = true
-      MainRunLoop.perform { [weak self] in MainActor.assumeIsolated { self?.present() } }
+      MainRunLoop.onMain { [weak self] in self?.present() }
     }
-
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
       finishPhotos(picker, providers: results.map(\.itemProvider))
     }
-
     #if os(macOS)
       private func present() {
         scheduled = false
@@ -477,7 +435,6 @@ struct ComposerAttachmentPickerPresenter: NativeControlConfiguration {
           }
         }
       }
-
       func finishPhotos(_ picker: PHPickerViewController, providers: [NSItemProvider]) {
         guard let sheet = photoSheet, sheet.contentViewController === picker,
           let owner = sheet.sheetParent
@@ -486,7 +443,6 @@ struct ComposerAttachmentPickerPresenter: NativeControlConfiguration {
         request?.pickedMedia(providers)
         owner.endSheet(sheet)
       }
-
       fileprivate func stop() {
         request = nil
         filePanel?.cancel(nil)
@@ -517,13 +473,11 @@ struct ComposerAttachmentPickerPresenter: NativeControlConfiguration {
         presentFromFront(controller)
         controller.presentationController?.delegate = self
       }
-
       func finishPhotos(_ controller: PHPickerViewController, providers: [NSItemProvider]) {
         guard controller === picker, !finishing else { return }
         request?.pickedMedia(providers)
         finish(controller)
       }
-
       fileprivate func finish(_ controller: UIViewController) {
         guard !finishing, controller === picker, let request else { return }
         finishing = true
@@ -534,9 +488,10 @@ struct ComposerAttachmentPickerPresenter: NativeControlConfiguration {
         }
         if controller.presentingViewController != nil && !controller.isBeingDismissed {
           controller.dismiss(animated: true, completion: dismissed)
-        } else { dismissed() }
+        } else {
+          dismissed()
+        }
       }
-
       fileprivate func stop() {
         request = nil
         if let picker, picker.presentingViewController != nil, !picker.isBeingDismissed {
@@ -547,7 +502,6 @@ struct ComposerAttachmentPickerPresenter: NativeControlConfiguration {
     #endif
   }
 }
-
 #if os(iOS)
   extension ComposerAttachmentPickerPresenter.Anchor: UIDocumentPickerDelegate,
     UIAdaptivePresentationControllerDelegate
@@ -567,9 +521,7 @@ struct ComposerAttachmentPickerPresenter: NativeControlConfiguration {
     }
   }
 #endif
-
-@MainActor
-func composerChipStrip<Element>(
+@MainActor func composerChipStrip<Element>(
   _ items: [Element], in context: NativeViewContext,
   build: (Element) -> (id: String, body: [(view: NativeView, width: CGFloat?)], remove: NativeView?)
 ) -> NativeView {
@@ -587,14 +539,11 @@ func composerChipStrip<Element>(
   }
   return NativeScrollPane(content: list, axis: .horizontal)
 }
-
 enum ComposerKeyboardKind { case url, numberPad }
-
 class ComposerInteractiveRow: NativeLayoutView {
   var onRowActivate: (() -> Bool)?
   #if os(macOS)
     let button = MacPressButton()
-
     func installRowButton(restrictAccessibilityChildren: Bool = false) {
       (button.isBordered, button.title, button.target, button.action) = (
         false, "", self, #selector(triggerRowActivation)
@@ -602,7 +551,6 @@ class ComposerInteractiveRow: NativeLayoutView {
       addSubview(button)
       if restrictAccessibilityChildren { setAccessibilityChildren([button]) }
     }
-
     func applyRowAccessibility(
       id: String, label: String, help: String?, toolTip: String? = nil, enabled: Bool,
       selected: Bool = false, cancelPress: Bool = false, highlightSelectedBackground: Bool = false
@@ -612,14 +560,12 @@ class ComposerInteractiveRow: NativeLayoutView {
       if let toolTip { button.setToolTip(toolTip) }
       button.configureAccessibility(id: id, label: label, help: help)
     }
-
     func placeRowButton(in rect: CGRect) { button.place(in: rect) }
     @objc private func triggerRowActivation() { _ = onRowActivate?() }
   #else
     func installRowButton(restrictAccessibilityChildren: Bool = false) {
       isAccessibilityElement = true
     }
-
     func applyRowAccessibility(
       id: String, label: String, help: String?, toolTip: String? = nil, enabled: Bool,
       selected: Bool = false, cancelPress: Bool = false, highlightSelectedBackground: Bool = false
@@ -629,24 +575,23 @@ class ComposerInteractiveRow: NativeLayoutView {
       }
       if let toolTip { setToolTip(toolTip) }
       configureAccessibility(id: id, label: label, help: help, role: .button, selected: selected)
-      if enabled { accessibilityTraits.remove(.notEnabled) } else {
+      if enabled {
+        accessibilityTraits.remove(.notEnabled)
+      } else {
         accessibilityTraits.insert(.notEnabled)
       }
     }
-
     func placeRowButton(in rect: CGRect) {}
     override func accessibilityActivate() -> Bool { onRowActivate?() ?? false }
   #endif
 }
-
 enum ComposerPlatform {
+  static let requiresCommandForReturn = platformValue(mac: false, ios: true)
+  static let prRowBottomGap: CGFloat = platformValue(mac: Theme.Spacing.small, ios: 0)
+  static let attachmentMinTarget: CGFloat = platformValue(mac: 20, ios: Theme.Control.target)
+  static let queueButtonMinHeight: CGFloat = platformValue(mac: 22, ios: 44)
+  static let completionMinButtonHeight: CGFloat = platformValue(mac: 24, ios: 44)
   #if os(macOS)
-    static let layoutStyleDefault: ComposerLayoutStyle = .card
-    static let requiresCommandForReturn = false
-    static let prRowBottomGap: CGFloat = Theme.Spacing.small
-    static let attachmentMinTarget: CGFloat = 20
-    static let queueButtonMinHeight: CGFloat = 22
-    static let completionMinButtonHeight: CGFloat = 24
     static var draftTextColor: NativeColor { .textColor }
     static func hidesExpandButton(_ button: NativeComposerEditorButton?) -> Bool { button == nil }
     static func startSystemDictation() -> Bool {
@@ -664,7 +609,6 @@ enum ComposerPlatform {
     static func completionFontSizes(in context: NativeViewContext) -> (
       title: CGFloat, detail: CGFloat
     ) { (12, 10) }
-    static func configureMenuTrigger(_ trigger: ContentAction) {}
     static func setKeyboardType(_ field: ContentField, kind: ComposerKeyboardKind) {}
     static func configureStartCardSurface(
       on card: NativeStack, background: ThemeBackdrop, radius: CGFloat, focused: Bool,
@@ -672,19 +616,17 @@ enum ComposerPlatform {
     ) {
       if let surface = card.backdrop as? NewSessionSurface {
         surface.configure(in: context, focused: focused)
-      } else { card.backdrop = NewSessionSurface(.prompt, in: context, focused: focused) }
+      } else {
+        card.backdrop = NewSessionSurface(.prompt, in: context, focused: focused)
+      }
     }
-    static func subagentFirstLine(name: NativeFont, status: NativeFont, busy: Bool) -> CGFloat { 15 }
-    static func subagentHeight(
-      hasSubtitle: Bool, busy: Bool, firstLine: CGFloat, tool: NativeFont
-    ) -> CGFloat { hasSubtitle ? 46 : 31 }
+    static func subagentFirstLine(name: NativeFont, status: NativeFont, busy: Bool) -> CGFloat {
+      15
+    }
+    static func subagentHeight(hasSubtitle: Bool, busy: Bool, firstLine: CGFloat, tool: NativeFont)
+      -> CGFloat
+    { hasSubtitle ? 46 : 31 }
   #else
-    static let layoutStyleDefault: ComposerLayoutStyle = .touch
-    static let requiresCommandForReturn = true
-    static let prRowBottomGap: CGFloat = 0
-    static let attachmentMinTarget: CGFloat = Theme.Control.target
-    static let queueButtonMinHeight: CGFloat = 44
-    static let completionMinButtonHeight: CGFloat = 44
     static var draftTextColor: NativeColor { .label }
     static func hidesExpandButton(_ button: NativeComposerEditorButton?) -> Bool {
       button?.shortcutOnly != false
@@ -697,7 +639,6 @@ enum ComposerPlatform {
     static func completionFontSizes(in context: NativeViewContext) -> (
       title: CGFloat, detail: CGFloat
     ) { (context.font(.callout).pointSize, context.font(.caption1).pointSize) }
-    static func configureMenuTrigger(_ trigger: ContentAction) { trigger.configuration = nil }
     static func setKeyboardType(_ field: ContentField, kind: ComposerKeyboardKind) {
       field.field.keyboardType = kind == .url ? .URL : .numberPad
     }
@@ -711,15 +652,14 @@ enum ComposerPlatform {
     static func subagentFirstLine(name: NativeFont, status: NativeFont, busy: Bool) -> CGFloat {
       ceil(max(name.lineHeight, status.lineHeight)) + (busy ? 9.5 : 0)
     }
-    static func subagentHeight(
-      hasSubtitle: Bool, busy: Bool, firstLine: CGFloat, tool: NativeFont
-    ) -> CGFloat {
+    static func subagentHeight(hasSubtitle: Bool, busy: Bool, firstLine: CGFloat, tool: NativeFont)
+      -> CGFloat
+    {
       firstLine + (hasSubtitle ? Theme.Spacing.tiny + round(tool.lineHeight) : 0) + 2
         * Theme.Spacing.small
     }
   #endif
 }
-
 #if os(macOS)
   typealias ComposerPanGesture = NSPanGestureRecognizer
   var composerIsDictating: Bool { false }
@@ -734,7 +674,9 @@ enum ComposerPlatform {
       return layer
     }
     func hideFromAccessibilityTree() { setAccessibilityChildren([]) }
-    func hideControlCellAccessibility() { (self as? NSControl)?.cell?.setAccessibilityElement(false) }
+    func hideControlCellAccessibility() {
+      (self as? NSControl)?.cell?.setAccessibilityElement(false)
+    }
     func clearAccessibilityLabel() { setAccessibilityLabel(nil) }
   }
   extension ContentButton { func cancelActivePress() { cancelPress() } }

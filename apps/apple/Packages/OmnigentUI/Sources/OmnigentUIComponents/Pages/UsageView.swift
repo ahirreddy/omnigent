@@ -7,7 +7,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Total spend for a date range, daily cost, cost by harness and model, and session details.
 public struct UsageView {
   let state: UsageViewState
@@ -57,8 +56,7 @@ private final class UsagePage: ScrollPage {
       context.text("Usage", style: .largeTitle, weight: .semibold),
       context.segmentedPicker(
         "Range", options: UsageRange.allCases, label: \.title, selection: range, id: "usage-range"
-      ) {
-        [weak self] _ in
+      ) { [weak self] _ in
         self?.refreshDates()
         self?.report()
       })
@@ -148,8 +146,7 @@ private final class UsagePage: ScrollPage {
     return vCol(
       insets: .init(horizontal: 0, vertical: 8),
       amounts.map { amount in
-        let row = hRow()
-        let label = context.text(amount.name, style: .caption1, lines: 1)
+        let (row, label) = (hRow(), context.text(amount.name, style: .caption1, lines: 1))
         label.explain(amount.name)
         row.append(label, share: 1)
         let ratio = maximum > 0 && amount.costUsd.isFinite ? amount.costUsd / maximum : 0
@@ -185,8 +182,6 @@ private final class UsageAmountBar: NativeLayoutView {
     super.init(frame: .zero)
     addSubview(bar)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     CGSize(width: limit.width ?? 160, height: 20)
   }
@@ -261,8 +256,6 @@ private final class UsagePlot: NativeLayoutView {
     makeTransparentDrawing(redraw: true)
     configurePointerTracking()
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     CGSize(width: limit.width ?? 400, height: 200)
   }
@@ -284,8 +277,8 @@ private final class UsagePlot: NativeLayoutView {
     let reserve = min(rect.width / 3, axis + 8)
     let line = ceil(context.font(.caption2).pointSize * 1.5)
     let area = CGRect(
-      x: context.isRightToLeft ? reserve : 0, y: line / 2,
-      width: max(0, rect.width - reserve), height: max(0, rect.height - 2 * line))
+      x: context.isRightToLeft ? reserve : 0, y: line / 2, width: max(0, rect.width - reserve),
+      height: max(0, rect.height - 2 * line))
     if area != plot {
       plot = area
       setNeedsRedraw()
@@ -538,8 +531,7 @@ private final class UsageSessionContent: NativeSlot {
 }
 private final class UsageNativeSessionList: NativeLayoutView {
   private let list: NativeListView<Int, String>
-  private var input: UsageSessionList?
-  private var sessionsByID: [String: UsageSessionRow] = [:]
+  private var (input, sessionsByID): (UsageSessionList?, [String: UsageSessionRow]) = (nil, [:])
   private var context = NativeViewContext()
   private var backdrop: ThemeBackdrop?
   init(scrolls: Bool) {
@@ -563,8 +555,6 @@ private final class UsageNativeSessionList: NativeLayoutView {
     list.tableView.configureAccessibility(label: "Sessions")
     addSubview(list)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   func show(_ next: UsageSessionList, in context: NativeViewContext) {
     let layoutChanged = input?.compact != next.compact
     (input, self.context) = (next, context)
@@ -663,8 +653,8 @@ private final class UsageNativeSessionList: NativeLayoutView {
       let nextFont = environment.font(.body, weight: .regular)
       let appearanceChanged =
         locale != environment.locale
-        || canOpen != (next.openSession != nil && environment.isEnabled)
-        || font != nextFont || context.layoutDirection != environment.layoutDirection
+        || canOpen != (next.openSession != nil && environment.isEnabled) || font != nextFont
+        || context.layoutDirection != environment.layoutDirection
       (input, context) = (next, environment)
       if appearanceChanged {
         font = nextFont

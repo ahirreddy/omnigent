@@ -54,11 +54,13 @@ struct WindowTabs {
       move: store.move, setPinned: store.setPinned, duplicate: { duplicate($0, in: store) },
       closeOthers: store.closeOthers, closeToRight: store.closeToRight)
     let closable = store.bulkClosableIDs
-    actions.closeAll = store.closeAll
-    actions.canCloseGroup = { keep in closable.contains { $0 != keep } }
+    (actions.closeAll, actions.canCloseGroup) = (
+      store.closeAll, { keep in closable.contains { $0 != keep } }
+    )
     if !store.closed.isEmpty {
-      actions.reopenClosed = { store.reopenClosed() }
-      actions.reopenTab = { store.reopenClosed($0) }
+      (actions.reopenClosed, actions.reopenTab) = (
+        { store.reopenClosed() }, { store.reopenClosed($0) }
+      )
     }
     if openInNewWindow != nil { actions.moveToNewWindow = { moveToNewWindow($0, from: store)?() } }
     let groups = groups
@@ -69,8 +71,9 @@ struct WindowTabs {
     }
     if supportsSplit {
       if store.tilingEnabled {
-        (actions.focusedTabID, actions.splitPane) = (store.selectedID, store.splitPane)
-        (actions.arrangePanes, actions.showTabInPane) = (store.arrangePanes, store.showTab)
+        (actions.focusedTabID, actions.splitPane, actions.arrangePanes, actions.showTabInPane) = (
+          store.selectedID, store.splitPane, store.arrangePanes, store.showTab
+        )
         (actions.hidePane, actions.movePane, actions.resizePane) = (
           store.hidePane, store.movePane, store.resizePane
         )
@@ -85,9 +88,6 @@ struct WindowTabs {
       NewTabOptions(state: newTabState, actions: newTabActions(replacing: nil))
     }
     return actions
-  }
-  private static func profileNames(_ names: [String]) -> [String] {
-    Array(Set(names)).sorted { $0 == "default" || ($1 != "default" && $0 < $1) }
   }
   var commands: TabCommandActions {
     let groups = groups
@@ -164,16 +164,17 @@ struct WindowTabs {
   var newTabState: NewTabPageState {
     guard let current = groups.currentSessionID else { return NewTabPageState() }
     let terminals: NewTabTerminals =
-      switch session.declaredTerminalNames(in: current) {
-      case .unknown: .unknown
-      case .names(let declared): .declared(declared)
-      }
+      if case .names(let declared) = session.declaredTerminalNames(in: current) {
+        .declared(declared)
+      } else { .unknown }
     let chrome = session.chromeTabID(in: current) != nil
     let profiles = chrome ? [] : session.remoteBrowsers?.profiles[current] ?? []
     return NewTabPageState(
       sessionTitle: session.connection.sessionList.title(of: current),
       canOpenBrowser: browser != nil, terminals: terminals,
-      remoteBrowserProfiles: Self.profileNames(profiles.map(\.name)), usesRemoteChrome: chrome,
+      remoteBrowserProfiles: Array(Set(profiles.map(\.name))).sorted {
+        $0 == "default" || ($1 != "default" && $0 < $1)
+      }, usesRemoteChrome: chrome,
       remoteBrowserIssue: session.remoteBrowserLaunchIssue(in: current))
   }
   func newTabActions(replacing id: String?) -> NewTabPageActions {
@@ -233,9 +234,7 @@ struct WindowTabs {
   }
   func open(_ content: AppTabContent, title: String? = nil) { groups.open(content, title: title) }
   static func offersTerminal(_ content: AppTabContent) -> Bool {
-    if case .chat = content { return true }
-    if case .terminal = content { return true }
-    return false
+    if case .chat = content { true } else if case .terminal = content { true } else { false }
   }
   func toggleTerminal(_ sessionID: String) {
     if case .terminal = groups.group(sessionID).selected?.content {
@@ -382,22 +381,25 @@ struct WindowTabs {
       openTerminal: { open(.terminal(sessionID: sessionID, terminalID: $0), in: ownerID) },
       openSideChat: { open(.sideChat(sessionID: sessionID, rowID: $0), in: ownerID, title: $1) },
       openSession: { openSession($0, from: sessionID, in: ownerID, openChild: openChildTab) })
-    routes.openBrowserHandoff = { openHandoffTab(in: $0, tabID: $1, remote: $2) }
-    routes.openPullRequest = { openPullRequest(in: sessionID, url: $0) }
-    routes.openPullRequestCommit = { openPullRequest(in: sessionID, url: $0, commit: $1) }
-    routes.openChild = openChildTab
     let forks = session.forkedSideChats
-    routes.awaitForkedSideChat = {
-      guard let wait = awaitForkedSideChat(of: sessionID, in: ownerID) else { return nil }
-      return { forks.cancel(wait, of: sessionID) }
-    }
-    routes.viewChoice = groups.viewChoice(sessionID)
+    (
+      routes.openBrowserHandoff, routes.openPullRequest, routes.openPullRequestCommit,
+      routes.openChild, routes.viewChoice
+    ) = (
+      { openHandoffTab(in: $0, tabID: $1, remote: $2) },
+      { openPullRequest(in: sessionID, url: $0) },
+      { openPullRequest(in: sessionID, url: $0, commit: $1) }, openChildTab,
+      groups.viewChoice(sessionID)
+    )
+    (routes.awaitForkedSideChat, routes.openNewSideChat, routes.newTerminal) = (
+      {
+        guard let wait = awaitForkedSideChat(of: sessionID, in: ownerID) else { return nil }
+        return { forks.cancel(wait, of: sessionID) }
+      }, { openPendingSideChat(sessionID, draft: $0, sendNow: $1) },
+      asyncAction { await newTerminal(in: sessionID, named: $0, replacing: nil, shownIn: ownerID) }
+    )
     if SessionChromeState.isWindowHosted {
       routes.windowPanel = windowPanel(of: ownerID, isSessionChat: sessionID == ownerID)
-    }
-    routes.openNewSideChat = { openPendingSideChat(sessionID, draft: $0, sendNow: $1) }
-    routes.newTerminal = asyncAction {
-      await newTerminal(in: sessionID, named: $0, replacing: nil, shownIn: ownerID)
     }
     if browser != nil {
       routes.openBrowser = {
@@ -459,7 +461,14 @@ struct WindowTabs {
     }
     let server = session.connection.connectedServer
     if content == .newTab, let issue = session.remoteBrowserLaunchIssue(in: sessionID) {
-      let error = await remoteBrowserAvailabilityError(issue, in: sessionID)
+      let error: String? =
+        if issue == .unconfirmed || issue == .serverDisabled || issue == .sandboxUnavailable {
+          switch await session.refreshRemoteBrowserOffer() {
+          case .available: session.remoteBrowserLaunchIssue(in: sessionID)?.detail
+          case .disabled: RemoteBrowserLaunchIssue.serverDisabled.detail
+          case .unknown: "Couldn’t check remote browser availability. Try Remote Browser again."
+          }
+        } else { issue.detail }
       guard session.connection.connectedServer == server,
         group.ownsRemoteBrowserLaunch(launch, replacing: original)
       else { return }
@@ -495,18 +504,6 @@ struct WindowTabs {
     }
     do { try await remote.close(sessionID: sessionID, tabID: opened.tab.id) } catch {
       fail("The unused remote browser tab could not be closed: \(error)")
-    }
-  }
-  private func remoteBrowserAvailabilityError(
-    _ issue: RemoteBrowserLaunchIssue, in sessionID: String
-  ) async -> String? {
-    guard issue == .unconfirmed || issue == .serverDisabled || issue == .sandboxUnavailable else {
-      return issue.detail
-    }
-    return switch await session.refreshRemoteBrowserOffer() {
-    case .available: session.remoteBrowserLaunchIssue(in: sessionID)?.detail
-    case .disabled: RemoteBrowserLaunchIssue.serverDisabled.detail
-    case .unknown: "Couldn’t check remote browser availability. Try Remote Browser again."
     }
   }
   func pullRequestLauncher(replacing id: String? = nil) -> (@MainActor () -> Void)? {
@@ -593,14 +590,8 @@ struct PullRequestTabPage: PageAdapter {
     let panel = NativeValue<SessionPanelStore?>.local(nil)
     var openedCommit = false
   }
-  private struct Selection: Hashable {
-    let owner: ObjectIdentifier
-    let sessionID: String
-    let url: String?
-    let commit: String?
-  }
   var identity: AnyHashable {
-    Selection(owner: ObjectIdentifier(session), sessionID: sessionID, url: url, commit: commit)
+    [ObjectIdentifier(session), sessionID, url, commit] as [AnyHashable]
   }
   func render(in page: PageAdapterContent<Self>) {
     page.identify("pull-request-tab")
@@ -621,8 +612,7 @@ struct PullRequestTabPage: PageAdapter {
     var extras = PullRequestPanelSlots.extras(
       panel, canEdit: canEdit, openCommitInTab: openCommit, openStackMember: { open($0) },
       in: page.context)
-    extras.actions.select = { open($0) }
-    extras.actions.showList = { open(nil) }
+    (extras.actions.select, extras.actions.showList) = ({ open($0) }, { open(nil) })
     page.show(
       PullRequestsPanel(
         state: PullRequestAdapter.state(panel), extras: extras, open: asyncAction(opener.open),
@@ -642,7 +632,7 @@ final class WindowTabEffects: NSObject {
   private var published: TabCommandActions?
   private var reportCommands: (@MainActor (TabCommandActions?) -> Void)?
   private let viewed = NativeObservation()
-  private var previousViewed: Viewed?
+  private var previousViewed: (sessionID: String?, focused: Bool)?
   private let navigation = NativeObservation()
   private var previousPages: WindowPages?
   private let closing = NativeObservation()
@@ -650,10 +640,6 @@ final class WindowTabEffects: NSObject {
   private var closeTask: Task<Void, Never>?
   private weak var owner: ServerSession?
   private var restoration: Task<Void, Never>?
-  private struct Viewed: Equatable {
-    let sessionID: String?
-    let focused: Bool
-  }
   struct Actions {
     let restored: @MainActor (SidebarDestination?) -> Void
     let report: @MainActor () -> Void
@@ -691,34 +677,34 @@ final class WindowTabEffects: NSObject {
       restoration?.cancel()
       (previousPages, restoration) = (nil, nil)
     } else {
-      navigation.bind {
-        WindowPages(selected: selection.value, shown: tabs.groups.page)
-      } update: { [weak self] current in
-        guard let self else { return }
-        let prior = previousPages
-        previousPages = current
-        guard let prior, prior != current else { return }
-        current.reconcile(from: prior, tabs: tabs.groups) { destination in
-          selection.value = destination
-          // A second tab change can arrive before the selection observer runs again.
-          previousPages = WindowPages(selected: selection.value, shown: current.shown)
-        }
-        if current.shown == tabs.groups.page, current.shown != prior.shown { actions.report() }
-      }
+      navigation.bind(
+        { WindowPages(selected: selection.value, shown: tabs.groups.page) },
+        update: { [weak self] current in
+          guard let self else { return }
+          let prior = previousPages
+          previousPages = current
+          guard let prior, prior != current else { return }
+          current.reconcile(from: prior, tabs: tabs.groups) { destination in
+            selection.value = destination
+            // A second tab change can arrive before the selection observer runs again.
+            previousPages = WindowPages(selected: selection.value, shown: current.shown)
+          }
+          if current.shown == tabs.groups.page, current.shown != prior.shown { actions.report() }
+        })
       if restoration == nil {
         let binding = TabRestorationBinding(
           session: tabs.session, context: tabs.context, restored: actions.restored)
         restoration = Task { await binding.observe() }
       }
     }
-    viewed.bind {
-      Viewed(sessionID: tabs.groups.viewedSessionID, focused: focused)
-    } update: { [weak self] current in
-      guard let self, previousViewed != current else { return }
+    viewed.observe { [weak self] in
+      guard let self else { return }
+      let current = (tabs.groups.viewedSessionID, focused)
+      guard previousViewed.map({ $0 != current }) ?? true else { return }
       let shouldReport = owned || previousViewed != nil
       previousViewed = current
       if shouldReport {
-        tabs.session.connection.setView(sessionID: current.sessionID, focused: current.focused)
+        tabs.session.connection.setView(sessionID: current.0, focused: current.1)
       }
     }
     reportCommands = tabs.context.reportCommands
@@ -733,61 +719,58 @@ final class WindowTabEffects: NSObject {
     (context.tabCommands, context.tabOverviewPresenter) = (published, presenter)
     configureTabPreviewCapture(&context, previews: tabs.groups.previews)
     let values = context
-    closing.observe { [weak self] in self?.confirmClosures(tabs, in: values) }
+    closing.observe { [weak self] in
+      guard let self else { return }
+      if let failure = tabs.groups.sideChatStopFailure {
+        tabs.groups.sideChatStopFailure = nil
+        tabs.fail(failure)
+      }
+      let target = tabs.store?.closingShell.map { TabPageOwner(tabs.store, "", $0) }
+      guard target != closeTarget else { return }
+      closeTask?.cancel()
+      closeTarget = target
+      guard target != nil, let group = tabs.store else { return }
+      let (session, fail) = (tabs.session, tabs.fail)
+      let prompt = ShellClosePrompt(
+        pending: NativeValue(
+          get: { session.tabs.current === group ? group.closingShell : nil },
+          set: { group.closingShell = $0 }),
+        targets: { id in
+          group.requestedTabs(id).compactMap { tab -> ShellCloseTarget?? in
+            guard case .terminal(let sessionID, let terminalID) = tab.content else { return nil }
+            return session.terminals(of: sessionID).map {
+              ShellCloseTarget(store: $0, terminalID: terminalID, name: tab.title)
+            }
+          }
+        },
+        close: { id in
+          guard let current = session.tabs.current, current === group, current.closingShell == id
+          else { return }
+          for tab in current.requestedTabs(id) {
+            guard let shell = current.closeShell(tab.id),
+              let terminals = session.terminals(of: shell.sessionID)?.terminals
+            else { continue }
+            Task {
+              await terminals.delete(shell.terminalID)
+              if let error = terminals.lastError {
+                fail("The shell could not be closed: \(error.message)")
+              }
+            }
+          }
+          current.closingShell = nil
+        })
+      closeTask = Task { await prompt.present(in: values) }
+    }
     overview.mount(
       OverviewAdapter(tabs: tabs, isPresented: showingOverview, renameSession: actions.rename),
       in: values)
     picker.mount(SessionlessNewTab(tabs: tabs, isPresented: choosingSession), in: values)
   }
-  private func confirmClosures(_ tabs: WindowTabs, in context: NativeViewContext) {
-    if let failure = tabs.groups.sideChatStopFailure {
-      tabs.groups.sideChatStopFailure = nil
-      tabs.fail(failure)
-    }
-    let target = tabs.store?.closingShell.map { TabPageOwner(tabs.store, "", $0) }
-    guard target != closeTarget else { return }
-    closeTask?.cancel()
-    closeTarget = target
-    guard target != nil, let group = tabs.store else { return }
-    let (session, fail) = (tabs.session, tabs.fail)
-    let prompt = ShellClosePrompt(
-      pending: NativeValue(
-        get: { session.tabs.current === group ? group.closingShell : nil },
-        set: { group.closingShell = $0 }),
-      targets: { id in
-        group.requestedTabs(id).compactMap { tab -> ShellCloseTarget?? in
-          guard case .terminal(let sessionID, let terminalID) = tab.content else { return nil }
-          return session.terminals(of: sessionID).map {
-            ShellCloseTarget(store: $0, terminalID: terminalID, name: tab.title)
-          }
-        }
-      },
-      close: { id in
-        guard let current = session.tabs.current, current === group, current.closingShell == id
-        else { return }
-        for tab in current.requestedTabs(id) {
-          guard let shell = current.closeShell(tab.id),
-            let terminals = session.terminals(of: shell.sessionID)?.terminals
-          else { continue }
-          Task {
-            await terminals.delete(shell.terminalID)
-            if let error = terminals.lastError {
-              fail("The shell could not be closed: \(error.message)")
-            }
-          }
-        }
-        current.closingShell = nil
-      })
-    closeTask = Task { await prompt.present(in: context) }
-  }
   func stop() {
-    commands.cancel()
+    for observer in [commands, closing, viewed, navigation] { observer.cancel() }
     _ = relay.publish(nil)
     reportCommands?(nil)
-    closing.cancel()
     closeTask?.cancel()
-    viewed.cancel()
-    navigation.cancel()
     restoration?.cancel()
     if !showingOverview.value { owner?.tabs.previews.clear() }
     (published, reportCommands, closeTask, closeTarget) = (nil, nil, nil, nil)
@@ -954,7 +937,21 @@ struct ShellClosePrompt {
     let (targets, started) = (targets(id), ContinuousClock.now)
     var finished = false
     let reader = Task {
-      let readings = await Self.read(targets)
+      var readings: [ShellActivity] = []
+      let tasks = targets.map { target in
+        Task { () -> ShellActivity in
+          if let target {
+            await target.store.terminals.shellActivity(target.terminalID)
+          } else {
+            .unknown
+          }
+        }
+      }
+      await withTaskCancellationHandler {
+        for task in tasks { readings.append(await task.value) }
+      } onCancel: {
+        for task in tasks { task.cancel() }
+      }
       guard !Task.isCancelled, pending.value == id else { return }
       finished = true
       let fresh =
@@ -985,29 +982,10 @@ struct ShellClosePrompt {
       action: { if pending.value == id { close(id) } })
     if !asked, pending.value == id { pending.value = nil }
   }
-  private static func read(_ targets: [ShellCloseTarget?]) async -> [ShellActivity] {
-    var readings: [ShellActivity] = []
-    let tasks = targets.map { target in
-      Task { () -> ShellActivity in
-        if let target {
-          await target.store.terminals.shellActivity(target.terminalID)
-        } else {
-          .unknown
-        }
-      }
-    }
-    await withTaskCancellationHandler {
-      for task in tasks { readings.append(await task.value) }
-    } onCancel: {
-      for task in tasks { task.cancel() }
-    }
-    return readings
-  }
   static func message(_ targets: [ShellCloseTarget?], readings: [ShellActivity]) -> String {
-    if targets.count == 1 {
-      return message(targets.first.flatMap { $0 }?.name, activity: readings.first ?? .unknown)
-    }
-    return "This terminates \(targets.count) shells and ends any processes running in them."
+    targets.count == 1
+      ? message(targets.first.flatMap { $0 }?.name, activity: readings.first ?? .unknown)
+      : "This terminates \(targets.count) shells and ends any processes running in them."
   }
   static func message(_ name: String?, activity: ShellActivity) -> String {
     let shell = name ?? "the shell"

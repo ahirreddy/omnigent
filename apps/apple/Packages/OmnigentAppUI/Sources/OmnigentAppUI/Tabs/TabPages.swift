@@ -90,9 +90,27 @@ struct TabRestorationBinding {
     if let old = tabs.savedTabAccount, old.server != server || old.viewer != viewer { unbind() }
     tabs.savedTabAccount = (server, viewer)
     tabs.willClose = {
-      Self.closeRemoteTab(
-        Self.closePage(of: $0, in: browser, persistence: persistence), in: remoteBrowsers,
-        persistence: persistence)
+      var tab = Self.closePage(of: $0, in: browser, persistence: persistence)
+      guard case .remoteBrowser(let sessionID, let tabID) = tab.content, let remoteBrowsers
+      else { return tab }
+      if RemoteBrowserTabs.isChromeTab(tabID) {
+        remoteBrowsers.detach(sessionID: sessionID, tabID: tabID)
+        return tab
+      }
+      if let store = remoteBrowsers.existingStore(sessionID: sessionID, tabID: tabID) {
+        do {
+          tab.browserState = try RemoteBrowserTabRecord(url: store.lastURL, profile: store.profile)
+            .encoded()
+        } catch {
+          persistence?.reportIssue("A closed remote tab's address could not be kept: \(error)")
+        }
+      }
+      Task {
+        do { try await remoteBrowsers.close(sessionID: sessionID, tabID: tabID) } catch {
+          persistence?.reportIssue("The remote browser tab could not be closed: \(error)")
+        }
+      }
+      return tab
     }
     tabs.pageInUse = { [weak browser] in browser?.isPageShown($0, outside: window) ?? false }
     browser?.attach(window: window, tabs: tabs)
@@ -122,14 +140,12 @@ struct TabRestorationBinding {
       persistence.reconcileUnavailable(
         connection.sessionList.archivedByID, server: server, viewerID: viewer)
     }
-    tabs.loadSaved = {
-      persistence.savedTabs(session: $0, server: server, for: window, viewerID: viewer)
-    }
-    tabs.onUnavailable = {
-      persistence.suspendSessions($0, window: window, server: server, viewerID: viewer)
-    }
-    tabs.onListed = { persistence.reconcileUnavailable($0, server: server, viewerID: viewer) }
-    tabs.onRemove = { persistence.removeSessions($0, server: server, viewerID: viewer) }
+    (tabs.loadSaved, tabs.onUnavailable, tabs.onListed, tabs.onRemove) = (
+      { persistence.savedTabs(session: $0, server: server, for: window, viewerID: viewer) },
+      { persistence.suspendSessions($0, window: window, server: server, viewerID: viewer) },
+      { persistence.reconcileUnavailable($0, server: server, viewerID: viewer) },
+      { persistence.removeSessions($0, server: server, viewerID: viewer) }
+    )
     let session = session
     persistence.register(
       window: window, server: server, viewerID: viewer,
@@ -191,31 +207,6 @@ struct TabRestorationBinding {
     }
     return snapshot
   }
-  private static func closeRemoteTab(
-    _ tab: AppTab, in remoteBrowsers: RemoteBrowserTabs?, persistence: TabPersistence?
-  ) -> AppTab {
-    guard case .remoteBrowser(let sessionID, let tabID) = tab.content, let remoteBrowsers
-    else { return tab }
-    if RemoteBrowserTabs.isChromeTab(tabID) {
-      remoteBrowsers.detach(sessionID: sessionID, tabID: tabID)
-      return tab
-    }
-    var tab = tab
-    if let store = remoteBrowsers.existingStore(sessionID: sessionID, tabID: tabID) {
-      do {
-        tab.browserState = try RemoteBrowserTabRecord(url: store.lastURL, profile: store.profile)
-          .encoded()
-      } catch {
-        persistence?.reportIssue("A closed remote tab's address could not be kept: \(error)")
-      }
-    }
-    Task {
-      do { try await remoteBrowsers.close(sessionID: sessionID, tabID: tabID) } catch {
-        persistence?.reportIssue("The remote browser tab could not be closed: \(error)")
-      }
-    }
-    return tab
-  }
   private static func closePage(
     of tab: AppTab, in browser: (any BrowserTabHosting)?, persistence: TabPersistence?
   ) -> AppTab {
@@ -260,19 +251,9 @@ enum TabAdapter {
   ) -> TabItemState {
     var item = TabItemState(
       id: tab.id, kind: tab.content.kind, title: tab.title ?? "", isPinned: tab.isPinned)
-    populateItem(&item, tab: tab, session: session, browser: browser, sideChats: sideChats)
-    (item.groupID, item.leadsGroup, item.canMoveToNewWindow) = (
-      tab.content.sessionID, tab.content.isPrimaryChat, tab.content.ownWindowSessionID != nil
-    )
-    if hasBrowserHandoff(tab, session: session) { item.agentControl = .needsYou }
-    item.isClosable = !item.leadsGroup
-    if item.leadsGroup { item.canDuplicate = false }
-    return item
-  }
-  private static func populateItem(
-    _ item: inout TabItemState, tab: AppTab, session: ServerSession,
-    browser: (any BrowserTabHosting)?, sideChats: SideChatNumbers?
-  ) {
+    let (connection, list) = (session.connection, session.connection.sessionList)
+    let sessionID = tab.content.sessionID
+    let summary = sessionID.flatMap(list.sessionWithoutActivity)
     switch tab.content {
     case .newTab, .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage,
       .project, .grid:
@@ -280,106 +261,14 @@ enum TabAdapter {
         tab.content.kind == .newTab ? "New Tab" : tab.content.kind.label.capitalized, false
       )
     case .extensionPage(let extensionID, let route):
-      let page = session.connection.extensions?.page(extensionID: extensionID, route: route)
+      let page = connection.extensions?.page(extensionID: extensionID, route: route)
       (item.title, item.canDuplicate) = (
         page?.1.title ?? tab.title ?? TabKind.extensionPage.label, false
       )
-    case .chat, .harness, .agentBrowser, .sideChat, .sideChatSession, .subagent:
-      sessionItem(&item, tab: tab, session: session)
-      if let title = sideChats?[tab.id] { item.title = title }
-    case .terminal(let sessionID, let terminalID):
-      let store = session.terminals(of: sessionID)
-      let row = store?.terminals.rows.first { $0.terminal.id == terminalID }
-      (item.title, item.subtitle, item.status, item.canDuplicate) = (
-        store?.controllers[terminalID]?.title ?? row?.terminal.displayLabel ?? tab.title
-          ?? "Terminal", session.connection.sessionList.title(of: sessionID),
-        row.map(terminalStatus) ?? .none, false
-      )
-    case .pullRequest(let sessionID, let url, let commit):
-      pullRequestItem(
-        &item, tab: tab, session: session, sessionID: sessionID, url: url, commit: commit)
-    case .remoteBrowser(let sessionID, let tabID):
-      remoteItem(&item, tab: tab, session: session, sessionID: sessionID, tabID: tabID)
-    case .browser(let browserID):
-      browserItem(&item, tab: tab, browser: browser, browserID: browserID)
-    }
-  }
-  private static func pullRequestItem(
-    _ item: inout TabItemState, tab: AppTab, session: ServerSession, sessionID: String,
-    url: String?, commit: String?
-  ) {
-    if let url, let address = URL(string: url) {
-      let title = "PR #" + address.lastPathComponent
-      (item.title, item.link) = (
-        tab.title ?? (commit.map { title + " · " + $0.prefix(7) } ?? title), address
-      )
-    } else {
-      item.title = TabKind.pullRequest.label
-    }
-    (item.subtitle, item.canDuplicate) = (
-      session.connection.sessionList.title(of: sessionID), false
-    )
-  }
-  private static func browserItem(
-    _ item: inout TabItemState, tab: AppTab, browser: (any BrowserTabHosting)?, browserID: UUID
-  ) {
-    guard let status = browser?.status(of: browserID) else {
-      item.title = tab.title ?? "Browser"
-      return
-    }
-    (item.title, item.link, item.isPlayingAudio, item.favicon, item.profileColor) = (
-      pageTitle(status.title, url: status.url), status.url, status.isAudible, status.favicon,
-      status.profileColor
-    )
-    (item.agentControl, item.status) = (
-      status.agentControl, status.hasError ? .failed : (status.isLoading ? .loading : .none)
-    )
-  }
-  static func remoteAgentControl(_ control: RemoteBrowserControl?) -> TabAgentControl? {
-    guard let control else { return nil }
-    if control.handoff != nil { return .needsYou }
-    if control.owner == .user { return .user }
-    return switch control.agent {
-    case .active: .active
-    case .idle: .idle
-    case nil: nil
-    }
-  }
-  private static func remoteItem(
-    _ item: inout TabItemState, tab: AppTab, session: ServerSession, sessionID: String,
-    tabID: String
-  ) {
-    (item.subtitle, item.canDuplicate) = (
-      session.connection.sessionList.title(of: sessionID), false
-    )
-    guard let store = session.remoteBrowsers?.existingStore(sessionID: sessionID, tabID: tabID)
-    else {
-      item.title =
-        tab.title ?? (RemoteBrowserTabs.isChromeTab(tabID) ? "Remote Chrome" : "Remote Browser")
-      return
-    }
-    let navigation = store.navigation
-    let url = URL(string: navigation.url)
-    (item.title, item.link) = (pageTitle(navigation.title, url: url), url)
-    if store.isChrome {
-      if navigation.title.isEmpty && url?.host == nil { item.title = "Remote Chrome" }
-    } else {
-      item.agentControl = remoteAgentControl(store.snapshot.control)
-    }
-    item.status =
-      if store.isEnded { .exited } else if case .failed = store.snapshot.connection {
-        .failed
-      } else if navigation.loading { .loading } else { .none }
-  }
-  private static func sessionItem(_ item: inout TabItemState, tab: AppTab, session: ServerSession) {
-    let (connection, list) = (session.connection, session.connection.sessionList)
-    guard let id = tab.content.sessionID else { return }
-    let summary = list.sessionWithoutActivity(id)
-    let attention = status(list.attention(of: id).state, known: summary != nil)
-    switch tab.content {
-    case .chat:
+    case .chat(let id):
       (item.title, item.subtitle, item.status) = (
-        summary?.title ?? tab.title ?? "Session", summary.flatMap(context), attention
+        summary?.title ?? tab.title ?? "Session", summary.flatMap(context),
+        status(list.attention(of: id).state, known: summary != nil)
       )
       (item.isReadOnly, item.canRenameSession, item.link) = (
         summary?.isReadOnly ?? false, summary?.canRename == true,
@@ -390,12 +279,12 @@ enum TabAdapter {
       {
         item.viewMode = session.tabs.viewMode(id)
       }
-    case .harness:
+    case .harness(let id):
       (item.title, item.subtitle, item.status, item.canDuplicate) = (
         summary.map { "\($0.title) (agent)" } ?? tab.title ?? "Agent Terminal",
-        summary.flatMap(context), attention, false
+        summary.flatMap(context), status(list.attention(of: id).state, known: summary != nil), false
       )
-    case .sideChat(_, let rowID):
+    case .sideChat(let id, let rowID):
       let activity = connection.openConversation(id)?.watchRow(rowID).row?.activity
       (item.title, item.subtitle) = (
         activity.map { SideChatTabContainer.detail("question", in: $0) ?? $0.summary } ?? tab.title
@@ -403,7 +292,7 @@ enum TabAdapter {
       )
     case .sideChatSession(_, let childID):
       (item.title, item.subtitle, item.canDuplicate) = (
-        TabKind.sideChat.label, summary?.title, false
+        sideChats?[tab.id] ?? TabKind.sideChat.label, summary?.title, false
       )
       let child = childID.flatMap(connection.openConversation)
       if child?.header?.settings?.closed == true {
@@ -417,11 +306,72 @@ enum TabAdapter {
           .lazy.compactMap(\.self).first { !$0.isEmpty } ?? "Sub-agent", summary?.title, false
       )
       if connection.openConversation(childID)?.isRunning == true { item.status = .running }
-    default:
+    case .agentBrowser:
       (item.title, item.subtitle, item.isReadOnly, item.canDuplicate) = (
         "Agent Browser", summary?.title, true, false
       )
+    case .terminal(let sessionID, let terminalID):
+      let store = session.terminals(of: sessionID)
+      let row = store?.terminals.rows.first { $0.terminal.id == terminalID }
+      (item.title, item.subtitle, item.status, item.canDuplicate) = (
+        store?.controllers[terminalID]?.title ?? row?.terminal.displayLabel ?? tab.title
+          ?? "Terminal", list.title(of: sessionID), row.map(terminalStatus) ?? .none, false
+      )
+    case .pullRequest(let sessionID, let url, let commit):
+      if let url, let address = URL(string: url) {
+        let title = "PR #" + address.lastPathComponent
+        (item.title, item.link) = (
+          tab.title ?? (commit.map { title + " · " + $0.prefix(7) } ?? title), address
+        )
+      } else {
+        item.title = TabKind.pullRequest.label
+      }
+      (item.subtitle, item.canDuplicate) = (list.title(of: sessionID), false)
+    case .remoteBrowser(let sessionID, let tabID):
+      (item.subtitle, item.canDuplicate) = (list.title(of: sessionID), false)
+      if let store = session.remoteBrowsers?.existingStore(sessionID: sessionID, tabID: tabID) {
+        let navigation = store.navigation
+        let url = URL(string: navigation.url)
+        (item.title, item.link) = (pageTitle(navigation.title, url: url), url)
+        if store.isChrome {
+          if navigation.title.isEmpty && url?.host == nil { item.title = "Remote Chrome" }
+        } else {
+          item.agentControl = remoteAgentControl(store.snapshot.control)
+        }
+        item.status =
+          if store.isEnded { .exited } else if case .failed = store.snapshot.connection {
+            .failed
+          } else if navigation.loading { .loading } else { .none }
+      } else {
+        item.title =
+          tab.title ?? (RemoteBrowserTabs.isChromeTab(tabID) ? "Remote Chrome" : "Remote Browser")
+      }
+    case .browser(let browserID):
+      if let status = browser?.status(of: browserID) {
+        (item.title, item.link, item.isPlayingAudio, item.favicon, item.profileColor) = (
+          pageTitle(status.title, url: status.url), status.url, status.isAudible, status.favicon,
+          status.profileColor
+        )
+        (item.agentControl, item.status) = (
+          status.agentControl, status.hasError ? .failed : (status.isLoading ? .loading : .none)
+        )
+      } else {
+        item.title = tab.title ?? "Browser"
+      }
     }
+    (item.groupID, item.leadsGroup, item.canMoveToNewWindow) = (
+      sessionID, tab.content.isPrimaryChat, tab.content.ownWindowSessionID != nil
+    )
+    if hasBrowserHandoff(tab, session: session) { item.agentControl = .needsYou }
+    item.isClosable = !item.leadsGroup
+    if item.leadsGroup { item.canDuplicate = false }
+    return item
+  }
+  static func remoteAgentControl(_ control: RemoteBrowserControl?) -> TabAgentControl? {
+    guard let control else { return nil }
+    if control.handoff != nil { return .needsYou }
+    if control.owner == .user { return .user }
+    return control.agent.map { $0 == .active ? .active : .idle }
   }
   static func statusDetails(_ session: ServerSession) -> TabStatusDetails {
     TabStatusDetails(owner: session) { tabID in
@@ -480,11 +430,7 @@ enum TabAdapter {
     }
   }
   static func terminalStatus(_ row: TerminalRow) -> TabStatus {
-    switch row.status {
-    case .active: .terminalActivity
-    case .exited: .exited
-    case .idle, .unknown: .none
-    }
+    row.status == .active ? .terminalActivity : (row.status == .exited ? .exited : .none)
   }
   static func hasBrowserHandoff(_ tab: AppTab, session: ServerSession) -> Bool {
     let (tabID, remote): (String, Bool) =
@@ -526,7 +472,7 @@ struct TerminalTabView: PageAdapter {
   var identity: AnyHashable { TabPageOwner(session, sessionID, terminalID) }
   final class MountedTerminal {
     var view: SessionTerminalView?
-    var attempt: Attempt?
+    var attempt: (store: ObjectIdentifier, permission: Int64?, hostID: String?)?
     private let body = NativeSlot(content: nil)
     private let actions = NativeSlot(content: nil)
     private lazy var column: NativeStack = {
@@ -562,11 +508,6 @@ struct TerminalTabView: PageAdapter {
       page.show(column)
     }
   }
-  struct Attempt: Equatable {
-    let store: ObjectIdentifier
-    let permission: Int64?
-    let hostID: String?
-  }
   private var store: TerminalStore? { session.terminals(of: sessionID) }
   private var row: TerminalRow? { store?.terminals.rows.first { $0.terminal.id == terminalID } }
   func render(in page: PageAdapterContent<Self>) {
@@ -575,8 +516,18 @@ struct TerminalTabView: PageAdapter {
     if page.isVisible {
       if let store {
         page.load("terminals", key: ObjectIdentifier(store)) { store.terminals.refresh() }
+        if local.view == nil, let header = session.connection.openConversation(sessionID)?.header {
+          let attempt = (ObjectIdentifier(store), header.permissionLevel, header.settings?.hostId)
+          if local.attempt.map({ $0 != attempt }) ?? true {
+            local.attempt = attempt
+            if let controller = store.controller(
+              for: terminalID, permissionLevel: attempt.1, hostID: attempt.2)
+            {
+              local.view = SessionTerminalView(controller: controller, opener: opener)
+            }
+          }
+        }
       }
-      attach()
       if context.isActiveTabPane {
         context.sessionTitle?(
           row?.terminal.displayLabel ?? "Terminal",
@@ -606,21 +557,6 @@ struct TerminalTabView: PageAdapter {
     }
   }
   func stop() { local.view?.updateFocus(isShown: false, isActive: false) }
-  private func attach() {
-    guard local.view == nil, let store,
-      let header = session.connection.openConversation(sessionID)?.header
-    else { return }
-    let attempt = Attempt(
-      store: ObjectIdentifier(store), permission: header.permissionLevel,
-      hostID: header.settings?.hostId)
-    guard local.attempt != attempt else { return }
-    local.attempt = attempt
-    if let controller = store.controller(
-      for: terminalID, permissionLevel: attempt.permission, hostID: attempt.hostID)
-    {
-      local.view = SessionTerminalView(controller: controller, opener: opener)
-    }
-  }
 }
 struct SideChatTabContainer: PageAdapter {
   let session: ServerSession
@@ -629,28 +565,28 @@ struct SideChatTabContainer: PageAdapter {
   let showChat: @MainActor () -> Void
   var identity: AnyHashable { TabPageOwner(session, sessionID, rowID) }
   func render(in page: PageAdapterContent<Self>) {
-    let (panel, viewState) = (session.panel(of: sessionID), state)
-    page.show(
-      SideChatTabView(state: viewState, openConversation: showChat),
-      in: page.context.setting(\.chatPullRequestScope, PullRequestAdapter.chatReferences(panel)))
-    if case .loaded(_, let answer) = viewState.phase, answer?.contains("#") == true {
-      page.load("references", key: viewState.phase) { await panel?.loadChatReferenceInfo() }
-    }
-  }
-  private var state: SideChatTabState {
     let title = session.connection.sessionList.title(of: sessionID) ?? "the conversation"
-    guard let conversation = session.connection.openConversation(sessionID) else {
-      return SideChatTabState(phase: .loading, sessionTitle: title)
-    }
+    let phase: SideChatTabState.Phase
     // The watched row alone: reading `rows` would re-render this tab for every streamed delta.
-    guard let activity = conversation.watchRow(rowID).row?.activity else {
-      return SideChatTabState(
-        phase: conversation.header == nil ? .loading : .unavailable, sessionTitle: title)
+    if let conversation = session.connection.openConversation(sessionID) {
+      if let activity = conversation.watchRow(rowID).row?.activity {
+        phase = .loaded(
+          question: Self.detail("question", in: activity) ?? activity.summary,
+          answer: Self.detail("answer", in: activity))
+      } else {
+        phase = conversation.header == nil ? .loading : .unavailable
+      }
+    } else {
+      phase = .loading
     }
-    return SideChatTabState(
-      phase: .loaded(
-        question: Self.detail("question", in: activity) ?? activity.summary,
-        answer: Self.detail("answer", in: activity)), sessionTitle: title)
+    let panel = session.panel(of: sessionID)
+    page.show(
+      SideChatTabView(
+        state: SideChatTabState(phase: phase, sessionTitle: title), openConversation: showChat),
+      in: page.context.setting(\.chatPullRequestScope, PullRequestAdapter.chatReferences(panel)))
+    if case .loaded(_, let answer) = phase, answer?.contains("#") == true {
+      page.load("references", key: phase) { await panel?.loadChatReferenceInfo() }
+    }
   }
   static func detail(_ id: String, in activity: OmnigentCoreFFI.Activity) -> String? {
     activity.details.first { $0.id == id }?.text
@@ -835,7 +771,21 @@ struct RemoteBrowserTabContainer: PageAdapter {
   }
   func render(in page: PageAdapterContent<Self>) {
     page.identify("remote-browser-tab/\(sessionID)/\(tabID)")
-    if page.isVisible { attach() }
+    if page.isVisible, local.store == nil, let remote = session.remoteBrowsers {
+      if let existing = remote.existingStore(sessionID: sessionID, tabID: tabID) {
+        local.store = existing
+      } else {
+        let chrome = RemoteBrowserTabs.isChromeTab(tabID)
+        if chrome ? session.chromeTabID(in: sessionID) == tabID : remote.offered,
+          let target = session.remoteBrowserTarget(in: sessionID, chrome: chrome),
+          !chrome || target.mode == .control
+        {
+          let store = remote.store(sessionID: sessionID, tabID: tabID, record: Self.record(tab))
+          remote.attach(store, mode: target.mode, hostID: target.hostID)
+          local.store = store
+        }
+      }
+    }
     func unavailable(_ title: String, _ message: String) {
       page.unavailable(title, symbol: TabKind.remoteBrowser.systemImage, message: message)
     }
@@ -872,21 +822,6 @@ struct RemoteBrowserTabContainer: PageAdapter {
     }
   }
   func stop() { local.view?.control.isTabVisible = false }
-  private func attach() {
-    guard local.store == nil, let remote = session.remoteBrowsers else { return }
-    if let existing = remote.existingStore(sessionID: sessionID, tabID: tabID) {
-      local.store = existing
-      return
-    }
-    let chrome = RemoteBrowserTabs.isChromeTab(tabID)
-    guard chrome ? session.chromeTabID(in: sessionID) == tabID : remote.offered,
-      let target = session.remoteBrowserTarget(in: sessionID, chrome: chrome),
-      !chrome || target.mode == .control
-    else { return }
-    let store = remote.store(sessionID: sessionID, tabID: tabID, record: Self.record(tab))
-    remote.attach(store, mode: target.mode, hostID: target.hostID)
-    local.store = store
-  }
   static func record(_ tab: AppTab) -> RemoteBrowserTabRecord? {
     guard let data = tab.browserState else { return nil }
     do { return try RemoteBrowserTabRecord(decoding: data) } catch {

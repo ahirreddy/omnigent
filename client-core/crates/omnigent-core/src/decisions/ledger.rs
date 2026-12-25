@@ -15,29 +15,14 @@ use crate::macros::{pub_enums, pub_structs};
 pub const MAX_RETIRED_IDS: usize = 512;
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq)] pub enum DecisionState => "Where a card stands." {
-        Pending => "Waiting for an answer.",
-        Answered(DecisionResponse) => "Answered from this client and accepted by the server; the server's `response.elicitation_resolved` has not arrived yet.",
-    }
+    #[derive(Debug, Clone, PartialEq)] pub enum DecisionState { Pending, Answered(DecisionResponse) }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum RequestOutcome { Added, Replaced, Stale }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ResolvedOutcome { Retired(ElicitationResolution), Unknown }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum DecisionEventOutcome { Request(RequestOutcome), Resolved(ResolvedOutcome) }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq)] pub struct DecisionEntry => "A card and its state." {
-        pub decision: Decision => "The card.",
-        pub state: DecisionState => "Its state.",
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum RequestOutcome => "What a `response.elicitation_request` did." {
-        Added => "A new card.",
-        Replaced => "Replaced the pending card with the same id.",
-        Stale => "Ignored: the id was already resolved or answered (a replay or a stale request).",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ResolvedOutcome => "What a `response.elicitation_resolved` did." {
-        Retired(ElicitationResolution) => "Retired the card with this id.",
-        Unknown => "No card had this id. Nothing changed; in particular the running response continues.",
-    }
+    #[derive(Debug, Clone, PartialEq)] pub struct DecisionEntry { pub decision: Decision, pub state: DecisionState }
 }
 
 /// The cards one session shows.
@@ -232,13 +217,6 @@ impl SessionDecisions {
     ) -> Result<(), DecisionError> {
         self.pending_entry_mut(decision_id)?.state = DecisionState::Answered(response);
         Ok(())
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum DecisionEventOutcome => "What a stream event did to the session's decisions." {
-        Request(RequestOutcome) => "A `response.elicitation_request`.",
-        Resolved(ResolvedOutcome) => "A `response.elicitation_resolved`.",
     }
 }
 

@@ -8,9 +8,8 @@ use crate::content::{self, AttachmentPart, ContentPart};
 use crate::display;
 use crate::error::{DecodeError, FromWire, decode_as, serialized_object};
 use crate::native_tools::{NativeToolItem, NativeToolKind};
-use crate::wire_enum::{eq_structs, pub_enums, pub_structs, wire_enum};
+use crate::wire_enum::{eq_structs, pub_structs, wire_enum};
 
-/// Item types the server's agent loop does not send to the model (`NON_CONTENT_ITEM_TYPES`).
 pub const CONTEXT_FREE_ITEM_TYPES: &[&str] = &[
     "compaction",
     "error",
@@ -20,7 +19,6 @@ pub const CONTEXT_FREE_ITEM_TYPES: &[&str] = &[
     "terminal_command",
 ];
 
-/// Inner provider types that older payloads (and the web client) accept as top-level item types.
 pub const BARE_NATIVE_TOOL_TYPES: &[&str] = &[
     "web_search_call",
     "file_search_call",
@@ -32,83 +30,37 @@ pub const BARE_NATIVE_TOOL_TYPES: &[&str] = &[
 ];
 
 wire_enum! {
-    /// `ConversationItem.status`.
     pub enum ItemStatus {
-        Completed = "completed" => "`completed`.",
-        InProgress = "in_progress" => "`in_progress`.",
-        Incomplete = "incomplete" => "`incomplete`.",
-        Failed = "failed" => "`failed`.",
+        Completed = "completed", InProgress = "in_progress",
+        Incomplete = "incomplete", Failed = "failed",
     }
-    /// `MessageData.role`.
-    pub enum MessageRole {
-        User = "user" => "`user`.",
-        Assistant = "assistant" => "`assistant`.",
-    }
-    /// Where an error came from (`ErrorData.source`, `response.error`, `response.failed`).
-    pub enum ErrorSource {
-        Llm = "llm" => "`llm`.",
-        Execution = "execution" => "`execution`.",
-        Tool = "tool" => "`tool`.",
-        Harness = "harness" => "`harness`.",
-    }
-    /// `ErrorData.level`.
-    pub enum ErrorLevel {
-        Error = "error" => "`error`: a failure banner.",
-        Info = "info" => "`info`: a neutral banner.",
-    }
-    /// `RoutingDecisionData.scope`.
+    pub enum MessageRole { User = "user", Assistant = "assistant" }
+    pub enum ErrorSource { Llm = "llm", Execution = "execution", Tool = "tool", Harness = "harness" }
+    pub enum ErrorLevel { Error = "error", Info = "info" }
     pub enum RoutingScope {
-        Session = "session" => "`session`.",
-        Turn = "turn" => "`turn`.",
-        ChildSession = "child_session" => "`child_session`.",
-        NativeSubagent = "native_subagent" => "`native_subagent`.",
+        Session = "session", Turn = "turn",
+        ChildSession = "child_session", NativeSubagent = "native_subagent",
     }
-    /// `SlashCommandData.kind`.
-    pub enum SlashCommandKind {
-        Skill = "skill" => "`skill` (the server default).",
-        Command = "command" => "`command`.",
-    }
-    /// `TerminalCommandData.kind`.
-    pub enum TerminalCommandKind {
-        Input = "input" => "`input`: the command text.",
-        Output = "output" => "`output`: captured stdout and stderr.",
-    }
+    pub enum SlashCommandKind { Skill = "skill", Command = "command" }
+    pub enum TerminalCommandKind { Input = "input", Output = "output" }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConversationItem => "One persisted conversation item." {
-        pub id: String => "Store-assigned item id.",
-        pub status: Option<ItemStatus> => "Item status.",
-        pub response_id: Option<String> => "The turn or response the item belongs to.",
-        pub created_at: Option<i64> => "Unix seconds.",
-        pub created_by: Option<String> => "The human author, present only for human-authored items.",
-        pub data: ItemData => "The typed payload.",
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ConversationItem {
+        id: String, status: Option<ItemStatus>, response_id: Option<String>,
+        created_at: Option<i64>, created_by: Option<String>, data: ItemData,
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ItemData => "The typed payload of an item, by its `type`." {
-        Message(MessageData) => "`message`.",
-        FunctionCall(FunctionCallData) => "`function_call`.",
-        FunctionCallOutput(FunctionCallOutputData) => "`function_call_output`.",
-        Error(ErrorData) => "`error`.",
-        Reasoning(ReasoningData) => "`reasoning`.",
-        Compaction(CompactionData) => "`compaction`.",
-        NativeTool(NativeToolData) => "`native_tool` (and the bare provider types in [`BARE_NATIVE_TOOL_TYPES`]).",
-        ResourceEvent(ResourceEventData) => "`resource_event`.",
-        RoutingDecision(RoutingDecisionData) => "`routing_decision`.",
-        SlashCommand(SlashCommandData) => "`slash_command`.",
-        TerminalCommand(TerminalCommandData) => "`terminal_command`.",
-        Unknown { item_type: String => "The item `type`.", raw: Value => "The whole item as sent.", } => "A type this client does not know.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(untagged)] pub enum ToolOutput => "A tool result: a string on the current server; older and provider items may send blocks." {
-        Text(String) => "A string result (often JSON).",
-        Structured(Value) => "Any other JSON result.",
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ToolOutput {
+    Text(String),
+    Structured(Value),
 }
 
 impl ToolOutput {
-    /// The result, parsed when JSON, sanitised and bounded.
     #[must_use]
     pub fn safe_text(&self) -> String {
         match self {
@@ -118,30 +70,30 @@ impl ToolOutput {
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ReasoningSummaryPart => "One block of a reasoning `summary`." {
-        SummaryText { text: String => "The summary text." } => "`summary_text`: public summary text.",
-        Other { part_type: String => "The block type." } => "Any other block.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] #[serde(untagged)] pub enum CompactionWindowId => "A compaction window id: an integer or a string." {
-        Number(i64) => "Integer id.",
-        Text(String) => "String id.",
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReasoningSummaryPart {
+    SummaryText { text: String },
+    Other { part_type: String },
 }
 
-/// `NativeToolData`: a provider tool item wrapped by the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CompactionWindowId {
+    Number(i64),
+    Text(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NativeToolData {
-    /// The inner provider item.
     pub item: NativeToolItem,
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)] #[serde(rename_all = "snake_case")] pub enum ResourceAction => "What a resource receipt records." {
-        Created => "`*.created`.",
-        Deleted => "`*.deleted`.",
-        Updated => "Any other event.",
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceAction {
+    Created,
+    Deleted,
+    Updated,
 }
 
 const fn default_slash_kind() -> SlashCommandKind {
@@ -149,113 +101,117 @@ const fn default_slash_kind() -> SlashCommandKind {
 }
 
 eq_structs! {
-    /// `MessageData`.
     pub struct MessageData {
-        opt input_stable_id: String => "Original submitted id when a native mirror supplies its own item id.",
-        req role: MessageRole => "Who wrote the message.",
-        /// Content blocks.
-        #[serde(deserialize_with = "content::content_parts")]
-        content: Vec<ContentPart>,
-        /// The agent that wrote an assistant message (wire key `model`).
-        #[serde(default, rename = "model", alias = "agent", skip_serializing_if = "Option::is_none")]
-        agent: Option<String>,
-        flag is_meta => "Durable context that must never be shown as a transcript message.",
-        flag user_authored => "Confirmed user input.",
-        flag interrupted => "The assistant message was cut off by an interrupt.",
-        opt subagent_return_id: String => "Native task id of an explicitly completed child.",
-        opt stream_message_id: String => "The native live-preview stream this message finalises.",
-        opt phase: String => "Harness phase label, for example Codex `commentary`.",
-        opt startup_options: Value => "Startup options of a durable initial input.",
+        opt input_stable_id: String, req role: MessageRole,
+        #[serde(deserialize_with = "content::content_parts")] content: Vec<ContentPart>,
+        #[serde(default, rename = "model", alias = "agent", skip_serializing_if = "Option::is_none")] agent: Option<String>,
+        flag { is_meta, user_authored, interrupted },
+        opt { subagent_return_id: String, stream_message_id: String, phase: String, startup_options: Value },
     }
-    /// `FunctionCallData`.
     pub struct FunctionCallData {
-        /// The calling agent (wire key `model`).
-        #[serde(default, rename = "model", alias = "agent", skip_serializing_if = "Option::is_none")]
-        agent: Option<String>,
-        req name: String => "Tool name.",
-        req arguments: String => "Arguments as sent.",
-        opt call_id: String => "Call id shared with the output.",
-        opt namespace: String => "Tool namespace.",
+        #[serde(default, rename = "model", alias = "agent", skip_serializing_if = "Option::is_none")] agent: Option<String>,
+        req { name: String, arguments: String }, opt { call_id: String, namespace: String },
     }
-    /// `FunctionCallOutputData`.
     pub struct FunctionCallOutputData {
-        opt call_id: String => "Call id shared with the call.",
-        req output: ToolOutput => "The result.",
-        opt subagent_return_id: String => "Native task id of an explicitly completed child.",
+        opt call_id: String, req output: ToolOutput, opt subagent_return_id: String,
     }
-    /// `ErrorData`: an operator-visible failure.
     pub struct ErrorData {
-        opt source: ErrorSource => "Where the error came from.",
-        req code: String => "Stable classifier.",
-        req message: String => "Human-readable message.",
-        opt level: ErrorLevel => "Rendering level.",
-        opt title: String => "Short headline.",
-        opt cause: String => "Why it failed.",
-        opt remediation: String => "A concrete next step.",
+        opt source: ErrorSource, req { code: String, message: String },
+        opt { level: ErrorLevel, title: String, cause: String, remediation: String },
     }
-    /// `ReasoningData`.
     pub struct ReasoningData {
-        /// The reasoning agent (wire key `model`).
-        #[serde(default, rename = "model", alias = "agent", skip_serializing_if = "Option::is_none")]
-        agent: Option<String>,
-        def summary: Vec<ReasoningSummaryPart> => "Summary blocks.",
+        #[serde(default, rename = "model", alias = "agent", skip_serializing_if = "Option::is_none")] agent: Option<String>,
+        def summary: Vec<ReasoningSummaryPart>,
     }
-    /// `CompactionData`.
     pub struct CompactionData {
-        req summary: String => "The summary that replaces earlier context.",
-        opt last_item_id: String => "The last item (inclusive) the summary covers.",
-        opt model: String => "The summarising model.",
-        opt token_count: u64 => "Approximate summary token count.",
-        opt window_id: CompactionWindowId => "Vendor compaction window id.",
+        req summary: String,
+        opt { last_item_id: String, model: String, token_count: u64, window_id: CompactionWindowId },
     }
-    /// `ResourceEventData`: a durable receipt of a session resource lifecycle event.
     pub struct ResourceEventData {
-        req event_type: String => "The SSE event type.",
-        req resource_id: String => "The resource id.",
-        req resource_type: String => "The resource kind.",
-        opt resource: Map<String, Value> => "The full resource for `created`.",
+        req { event_type: String, resource_id: String, resource_type: String },
+        opt resource: Map<String, Value>,
     }
-    /// `RoutingDecisionData`.
     pub struct RoutingDecisionData {
-        req model: String => "The model the router chose.",
-        req applied: bool => "True when the model actually ran.",
-        def rationale: String => "The router's explanation.",
-        opt agent: String => "The agent the decision applies to.",
-        opt harness: String => "The harness the decision applies to.",
-        opt scope: RoutingScope => "What the decision governs.",
-        opt decision_id: String => "Router decision id.",
-        opt raw_model: String => "The router's pick before resolution.",
-        opt attempted_override: String => "The model the spawning agent asked for.",
-        opt router_source: String => "Which router decided.",
-        opt task_description: String => "The task or spawn the decision was for.",
+        req { model: String, applied: bool }, def rationale: String,
+        opt {
+            agent: String, harness: String, scope: RoutingScope, decision_id: String,
+            raw_model: String, attempted_override: String, router_source: String,
+            task_description: String,
+        },
     }
-    /// `SlashCommandData`: a receipt of a slash command or skill invocation.
     pub struct SlashCommandData {
-        opt input_stable_id: String => "Original submitted id when a native mirror supplies its own item id.",
-        /// The harness or agent (wire key `model`).
-        #[serde(default, rename = "model", alias = "agent", skip_serializing_if = "Option::is_none")]
-        agent: Option<String>,
-        /// Skill or command; `skill` when absent.
-        #[serde(default = "default_slash_kind")]
-        kind: SlashCommandKind,
-        req name: String => "Command name, normally without the leading `/`.",
-        def arguments: String => "Raw arguments; empty when none.",
-        opt output: String => "Command output.",
-        opt startup_options: Value => "Startup options of a durable initial input.",
+        opt input_stable_id: String,
+        #[serde(default, rename = "model", alias = "agent", skip_serializing_if = "Option::is_none")] agent: Option<String>,
+        #[serde(default = "default_slash_kind")] kind: SlashCommandKind,
+        req name: String, def arguments: String, opt { output: String, startup_options: Value },
     }
-    /// Identity linking a harness shell input to the submitted user message.
-    pub struct TerminalSubmission {
-        opt stable_id: String => "Client-generated stable send id, when available.",
-        opt pending_id: String => "Server-generated queue entry id.",
-    }
-    /// `TerminalCommandData`: a shell-mode command or its output.
+    pub struct TerminalSubmission { opt { stable_id: String, pending_id: String } }
     pub struct TerminalCommandData {
-        opt submission: TerminalSubmission => "Present when the harness advertises input correlation.",
-        req kind: TerminalCommandKind => "Input or output.",
-        opt input: String => "The command text (`input`).",
-        opt stdout: String => "Captured stdout (`output`).",
-        opt stderr: String => "Captured stderr (`output`).",
+        opt submission: TerminalSubmission, req kind: TerminalCommandKind,
+        opt { input: String, stdout: String, stderr: String },
     }
+}
+
+macro_rules! item_variants {
+    ($( $v:ident($ty:ty) = $wire:literal $(=> $dec:expr)? ),+ $(,)?) => {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub enum ItemData {
+            $( $v($ty), )+
+            Unknown { item_type: String, raw: Value },
+        }
+
+        impl ItemData {
+            #[must_use]
+            pub fn wire_type(&self) -> &str {
+                match self {
+                    $( Self::$v(_) => $wire, )+
+                    Self::Unknown { item_type, .. } => item_type,
+                }
+            }
+
+            fn decode(item_type: &str, payload: Map<String, Value>) -> Result<Self, DecodeError> {
+                let context = || format!("item `{item_type}`");
+                let val = Value::Object(payload);
+                Ok(match item_type {
+                    $( $wire => Self::$v(item_variants!(@dec val, context $(, $dec)?)), )+
+                    bare => {
+                        let Value::Object(mut fields) = val else {
+                            return Err(DecodeError::NotAnObject { context: context() });
+                        };
+                        fields.entry("type").or_insert_with(|| Value::String(bare.to_owned()));
+                        Self::NativeTool(NativeToolData { item: NativeToolItem::from_fields(fields)? })
+                    }
+                })
+            }
+
+            fn to_value(&self) -> Result<Value, serde_json::Error> {
+                match self {
+                    $( Self::$v(data) => serde_json::to_value(data), )+
+                    Self::Unknown { raw, .. } => Ok(raw.clone()),
+                }
+            }
+        }
+
+        fn is_known_item_type(item_type: &str) -> bool {
+            matches!(item_type, $( $wire )|+) || BARE_NATIVE_TOOL_TYPES.contains(&item_type)
+        }
+    };
+    (@dec $val:ident, $ctx:ident) => { decode_as($val, $ctx)? };
+    (@dec $val:ident, $ctx:ident, $dec:expr) => { ($dec)($val, $ctx)? };
+}
+
+item_variants! {
+    Message(MessageData) = "message",
+    FunctionCall(FunctionCallData) = "function_call",
+    FunctionCallOutput(FunctionCallOutputData) = "function_call_output",
+    Error(ErrorData) = "error" => |v, c| validated_error(decode_as(v, c)?),
+    Reasoning(ReasoningData) = "reasoning",
+    Compaction(CompactionData) = "compaction",
+    NativeTool(NativeToolData) = "native_tool" => |v, _| native_tool_wrapper(v),
+    ResourceEvent(ResourceEventData) = "resource_event",
+    RoutingDecision(RoutingDecisionData) = "routing_decision",
+    SlashCommand(SlashCommandData) = "slash_command",
+    TerminalCommand(TerminalCommandData) = "terminal_command",
 }
 
 const CONTINUED_SESSION_PREFIX: &str =
@@ -267,13 +223,11 @@ const NATIVE_INTERRUPT_RECORDS: [&str; 2] = [
 ];
 
 impl MessageData {
-    /// Text and refusal blocks joined with newlines.
     #[must_use]
     pub fn visible_text(&self) -> String {
         content::visible_text(&self.content)
     }
 
-    /// Attachment descriptors, in order.
     pub fn attachments(&self) -> impl Iterator<Item = &AttachmentPart> {
         self.content.iter().filter_map(|part| match part {
             ContentPart::Attachment(attachment) => Some(attachment),
@@ -281,37 +235,31 @@ impl MessageData {
         })
     }
 
-    /// True when the message is hidden harness context.
+    fn texts(&self) -> impl Iterator<Item = &str> {
+        self.content.iter().filter_map(ContentPart::text)
+    }
+
     #[must_use]
     pub fn is_hidden_context(&self) -> bool {
         self.is_meta
-            || (self.role == MessageRole::User
-                && self
-                    .content
-                    .iter()
-                    .filter_map(ContentPart::text)
-                    .any(is_legacy_context))
+            || (self.role == MessageRole::User && self.texts().any(is_legacy_context))
             || self.is_interrupt_marker()
     }
 
-    /// True for a user message whose text starts with the summary Claude Code injects after `/compact`.
     #[must_use]
     pub fn is_continuation_summary(&self) -> bool {
         self.role == MessageRole::User
             && self
-                .content
-                .iter()
-                .filter_map(ContentPart::text)
+                .texts()
                 .any(|text| text.starts_with(CONTINUED_SESSION_PREFIX))
     }
 
-    /// True for the user-role record of an interrupt rather than something the person typed.
     #[must_use]
     pub fn is_interrupt_marker(&self) -> bool {
         if self.role != MessageRole::User || self.attachments().next().is_some() {
             return false;
         }
-        let text: String = self.content.iter().filter_map(ContentPart::text).collect();
+        let text: String = self.texts().collect();
         let first_line = text.split('\n').next().unwrap_or_default();
         first_line == RUNNER_INTERRUPT_HEADER || NATIVE_INTERRUPT_RECORDS.contains(&first_line)
     }
@@ -328,7 +276,6 @@ fn is_legacy_context(text: &str) -> bool {
 }
 
 impl FunctionCallData {
-    /// The arguments, parsed when JSON, sanitised and bounded.
     #[must_use]
     pub fn safe_arguments(&self) -> String {
         display::safe_display_str(&self.arguments)
@@ -336,7 +283,6 @@ impl FunctionCallData {
 }
 
 impl ReasoningData {
-    /// The `summary_text` blocks joined with blank lines, bounded; empty when none was given.
     #[must_use]
     pub fn public_summary(&self) -> String {
         let parts: Vec<String> = self
@@ -355,7 +301,6 @@ impl ReasoningData {
 }
 
 impl ResourceEventData {
-    /// Created, deleted or updated, from the event type's suffix.
     #[must_use]
     pub fn action(&self) -> ResourceAction {
         if self.event_type.ends_with(".deleted") {
@@ -367,7 +312,6 @@ impl ResourceEventData {
         }
     }
 
-    /// The resource's `name`, `path` or `title`, when the receipt carries the resource.
     #[must_use]
     pub fn resource_name(&self) -> Option<&str> {
         let resource = self.resource.as_ref()?;
@@ -378,101 +322,35 @@ impl ResourceEventData {
 }
 
 impl SlashCommandData {
-    /// `/<name> <arguments>`, with the arguments sanitised.
     #[must_use]
     pub fn invocation(&self) -> String {
-        let name = self.name.trim_matches('/');
-        let arguments = display::safe_display_str(&self.arguments);
-        if arguments.is_empty() {
+        let (name, args) = (
+            self.name.trim_matches('/'),
+            display::safe_display_str(&self.arguments),
+        );
+        if args.is_empty() {
             format!("/{name}")
         } else {
-            format!("/{name} {arguments}")
+            format!("/{name} {args}")
         }
     }
 }
 
 impl ItemData {
-    /// The wire `type`.
-    #[must_use]
-    pub fn wire_type(&self) -> &str {
-        match self {
-            Self::Message(_) => "message",
-            Self::FunctionCall(_) => "function_call",
-            Self::FunctionCallOutput(_) => "function_call_output",
-            Self::Error(_) => "error",
-            Self::Reasoning(_) => "reasoning",
-            Self::Compaction(_) => "compaction",
-            Self::NativeTool(_) => "native_tool",
-            Self::ResourceEvent(_) => "resource_event",
-            Self::RoutingDecision(_) => "routing_decision",
-            Self::SlashCommand(_) => "slash_command",
-            Self::TerminalCommand(_) => "terminal_command",
-            Self::Unknown { item_type, .. } => item_type,
-        }
-    }
-
-    /// True for types the server keeps out of model context (see [`CONTEXT_FREE_ITEM_TYPES`]).
     #[must_use]
     pub fn is_context_free(&self) -> bool {
         CONTEXT_FREE_ITEM_TYPES.contains(&self.wire_type())
     }
 
-    /// The call id of a function call, its output, or a provider tool call.
     #[must_use]
     pub fn call_id(&self) -> Option<&str> {
         match self {
-            Self::FunctionCall(data) => data.call_id.as_deref(),
-            Self::FunctionCallOutput(data) => data.call_id.as_deref(),
-            Self::NativeTool(data) => data.item.call_id(),
+            Self::FunctionCall(d) => d.call_id.as_deref(),
+            Self::FunctionCallOutput(d) => d.call_id.as_deref(),
+            Self::NativeTool(d) => d.item.call_id(),
             _ => None,
         }
     }
-
-    fn decode(item_type: &str, payload: Map<String, Value>) -> Result<Self, DecodeError> {
-        let context = || format!("item `{item_type}`");
-        let val = Value::Object(payload);
-        Ok(match item_type {
-            "message" => Self::Message(decode_as(val, context)?),
-            "function_call" => Self::FunctionCall(decode_as(val, context)?),
-            "function_call_output" => Self::FunctionCallOutput(decode_as(val, context)?),
-            "error" => Self::Error(validated_error(decode_as(val, context)?)?),
-            "reasoning" => Self::Reasoning(decode_as(val, context)?),
-            "compaction" => Self::Compaction(decode_as(val, context)?),
-            "native_tool" => Self::NativeTool(native_tool_wrapper(val)?),
-            "resource_event" => Self::ResourceEvent(decode_as(val, context)?),
-            "routing_decision" => Self::RoutingDecision(decode_as(val, context)?),
-            "slash_command" => Self::SlashCommand(decode_as(val, context)?),
-            "terminal_command" => Self::TerminalCommand(decode_as(val, context)?),
-            bare => {
-                let Value::Object(mut fields) = val else {
-                    return Err(DecodeError::NotAnObject { context: context() });
-                };
-                fields
-                    .entry("type")
-                    .or_insert_with(|| Value::String(bare.to_owned()));
-                Self::NativeTool(NativeToolData {
-                    item: NativeToolItem::from_fields(fields)?,
-                })
-            }
-        })
-    }
-}
-
-fn is_known_item_type(item_type: &str) -> bool {
-    matches!(
-        item_type,
-        "message"
-            | "function_call"
-            | "function_call_output"
-            | "error"
-            | "reasoning"
-            | "compaction"
-            | "native_tool"
-            | "resource_event"
-            | "routing_decision"
-            | "slash_command"
-            | "terminal_command"
-    ) || BARE_NATIVE_TOOL_TYPES.contains(&item_type)
 }
 
 fn validated_error(data: ErrorData) -> Result<ErrorData, DecodeError> {
@@ -499,46 +377,40 @@ fn native_tool_wrapper(value: Value) -> Result<NativeToolData, DecodeError> {
 }
 
 impl ConversationItem {
-    /// The item's wire type.
     #[must_use]
     pub fn item_type(&self) -> &str {
         self.data.wire_type()
     }
 
-    /// True for a message that is hidden harness context (see [`MessageData::is_hidden_context`]).
     #[must_use]
     pub fn is_hidden_context(&self) -> bool {
-        matches!(&self.data, ItemData::Message(message) if message.is_hidden_context())
+        matches!(&self.data, ItemData::Message(m) if m.is_hidden_context())
     }
 
-    /// True for an interrupt marker message (see [`MessageData::is_interrupt_marker`]).
     #[must_use]
     pub fn is_interrupt_marker(&self) -> bool {
-        matches!(&self.data, ItemData::Message(message) if message.is_interrupt_marker())
+        matches!(&self.data, ItemData::Message(m) if m.is_interrupt_marker())
     }
 
-    /// The native tool kind, for a provider tool item.
     #[must_use]
     pub const fn native_tool_kind(&self) -> Option<&NativeToolKind> {
         match &self.data {
-            ItemData::NativeTool(data) => Some(&data.item.kind),
+            ItemData::NativeTool(d) => Some(&d.item.kind),
             _ => None,
         }
     }
 
-    /// Builds an item from the nested `{item_id, type, data}` triple of `session.input.consumed`.
-    /// # Errors
-    /// As [`FromWire::from_value`].
     pub fn from_parts(
         id: &str,
         item_type: &str,
         data: Map<String, Value>,
         created_by: Option<&str>,
     ) -> Result<Self, DecodeError> {
-        let mut fields = Map::new();
-        fields.insert("id".to_owned(), Value::String(id.to_owned()));
-        fields.insert("type".to_owned(), Value::String(item_type.to_owned()));
-        fields.insert("data".to_owned(), Value::Object(data));
+        let mut fields = Map::from_iter([
+            ("id".to_owned(), Value::String(id.to_owned())),
+            ("type".to_owned(), Value::String(item_type.to_owned())),
+            ("data".to_owned(), Value::Object(data)),
+        ]);
         if let Some(created_by) = created_by {
             fields.insert(
                 "created_by".to_owned(),
@@ -555,7 +427,7 @@ pub(crate) fn required_string(
     context: &str,
 ) -> Result<String, DecodeError> {
     match fields.get(key) {
-        Some(Value::String(value)) if !value.is_empty() => Ok(value.clone()),
+        Some(Value::String(v)) if !v.is_empty() => Ok(v.clone()),
         _ => Err(DecodeError::missing(context, key)),
     }
 }
@@ -567,11 +439,11 @@ fn optional<T: serde::de::DeserializeOwned>(
 ) -> Result<Option<T>, DecodeError> {
     match fields.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(value) => serde_json::from_value(value.clone())
+        Some(v) => serde_json::from_value(v.clone())
             .map(Some)
-            .map_err(|error| DecodeError::Invalid {
+            .map_err(|e| DecodeError::Invalid {
                 context: format!("{context} `{key}`"),
-                message: error.to_string(),
+                message: e.to_string(),
             }),
     }
 }
@@ -625,28 +497,17 @@ impl<'de> Deserialize<'de> for ConversationItem {
 
 impl Serialize for ConversationItem {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let data = match &self.data {
-            ItemData::Unknown { raw, .. } => return raw.serialize(serializer),
-            ItemData::Message(data) => serde_json::to_value(data),
-            ItemData::FunctionCall(data) => serde_json::to_value(data),
-            ItemData::FunctionCallOutput(data) => serde_json::to_value(data),
-            ItemData::Error(data) => serde_json::to_value(data),
-            ItemData::Reasoning(data) => serde_json::to_value(data),
-            ItemData::Compaction(data) => serde_json::to_value(data),
-            ItemData::NativeTool(data) => serde_json::to_value(data),
-            ItemData::ResourceEvent(data) => serde_json::to_value(data),
-            ItemData::RoutingDecision(data) => serde_json::to_value(data),
-            ItemData::SlashCommand(data) => serde_json::to_value(data),
-            ItemData::TerminalCommand(data) => serde_json::to_value(data),
+        if let ItemData::Unknown { raw, .. } = &self.data {
+            return raw.serialize(serializer);
         }
-        .map_err(S::Error::custom)?;
-        let data = serialized_object(data, "item data")?;
-        let mut fields = Map::new();
-        fields.insert("id".to_owned(), Value::String(self.id.clone()));
-        fields.insert(
-            "type".to_owned(),
-            Value::String(self.item_type().to_owned()),
-        );
+        let data = serialized_object(self.data.to_value().map_err(S::Error::custom)?, "item data")?;
+        let mut fields = Map::from_iter([
+            ("id".to_owned(), Value::String(self.id.clone())),
+            (
+                "type".to_owned(),
+                Value::String(self.item_type().to_owned()),
+            ),
+        ]);
         for (key, value) in [
             (
                 "status",
@@ -669,17 +530,14 @@ impl Serialize for ConversationItem {
 
 impl Serialize for ReasoningSummaryPart {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut fields = Map::new();
         match self {
             Self::SummaryText { text } => {
-                fields.insert("type".to_owned(), Value::String("summary_text".to_owned()));
-                fields.insert("text".to_owned(), Value::String(text.clone()));
+                serde_json::json!({"type": "summary_text", "text": text}).serialize(serializer)
             }
             Self::Other { part_type } => {
-                fields.insert("type".to_owned(), Value::String(part_type.clone()));
+                serde_json::json!({"type": part_type}).serialize(serializer)
             }
         }
-        fields.serialize(serializer)
     }
 }
 

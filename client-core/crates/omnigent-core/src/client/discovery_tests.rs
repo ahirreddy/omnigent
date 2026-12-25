@@ -1,6 +1,6 @@
 //! Server discovery through [`ClientCore::discover_server`].
 
-use super::test_support::{DEBUG, fixture_text, run};
+use super::test_support::prelude::*;
 use super::*;
 use crate::AuthMode;
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, TransportError};
@@ -12,13 +12,14 @@ struct Fake(
 );
 impl Fake {
     fn ok(status: u16, ct: &str, body: &[u8]) -> Self {
-        let headers = vec![HttpHeader::new("CONTENT-TYPE", ct)];
-        let r = HttpResponse {
-            status,
-            headers,
-            body: body.to_vec(),
-        };
-        Self(Ok(r), RefCell::new(Vec::new()))
+        Self(
+            Ok(HttpResponse {
+                status,
+                headers: vec![HttpHeader::new("CONTENT-TYPE", ct)],
+                body: body.to_vec(),
+            }),
+            RefCell::new(Vec::new()),
+        )
     }
 }
 impl HttpTransport for Fake {
@@ -47,58 +48,37 @@ fn rel(status: u16, ct: &str, body: &[u8], url: &str) -> Result<ServerDiscovery,
 
 #[test]
 fn fetches_manifests_falls_back_and_maps_errors() {
-    let f = Fake::ok(200, "application/json; charset=utf-8", &fx("oidc.json"));
-    let (outcome, calls) = disc(f, DEBUG, "localhost:6767/omnigent/?o=1#chat");
-    assert_eq!(
-        calls[0].url,
-        "http://localhost:6767/.well-known/omnigent.json"
+    let (u, json, html) = (
+        "https://h.example.com",
+        "application/json",
+        "text/html; charset=utf-8",
+    );
+    let (outcome, calls) = disc(
+        Fake::ok(200, "application/json; charset=utf-8", &fx("oidc.json")),
+        DEBUG,
+        "localhost:6767/omnigent/?o=1#chat",
     );
     let oidc = outcome.unwrap();
-    assert_eq!(oidc.auth_mode, Some(AuthMode::Oidc));
-    assert_eq!(oidc.native_redirect_uris.len(), 2);
-    let acc = rel(
-        200,
-        "application/json",
-        &fx("accounts.json"),
-        "omnigent.example.com",
-    )
-    .unwrap();
-    assert!(
-        acc.base_url == "https://omnigent.example.com" && acc.auth_mode == Some(AuthMode::Accounts)
-    );
-    let unk = rel(
-        200,
-        "application/json",
-        &fx("unknown-mode.json"),
-        "https://h.example.com",
-    )
-    .unwrap();
-    assert!(matches!(unk.auth_mode, Some(AuthMode::Unknown { value }) if value == "saml"));
-    let u = "https://h.example.com";
-    let (json, html) = ("application/json", "text/html; charset=utf-8");
-    assert!(
-        rel(404, json, br#"{"detail":"x"}"#, "https://h.example.com/")
-            .unwrap()
-            .auth_mode
-            .is_none()
-    );
-    assert!(
-        rel(200, html, br#"{"manifest_version":1}"#, u)
-            .unwrap()
-            .auth_mode
-            .is_none()
-    );
-    let e500 = rel(500, "text/plain", b"down", u).unwrap_err();
-    assert!(matches!(e500, CoreError::HttpStatus { status: 500, body } if body == "down"));
-    assert!(matches!(
-        rel(200, json, br#"{"manifest_version":"1"}"#, u),
-        Err(CoreError::Decode { .. })
-    ));
+    let acc = rel(200, json, &fx("accounts.json"), "omnigent.example.com").unwrap();
+    let unk = rel(200, json, &fx("unknown-mode.json"), u).unwrap();
     let off = TransportError::Offline {
         message: "no route".into(),
     };
-    let got = disc(Fake(Err(off.clone()), RefCell::new(Vec::new())), REL, u).0;
-    assert_eq!(got, Err(CoreError::Transport(off)));
-    let (bad_u, calls) = disc(Fake::ok(200, json, b"{}"), REL, "http://example.com");
-    assert!(matches!(bad_u, Err(CoreError::InvalidUrl { .. })) && calls.is_empty());
+    let (bad_u, bad_calls) = disc(Fake::ok(200, json, b"{}"), REL, "http://example.com");
+    asserts! {
+        acc.base_url == "https://omnigent.example.com" && acc.auth_mode == Some(AuthMode::Accounts);
+        rel(404, json, br#"{"detail":"x"}"#, "https://h.example.com/").unwrap().auth_mode.is_none();
+        rel(200, html, br#"{"manifest_version":1}"#, u).unwrap().auth_mode.is_none();
+        bad_calls.is_empty();
+    }
+    chk! {
+        unk.auth_mode => Some(AuthMode::Unknown { value }) if value == "saml";
+        rel(500, "text/plain", b"down", u) => Err(CoreError::HttpStatus { status: 500, body }) if body == "down";
+        rel(200, json, br#"{"manifest_version":"1"}"#, u) => Err(CoreError::Decode { .. });
+        bad_u => Err(CoreError::InvalidUrl { .. });
+    }
+    eqs! {
+        (calls[0].url.as_str(), oidc.auth_mode, oidc.native_redirect_uris.len()) => ("http://localhost:6767/.well-known/omnigent.json", Some(AuthMode::Oidc), 2);
+        disc(Fake(Err(off.clone()), RefCell::new(Vec::new())), REL, u).0 => Err(CoreError::Transport(off));
+    }
 }

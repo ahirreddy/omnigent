@@ -39,7 +39,6 @@ extension NativeViewContext {
     set { self[AttachmentPreviewsOption.self] = newValue }
   }
 }
-
 nonisolated struct MessageDecoration: Hashable, Sendable {
   var timestamp: Date?
   var showsActions = false
@@ -49,7 +48,6 @@ nonisolated struct MessageDecoration: Hashable, Sendable {
   var promptReferences: ChatPullRequestReferences?
   var promptState: PromptRunState?
 }
-
 struct MessageRowView: Equatable {
   let row: Row
   let decoration: MessageDecoration
@@ -205,7 +203,6 @@ struct MessageRowView: Equatable {
     return stack
   }
 }
-
 private final class AlignedMessageBubble: NativeSlot {
   var minimumLeading: CGFloat = 0
   var maximumWidth: CGFloat = .infinity
@@ -224,7 +221,6 @@ private final class AlignedMessageBubble: NativeSlot {
         width: size.width, height: size.height))
   }
 }
-
 nonisolated enum MessageTimestamp {
   static func format(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
     if calendar.isDate(date, inSameDayAs: now) {
@@ -237,7 +233,6 @@ nonisolated enum MessageTimestamp {
     return "\(day), \(time)\(year)"
   }
 }
-
 struct AuthorAvatar {
   let name: String
   var initials: String?
@@ -272,7 +267,6 @@ struct AuthorAvatar {
     return palette[hash % palette.count]
   }
 }
-
 struct InterruptedLabel {
   let rowID: String
   static let title: LocalizedStringResource = "Interrupted"
@@ -287,7 +281,6 @@ struct InterruptedLabel {
     ).named(identifier)
   }
 }
-
 struct UnsupportedContentView {
   let activity: Activity
   let rowID: String
@@ -323,7 +316,6 @@ struct UnsupportedContentView {
     return "\(trimmed) \u{00B7} not shown in this app"
   }
 }
-
 class FlowLayout: NativeLayoutView {
   let spacing: CGFloat
   init(spacing: CGFloat = 6, views: [NativeView] = []) {
@@ -360,7 +352,8 @@ class FlowLayout: NativeLayoutView {
   override func arrange(in rect: CGRect) { _ = compute(width: rect.width, placing: rect) }
   private func compute(width: CGFloat?, placing rect: CGRect?) -> CGSize {
     let limit = width ?? .infinity
-    var rows: [(top: CGFloat, height: CGFloat, items: [(view: NativeView, x: CGFloat, size: CGSize)])] = []
+    var rows:
+      [(top: CGFloat, height: CGFloat, items: [(view: NativeView, x: CGFloat, size: CGSize)])] = []
     var (cursorX, cursorY, lineHeight, usedWidth) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
     var current: [(view: NativeView, x: CGFloat, size: CGSize)] = []
     for view in subviews where !view.isHidden {
@@ -391,7 +384,6 @@ class FlowLayout: NativeLayoutView {
     return CGSize(width: usedWidth, height: cursorY + lineHeight)
   }
 }
-
 struct PromptRunStateLabel {
   let state: PromptRunState
   let rowID: String
@@ -402,11 +394,11 @@ struct PromptRunStateLabel {
     line.append(contentIcon(state.symbol, size: 11, color: tint))
     line.append(
       contentLabel(title, font: context.font(.caption1, weight: .medium), color: tint, lines: 1))
-    line.configureAccessibility(id: "prompt-state-\(rowID)", label: title, role: .staticText, isElement: true)
+    line.configureAccessibility(
+      id: "prompt-state-\(rowID)", label: title, role: .staticText, isElement: true)
     return line
   }
 }
-
 nonisolated enum UserPrompt {
   static let collapseThreshold = 12_000
   struct Mention: Hashable, Sendable {
@@ -448,7 +440,6 @@ nonisolated enum UserPrompt {
     path.hasPrefix("/") || path.hasPrefix("\\\\") || path.wholeMatch(of: /[A-Za-z]:[\\\/].*/) != nil
   }
 }
-
 struct UserPromptBody {
   let text: String
   var references: ChatPullRequestReferences?
@@ -490,7 +481,6 @@ struct UserPromptBody {
     return slot
   }
 }
-
 extension UserPrompt { static let collapseTitle = "Collapse prompt" }
 struct UserPromptToggle {
   let title: String
@@ -507,7 +497,6 @@ struct UserPromptToggle {
     return button
   }
 }
-
 struct AttachedPathChips {
   let mentions: [UserPrompt.Mention]
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -528,7 +517,6 @@ struct AttachedPathChips {
     return flow
   }
 }
-
 nonisolated enum PromptCommand {
   static let destination = "omnigent-command:"
   static func range(in text: String, commands: [SlashCommand]) -> Range<Int>? {
@@ -543,18 +531,7 @@ nonisolated enum PromptCommand {
     let end = markdown.index(start, offsetBy: range.count)
     return "\(markdown[..<start])[\(markdown[start..<end])](\(destination))\(markdown[end...])"
   }
-  static func tinted(_ text: AttributedString, color: NativeColor) -> AttributedString {
-    guard text.runs[PromptCommandAttribute.self].contains(where: { $0.0 == true }) else {
-      return text
-    }
-    var tinted = text
-    for (marked, range) in text.runs[PromptCommandAttribute.self] where marked == true {
-      tinted[range].foregroundColor = color
-    }
-    return tinted
-  }
 }
-
 nonisolated enum PromptCommandAttribute: AttributedStringKey {
   typealias Value = Bool
   static let name = "omnigent.promptCommand"
@@ -565,36 +542,30 @@ nonisolated enum PromptCommandAttribute: AttributedStringKey {
   private let read: @MainActor (String) async throws -> Data
   private let cache = ScopedImageCache.shared
   private let page: ScopedImageCache.Page
-
   /// Previews over the owning session's authorized attachment reader.
   public init(read: @escaping @MainActor (String) async throws -> Data) {
     self.read = read
     page = cache.retain(["message-attachments", UUID().uuidString])
   }
   isolated deinit { cache.release(page) }
-
   /// Stop pending reads and release the session's cached bytes when its view goes away.
   public func invalidate() {
     cache.release(page)
     clearPlatformCache()
   }
-
   #if os(macOS)
     var geometry = BoundedCache<String, TranscriptAttachmentImage.Geometry>(limit: 256)
     private func clearPlatformCache() { geometry.removeAll { _, _ in true } }
   #else
     private func clearPlatformCache() {}
   #endif
-
   func data(for reference: String) async throws -> Data {
     try await cache.image(reference, on: page) { [read] in try await read(reference) }
   }
 }
-
 nonisolated extension Attachment {
   var previewableImage: String? { kind == .image ? reference : nil }
 }
-
 struct AttachmentStrip {
   let attachments: [Attachment]
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -645,7 +616,6 @@ struct AttachmentStrip {
     return flow
   }
 }
-
 nonisolated extension Attachment {
   var cardLabel: String { "\(kind.rawValue.capitalized) attachment, \(title)" }
   var copyableReference: String? { isEmbedded ? nil : reference }
@@ -661,7 +631,6 @@ nonisolated extension Attachment {
     }
   }
 }
-
 nonisolated enum ReasoningText {
   static func text(_ activity: Activity) -> String? {
     guard let text = activity.detail("summary"),
@@ -674,7 +643,6 @@ nonisolated enum ReasoningText {
     return activity.summary
   }
 }
-
 struct ReasoningRowView {
   let row: Row
   let activity: Activity
@@ -687,7 +655,6 @@ struct ReasoningRowView {
     TranscriptInlineStep(.thought(row), in: context)
   }
 }
-
 @MainActor enum MessageAccessoryHost {
   static func view(
     _ accessory: TranscriptTableAccessory, rowID: String = "", in context: NativeViewContext,
@@ -700,7 +667,6 @@ struct ReasoningRowView {
     #endif
   }
 }
-
 nonisolated struct DesignRequest: Hashable, Sendable {
   enum Kind: Hashable, Sendable {
     case element
@@ -756,7 +722,6 @@ nonisolated struct DesignRequest: Hashable, Sendable {
     if ariaLabel == elementText { clipped.ariaLabel = nil }
     return clipped
   }
-
   private struct Fields {
     let lines: [Substring]
     subscript(_ name: String) -> String? {
@@ -797,7 +762,6 @@ nonisolated struct DesignRequest: Hashable, Sendable {
     return url.port.map { "\(host):\($0)" } ?? host
   }
 }
-
 nonisolated extension String {
   fileprivate var nonEmpty: String? { isEmpty ? nil : self }
   func trimmingSuffix(while drops: (Character) -> Bool) -> String {
@@ -806,7 +770,6 @@ nonisolated extension String {
     return String(self[..<end])
   }
 }
-
 struct DesignRequestSubject {
   let request: DesignRequest
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -844,7 +807,6 @@ nonisolated public struct DesignPromptElement: Hashable, Sendable {
   public var role: String?
   /// A component name the picker found (`CheckoutButton`).
   public var component: String?
-
   /// Creates a sanitized design prompt element description.
   public init(
     tag: String? = nil, id: String? = nil, classes: String? = nil, text: String? = nil,
@@ -862,7 +824,6 @@ nonisolated public enum DesignToolPrompt {
   public static let noScreenshotLine = "Screenshot: none attached (it couldn't be taken)"
   /// Draw's words when the note is empty.
   public static let defaultDrawRequest = "Make the changes I marked on the attached screenshot."
-
   /// Builds an Annotate message containing the user's request and the picked element block.
   public static func annotate(
     element: DesignPromptElement, request: String, screenshotAttached: Bool = true
@@ -879,7 +840,6 @@ nonisolated public enum DesignToolPrompt {
     ].filter { !$0.isEmpty }
     return "\(request)\n\n---\n\(lines.joined(separator: "\n"))\n---"
   }
-
   /// Builds a Draw message containing the note (or default request) and page origin.
   public static func draw(note: String, url: URL?) -> String {
     let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -888,7 +848,6 @@ nonisolated public enum DesignToolPrompt {
       + "Page: \(pageAddress(url))\n"
       + "The attached screenshot shows the page with my marks drawn on it.\n---"
   }
-
   /// Formats the page's origin only (`https://example.test`, `file: page`, or `(unknown page)`).
   public static func pageAddress(_ url: URL?) -> String {
     guard let url, let scheme = url.scheme?.lowercased() else { return "(unknown page)" }

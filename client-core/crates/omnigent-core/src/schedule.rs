@@ -1,18 +1,15 @@
 //! Automation schedules and their text.
 
-use crate::macros::{enum_table, pub_enums, pub_structs};
+use crate::macros::{enum_table, pub_enums, pub_structs, str_table, table};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum Weekday => "A day of the week, Monday first as RFC 5545 counts them." {
-        Monday => "Monday.",
-        Tuesday => "Tuesday.",
-        Wednesday => "Wednesday.",
-        Thursday => "Thursday.",
-        Friday => "Friday.",
-        Saturday => "Saturday.",
-        Sunday => "Sunday.",
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum Weekday { Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SchedulePreset { Hourly, Daily, Weekdays, Weekly, Custom }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ScheduleFrequency { Minutely, Hourly, Daily, Weekly, Monthly, Yearly, Rule }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ScheduleEnd {
+        #[default] Never, Count(#[cfg_attr(feature = "uniffi", uniffi(name = "count"))] u32), Until(#[cfg_attr(feature = "uniffi", uniffi(name = "at"))] i64)
     }
 }
 
@@ -21,74 +18,31 @@ enum_table! {
     /// Every day, Monday first.
     pub const ALL: [Self; 7];
     const fn code;
-    /// The English name.
+    /// English day name.
     #[must_use] pub const fn name;
     fn from_code;
     {
-        Monday => ("MO", "Monday"),
-        Tuesday => ("TU", "Tuesday"),
-        Wednesday => ("WE", "Wednesday"),
-        Thursday => ("TH", "Thursday"),
-        Friday => ("FR", "Friday"),
-        Saturday => ("SA", "Saturday"),
+        Monday => ("MO", "Monday"), Tuesday => ("TU", "Tuesday"), Wednesday => ("WE", "Wednesday"),
+        Thursday => ("TH", "Thursday"), Friday => ("FR", "Friday"), Saturday => ("SA", "Saturday"),
         Sunday => ("SU", "Sunday"),
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SchedulePreset => "The schedule picker's choice." {
-        Hourly => "Every hour at a minute.",
-        Daily => "Every day at a time.",
-        Weekdays => "Monday to Friday at a time.",
-        Weekly => "Chosen weekdays at a time.",
-        Custom => "Any frequency with an interval.",
-    }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ScheduleFrequency => "A custom schedule's unit." {
-        Minutely => "Minutes: the web's Interval schedules and trigger polling.",
-        Hourly => "Hours.",
-        Daily => "Days.",
-        Weekly => "Weeks.",
-        Monthly => "Months.",
-        Yearly => "Years.",
-        Rule => "RRULE text the visual controls can't show ([`ScheduleModel::rule`]).",
     }
 }
 
 impl ScheduleFrequency {
     fn from_code(code: &str) -> Option<Self> {
-        match code {
-            "MINUTELY" => Some(Self::Minutely),
-            "HOURLY" => Some(Self::Hourly),
-            "DAILY" => Some(Self::Daily),
-            "WEEKLY" => Some(Self::Weekly),
-            "MONTHLY" => Some(Self::Monthly),
-            "YEARLY" => Some(Self::Yearly),
-            _ => None,
-        }
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ScheduleEnd => "When a schedule stops firing." {
-        #[default] Never => "It never ends.",
-        Count(#[cfg_attr(feature = "uniffi", uniffi(name = "count"))] u32) => "After this many runs, 2 or more (`COUNT`).",
-        Until(#[cfg_attr(feature = "uniffi", uniffi(name = "at"))] i64) => "At this instant, Unix seconds (`UNTIL`, written in UTC).",
+        str_table!(code;
+            "MINUTELY" => Self::Minutely, "HOURLY" => Self::Hourly, "DAILY" => Self::Daily,
+            "WEEKLY" => Self::Weekly, "MONTHLY" => Self::Monthly, "YEARLY" => Self::Yearly,
+        )
     }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ScheduleModel => "What the schedule editor holds. [`build_rrule`] and [`parse_rrule`] convert it." {
-        pub preset: SchedulePreset => "The picker's choice.",
-        pub hour: u8 => "Hour of day, 0-23 (unused hourly).",
-        pub minute: u8 => "Minute, 0-59.",
-        pub weekdays: Vec<Weekday> => "Weekly days.",
-        pub frequency: ScheduleFrequency => "A custom schedule's unit.",
-        pub interval: u16 => "A custom schedule's interval, 1 or more.",
-        pub month_days: Vec<u16> => "Monthly and yearly days of the month, 1-31.",
-        pub month: u8 => "The yearly month, 1-12.",
-        pub rule: String => "A [`ScheduleFrequency::Rule`] schedule's RRULE text, without `COUNT` or `UNTIL`, which `end` holds.",
-        pub end: ScheduleEnd => "When it stops.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ScheduleModel {
+        pub preset: SchedulePreset, pub hour: u8, pub minute: u8, pub weekdays: Vec<Weekday>, pub frequency: ScheduleFrequency,
+        pub interval: u16, pub month_days: Vec<u16>, pub month: u8, pub rule: String, pub end: ScheduleEnd,
     }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] pub struct ScheduleLimits { pub subhour_supported: bool, pub opens_new_sandbox: bool, pub new_sandbox_subhour_supported: bool }
 }
 
 impl Default for ScheduleModel {
@@ -108,51 +62,43 @@ impl Default for ScheduleModel {
     }
 }
 
-const WEEKDAYS: [Weekday; 5] = [
-    Weekday::Monday,
-    Weekday::Tuesday,
-    Weekday::Wednesday,
-    Weekday::Thursday,
-    Weekday::Friday,
-];
+const WEEKDAYS: [Weekday; 5] = crate::macros::table! { Weekday::Monday, Weekday::Tuesday, Weekday::Wednesday, Weekday::Thursday, Weekday::Friday };
+
+fn sorted_unique<T: Ord>(mut items: Vec<T>) -> Vec<T> {
+    items.sort_unstable();
+    items.dedup();
+    items
+}
 
 fn sorted_days(days: &[Weekday]) -> Vec<Weekday> {
-    let mut days = days.to_vec();
-    days.sort_unstable();
-    days.dedup();
-    days
+    sorted_unique(days.to_vec())
 }
 
 fn sorted_month_days(days: &[u16]) -> Vec<u16> {
-    let mut days: Vec<u16> = days
-        .iter()
-        .copied()
-        .filter(|day| (1..=31).contains(day))
-        .collect();
-    days.sort_unstable();
-    days.dedup();
-    days
+    sorted_unique(
+        days.iter()
+            .copied()
+            .filter(|d| (1..=31).contains(d))
+            .collect(),
+    )
+}
+
+fn join_or<S: std::borrow::Borrow<str>>(items: &[S], fallback: &str) -> String {
+    if items.is_empty() {
+        fallback.to_owned()
+    } else {
+        items.join(",")
+    }
 }
 
 fn join_codes(days: &[Weekday]) -> String {
     let codes: Vec<&str> = sorted_days(days).into_iter().map(Weekday::code).collect();
-    if codes.is_empty() {
-        "MO".to_owned()
-    } else {
-        codes.join(",")
-    }
+    join_or(&codes, "MO")
 }
 
 fn join_month_days(days: &[u16]) -> String {
-    let days = sorted_month_days(days);
-    if days.is_empty() {
-        "1".to_owned()
-    } else {
-        days.iter()
-            .map(u16::to_string)
-            .collect::<Vec<_>>()
-            .join(",")
-    }
+    let nums: Vec<String> = sorted_month_days(days).iter().map(u16::to_string).collect();
+    join_or(&nums, "1")
 }
 
 /// The rule body (no `RRULE:` prefix) for `model`, as the web builds it.
@@ -168,25 +114,13 @@ pub fn build_rrule(model: &ScheduleModel) -> String {
 }
 
 const MIN_COUNT: u32 = 2;
-
 const MAX_COUNT: u32 = 2_147_483_647;
-
 /// The longest minute interval: 366 days.
 pub const MAX_MINUTE_INTERVAL: u16 = 366 * 60;
-
 /// The shortest minute interval where the server runs schedules under an hour.
 pub const MIN_SUBHOUR_MINUTE_INTERVAL: u16 = 10;
-
 /// The shortest minute interval elsewhere: an hour.
 pub const MIN_HOURLY_MINUTE_INTERVAL: u16 = 60;
-
-pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] pub struct ScheduleLimits => "What decides how short a minute schedule may be (the web's `minimumScheduleInterval`)." {
-        pub subhour_supported: bool => "The server runs schedules under an hour (`scheduled_task_subhour`).",
-        pub opens_new_sandbox: bool => "Every run starts its own managed sandbox.",
-        pub new_sandbox_subhour_supported: bool => "The subhour capability also covers runs in a new sandbox.",
-    }
-}
 
 impl ScheduleLimits {
     /// Limits that allow every interval a server could run, for reading saved rules.
@@ -267,22 +201,24 @@ pub fn validate_schedule(
     allow_past_end: bool,
     limits: ScheduleLimits,
 ) -> Option<String> {
-    let custom = |frequency| model.preset == SchedulePreset::Custom && model.frequency == frequency;
-    if custom(ScheduleFrequency::Rule) {
+    let is_custom = model.preset == SchedulePreset::Custom;
+    if is_custom && model.frequency == ScheduleFrequency::Rule {
         return validate_rule_text(&model.rule).or_else(|| end_problem(model, now, allow_past_end));
     }
-    if model.preset == SchedulePreset::Weekly && model.weekdays.is_empty() {
-        return Some("Pick at least one day of the week.".to_owned());
+    if is_custom && let Some(p) = interval_problem(model.frequency, model.interval, limits) {
+        return Some(p);
     }
-    if model.preset == SchedulePreset::Custom
-        && let Some(problem) = interval_problem(model.frequency, model.interval, limits)
+    if (model.preset == SchedulePreset::Weekly
+        || (is_custom && model.frequency == ScheduleFrequency::Weekly))
+        && model.weekdays.is_empty()
     {
-        return Some(problem);
-    }
-    if custom(ScheduleFrequency::Weekly) && model.weekdays.is_empty() {
         return Some("Pick at least one day of the week.".to_owned());
     }
-    if (custom(ScheduleFrequency::Monthly) || custom(ScheduleFrequency::Yearly))
+    if is_custom
+        && matches!(
+            model.frequency,
+            ScheduleFrequency::Monthly | ScheduleFrequency::Yearly
+        )
         && sorted_month_days(&model.month_days).is_empty()
     {
         return Some("Pick at least one day of the month.".to_owned());
@@ -650,20 +586,10 @@ fn day_names(days: &[Weekday]) -> String {
     )
 }
 
-const MONTH_NAMES: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
+const MONTH_NAMES: [&str; 12] = table! {
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+};
 
 /// A readable summary of `rrule`: "Weekdays at 8:00 AM", "Every 2 hours at :15", "Monthly on the 1st and 15th at 6:00 AM".
 #[must_use]
@@ -806,39 +732,35 @@ fn phrases_state_every_field(parts: &BTreeMap<String, String>) -> bool {
     if !within(&list("BYSECOND"), 0..=0) {
         return false;
     }
-    let (hours, minutes) = (list("BYHOUR"), list("BYMINUTE"));
+    let has_by = |k: &str| parts.get(k);
+    let hours = list("BYHOUR");
+    let minutes = list("BYMINUTE");
     let (months, month_days, weekdays) = (list("BYMONTH"), list("BYMONTHDAY"), list("BYDAY"));
     // A numbered weekday such as 1MO (the first Monday) has no phrase.
-    if weekdays.iter().any(|day| Weekday::from_code(day).is_none()) {
+    if hours.len() > 1
+        || minutes.len() > 1
+        || weekdays.iter().any(|d| Weekday::from_code(d).is_none())
+        || !within(&hours, 0..=23)
+        || !within(&minutes, 0..=59)
+        || !within(&months, 1..=12)
+        || !within(&month_days, 1..=31)
+    {
         return false;
     }
-    if hours.len() > 1 || minutes.len() > 1 {
-        return false;
-    }
-    if !within(&hours, 0..=23) || !within(&minutes, 0..=59) {
-        return false;
-    }
-    if !within(&months, 1..=12) || !within(&month_days, 1..=31) {
-        return false;
-    }
-    let interval = parts
-        .get("INTERVAL")
-        .and_then(|value| number(value, &(1_i64..=i64::MAX)))
+    let interval = has_by("INTERVAL")
+        .and_then(|v| number(v, &(1_i64..=i64::MAX)))
         .unwrap_or(1);
     let day_filters = weekdays.len() + months.len() + month_days.len();
-    match parts.get("FREQ").map(String::as_str) {
-        // Minute rules show any filter as written.
+    match has_by("FREQ").map(String::as_str) {
         Some("MINUTELY") => true,
         Some("SECONDLY") => day_filters + hours.len() + minutes.len() == 0,
         Some("HOURLY") => hours.is_empty() && day_filters == 0,
         Some("DAILY") => day_filters == 0,
-        // WKST changes which weeks a multi-week interval groups together.
         Some("WEEKLY") => {
             months.len() + month_days.len() == 0
-                && !(interval > 1 && parts.get("WKST").is_some_and(|start| start != "MO"))
+                && !(interval > 1 && has_by("WKST").is_some_and(|start| start != "MO"))
         }
         Some("MONTHLY") => weekdays.len() + months.len() == 0,
-        // Without BYMONTH, BYMONTHDAY runs in every month.
         Some("YEARLY") => weekdays.is_empty() && (month_days.is_empty() || !months.is_empty()),
         _ => false,
     }
@@ -871,21 +793,18 @@ fn describe_hourly(interval: u16, minute: u8) -> String {
 
 fn describe_weekly(interval: u16, days: &[Weekday]) -> String {
     if interval > 1 {
-        if days.is_empty() {
-            return format!("Every {interval} weeks");
-        }
-        return format!("Every {interval} weeks on {}", day_names(days));
+        return if days.is_empty() {
+            format!("Every {interval} weeks")
+        } else {
+            format!("Every {interval} weeks on {}", day_names(days))
+        };
     }
-    if days.is_empty() {
-        "Weekly".to_owned()
-    } else if days == WEEKDAYS {
-        "Weekdays".to_owned()
-    } else if days == Weekday::ALL {
-        "Every day".to_owned()
-    } else if days == [Weekday::Saturday, Weekday::Sunday] {
-        "Weekends".to_owned()
-    } else {
-        format!("Weekly on {}", day_names(days))
+    match days {
+        [] => "Weekly".to_owned(),
+        d if d == WEEKDAYS => "Weekdays".to_owned(),
+        d if d == Weekday::ALL => "Every day".to_owned(),
+        [Weekday::Saturday, Weekday::Sunday] => "Weekends".to_owned(),
+        _ => format!("Weekly on {}", day_names(days)),
     }
 }
 

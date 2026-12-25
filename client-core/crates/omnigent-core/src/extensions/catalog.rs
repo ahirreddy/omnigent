@@ -11,33 +11,11 @@ use crate::client::json::{as_object, opt_array, opt_object, opt_str, req_str};
 use crate::macros::pub_structs;
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ExtensionPage => "One page an extension contributes, at `/extensions/<extension id>/<route>`." {
-        pub id: String => "Id, unique within the extension.",
-        pub title: String => "Title: the frame's title and the error heading.",
-        pub route: String => "The one path segment the page is at.",
-        pub view: String => "The view its bundle renders.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ExtensionNavigation => "A sidebar entry an extension contributes." {
-        pub id: String => "Id.",
-        pub label: String => "The row's label.",
-        pub page: String => "The page it opens, by id.",
-        pub icon: Option<String> => "The web's icon name (`dashboard`, `panels-top-left`, `puzzle`, `search`), if any.",
-        pub order: i64 => "Where it sorts among extension entries, ascending.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ExtensionBundle => "An extension's browser bundle: content-addressed asset paths on the server." {
-        pub digest: String => "The bundle's content digest.",
-        pub script_url: String => "`/v1/extensions/<id>/assets/<digest>/extension.js`.",
-        pub style_url: Option<String> => "The stylesheet, when the bundle has one.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct Extension => "An installed, enabled extension." {
-        pub id: String => "Id, such as `example.hello-page`; it always contains a dot.",
-        pub display_name: String => "Name to show.",
-        pub version: String => "Version.",
-        pub permissions: Vec<String> => "The permissions its manifest declares (`navigation`, `storage.user`...).",
-        pub pages: Vec<ExtensionPage> => "Its pages.",
-        pub navigation: Vec<ExtensionNavigation> => "Its sidebar entries, by `order` then id.",
-        pub bundle: Option<ExtensionBundle> => "Its browser bundle; `None` when it declares none, so its pages cannot start.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ExtensionPage { pub id: String, pub title: String, pub route: String, pub view: String }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ExtensionNavigation { pub id: String, pub label: String, pub page: String, pub icon: Option<String>, pub order: i64 }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ExtensionBundle { pub digest: String, pub script_url: String, pub style_url: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct Extension { pub id: String, pub display_name: String, pub version: String, pub permissions: Vec<String>, pub pages: Vec<ExtensionPage>, pub navigation: Vec<ExtensionNavigation>, pub bundle: Option<ExtensionBundle> }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ExtensionNavigationEntry { pub extension_id: String, pub navigation: ExtensionNavigation, pub page: ExtensionPage }
 }
 
 impl Extension {
@@ -45,14 +23,6 @@ impl Extension {
     #[must_use]
     pub fn page_at(&self, route: &str) -> Option<&ExtensionPage> {
         self.pages.iter().find(|page| page.route == route)
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ExtensionNavigationEntry => "A sidebar entry with the page it opens." {
-        pub extension_id: String => "The extension.",
-        pub navigation: ExtensionNavigation => "The entry.",
-        pub page: ExtensionPage => "The page it opens.",
     }
 }
 

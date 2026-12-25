@@ -197,16 +197,20 @@ extension SessionPanelStore {
   public func toggleAllCollapsed(_ paths: [String]) {
     setCollapsed(paths, collapsed: !paths.allSatisfy { isCollapsed($0) })
   }
-  private func syncCommit(_ view: inout PullRequestChangesTabState, key: String) {
-    if view.commitKey != key {
-      (view.commitKey, view.commitCollapsed, view.commitRevealed) = (key, [], [])
+  private func updateCommitScope(
+    _ change: (inout PullRequestChangesTabState, String?) -> Void
+  ) {
+    let key = patchKey
+    updateChangesView { view in
+      if let key, view.commitKey != key {
+        (view.commitKey, view.commitCollapsed, view.commitRevealed) = (key, [], [])
+      }
+      change(&view, key)
     }
   }
   private func setCollapsed(_ paths: [String], collapsed: Bool) {
-    let key = patchKey
-    updateChangesView { view in
-      if let key {
-        syncCommit(&view, key: key)
+    updateCommitScope { view, key in
+      if key != nil {
         view.commitRevealed.subtract(paths)
         view.commitCollapsed.set(paths, present: collapsed)
       } else {
@@ -217,14 +221,8 @@ extension SessionPanelStore {
     }
   }
   func reveal(_ path: String) {
-    let key = patchKey
-    updateChangesView { view in
-      if let key {
-        syncCommit(&view, key: key)
-        view.commitRevealed.insert(path)
-      } else {
-        view.revealed.insert(path)
-      }
+    updateCommitScope { view, key in
+      if key != nil { view.commitRevealed.insert(path) } else { view.revealed.insert(path) }
     }
   }
   func scroll(to target: StackedDiffScroll.Target) {
@@ -290,7 +288,33 @@ extension SessionPanelStore {
   }
   /// Expands a gap of unchanged lines, reading the file's text first when needed.
   public func expandContext(_ path: String, gap: DiffGap, _ expansion: DiffExpansion) async {
-    if fileContext[path]?.text == nil { guard await loadFileContext(path) else { return } }
+    if fileContext[path]?.text == nil {
+      guard let url = openPullRequest, let info = detail.value, let pullRequest = info.pullRequest
+      else { return }
+      var state = fileContext[path] ?? DiffContextState()
+      guard !state.isLoading else { return }
+      (state.isLoading, state.failure) = (true, nil)
+      fileContext[path] = state
+      let head = pullRequest.headSha
+      do {
+        let contents = try await core.pullRequestFileContents(
+          sessionId: sessionID, path: path, base: info.baseRef, prUrl: url,
+          previousPath: listedFiles.first { $0.path == path }?.renamedFrom,
+          baseSha: pullRequest.baseSha, headSha: head)
+        guard openPullRequest == url, filesHead == head else { return }
+        (state.text, state.isLoading) = (
+          DiffContextText(
+            lines: DiffContextState.lines(of: contents.after ?? contents.before ?? "")), false
+        )
+        fileContext[path] = state
+      } catch {
+        if openPullRequest == url {
+          (state.isLoading, state.failure) = (false, coreError(error).message)
+          fileContext[path] = state
+        }
+        return
+      }
+    }
     guard let state = fileContext[path] else { return }
     let refreshed =
       gap.count == nil
@@ -299,33 +323,6 @@ extension SessionPanelStore {
         lineCount: state.text?.lines.count
       ).first { $0.index == gap.index } ?? gap : gap
     fileContext[path] = state.expanding(refreshed, expansion)
-  }
-  private func loadFileContext(_ path: String) async -> Bool {
-    guard let url = openPullRequest, let info = detail.value, let pullRequest = info.pullRequest
-    else { return false }
-    var state = fileContext[path] ?? DiffContextState()
-    guard !state.isLoading else { return false }
-    (state.isLoading, state.failure) = (true, nil)
-    fileContext[path] = state
-    let head = pullRequest.headSha
-    do {
-      let contents = try await core.pullRequestFileContents(
-        sessionId: sessionID, path: path, base: info.baseRef, prUrl: url,
-        previousPath: listedFiles.first { $0.path == path }?.renamedFrom,
-        baseSha: pullRequest.baseSha, headSha: head)
-      guard openPullRequest == url, filesHead == head else { return false }
-      (state.text, state.isLoading) = (
-        DiffContextText(lines: DiffContextState.lines(of: contents.after ?? contents.before ?? "")),
-        false
-      )
-      fileContext[path] = state
-      return true
-    } catch {
-      guard openPullRequest == url else { return false }
-      (state.isLoading, state.failure) = (false, coreError(error).message)
-      fileContext[path] = state
-      return false
-    }
   }
   /// Opens the find bar, or with it open keeps it (the view selects the query).
   public func openFind() { updateChangesView { $0.find.isOpen = true } }

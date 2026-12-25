@@ -8,7 +8,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Agent browser control state shown as a badge on the tab.
 nonisolated public enum TabAgentControl: Hashable, Sendable {
   /// Agent acted on the page recently.
@@ -19,7 +18,6 @@ nonisolated public enum TabAgentControl: Hashable, Sendable {
   case needsYou
   /// User took control of the page.
   case user
-
   /// Accessibility and tooltip label for this control state.
   public var label: String {
     switch self {
@@ -28,7 +26,6 @@ nonisolated public enum TabAgentControl: Hashable, Sendable {
     case .needsYou: "Agent needs you in this tab"
     }
   }
-
   var badgeSymbol: String {
     switch self {
     case .needsYou: "hand.raised.fill"
@@ -37,7 +34,6 @@ nonisolated public enum TabAgentControl: Hashable, Sendable {
     }
   }
 }
-
 /// State for a single tab in the strip.
 nonisolated public struct TabItemState: Identifiable, Hashable, Sendable {
   /// Stable tab identifier.
@@ -84,7 +80,6 @@ nonisolated public struct TabItemState: Identifiable, Hashable, Sendable {
   public var viewMode: SessionViewMode?
   /// Agent control badge for browser tabs.
   public var agentControl: TabAgentControl?
-
   /// Creates a tab item state.
   public init(
     id: String, kind: TabKind, title: String, subtitle: String? = nil, status: TabStatus = .none,
@@ -94,13 +89,13 @@ nonisolated public struct TabItemState: Identifiable, Hashable, Sendable {
     (
       self.id, self.kind, self.title, self.subtitle, self.status, self.isPinned,
       self.isPlayingAudio, self.isReadOnly, self.canDuplicate, self.link
-    ) = (id, kind, title, subtitle, status, isPinned, isPlayingAudio, isReadOnly, canDuplicate, link)
+    ) = (
+      id, kind, title, subtitle, status, isPinned, isPlayingAudio, isReadOnly, canDuplicate, link
+    )
   }
-
   /// Title, falling back to the tab kind label when empty.
   public var displayTitle: String { title.isEmpty ? kind.label : title }
 }
-
 extension NativeViewContext {
   /// Whether the tab strip sits in the window titlebar.
   public var tabsInTitlebar: Bool {
@@ -108,21 +103,18 @@ extension NativeViewContext {
     set { self[TabsInTitlebarOption.self] = newValue }
   }
   private enum TabsInTitlebarOption: NativeContextKey { static let defaultValue = false }
-
   /// Whether this view belongs to the active pane of a split window.
   public var isActiveTabPane: Bool {
     get { self[IsActiveTabPaneOption.self] }
     set { self[IsActiveTabPaneOption.self] = newValue }
   }
   private enum IsActiveTabPaneOption: NativeContextKey { static let defaultValue = true }
-
   /// Whether this tab offers the session terminal view switch.
   public var offersTerminalView: Bool {
     get { self[OffersTerminalViewOption.self] }
     set { self[OffersTerminalViewOption.self] = newValue }
   }
   private enum OffersTerminalViewOption: NativeContextKey { static let defaultValue = true }
-
   /// Reader for live tab status tooltip details.
   public var tabStatusDetails: TabStatusDetails? {
     get { self[TabStatusDetailsOption.self] }
@@ -132,7 +124,6 @@ extension NativeViewContext {
     static let defaultValue: TabStatusDetails? = nil
   }
 }
-
 /// Complete tab strip and split layout state for a window.
 nonisolated public struct TabsState: Hashable, Sendable {
   /// All open tabs in strip order, pinned first.
@@ -147,7 +138,6 @@ nonisolated public struct TabsState: Hashable, Sendable {
   public var split: TabSplitState?
   /// Current workspace tiled pane layout, if any.
   public var paneLayout: PaneLayout<String>?
-
   /// Creates the window's tab state.
   public init(
     tabs: [TabItemState] = [], selectedID: String? = nil, recentlyClosed: [TabItemState] = [],
@@ -157,7 +147,6 @@ nonisolated public struct TabsState: Hashable, Sendable {
       tabs, selectedID, recentlyClosed, issue, split, paneLayout
     )
   }
-
   /// Pinned tabs in strip order.
   public var pinned: [TabItemState] { tabs.filter(\.isPinned) }
   /// Unpinned tabs in strip order.
@@ -166,12 +155,10 @@ nonisolated public struct TabsState: Hashable, Sendable {
   public var selected: TabItemState? { tabs.first { $0.id == selectedID } }
   /// Identifiers of tabs with busy status.
   public var busyIDs: Set<String> { Set(tabs.filter(\.status.isBusy).map(\.id)) }
-
   /// Tabs belonging to `pane`, or all tabs when unsplit.
   public func tabs(in pane: TabPane) -> [TabItemState] {
     split == nil ? tabs : tabs.filter { ($0.pane ?? .leading) == pane }
   }
-
   var numberedPanes: [TabItemState] {
     guard split == nil, case .split = paneLayout else { return [] }
     return tabs.filter { $0.paneNumber != nil }.sorted {
@@ -179,20 +166,17 @@ nonisolated public struct TabsState: Hashable, Sendable {
     }
   }
 }
-
 /// One pane in a two-pane split window.
 nonisolated public enum TabPane: String, Hashable, Sendable, Codable, CaseIterable {
   /// Left pane.
   case leading
   /// Right pane.
   case trailing
-
   /// The opposite pane.
   public var other: Self { self == .leading ? .trailing : .leading }
   /// Human-readable side label.
   public var label: String { self == .leading ? "Left" : "Right" }
 }
-
 /// Two-pane split state including active tabs, focused pane, and split ratio.
 nonisolated public struct TabSplitState: Hashable, Sendable {
   /// Minimum width in points for each pane.
@@ -207,7 +191,6 @@ nonisolated public struct TabSplitState: Hashable, Sendable {
   public var focused: TabPane
   /// Leading pane width fraction.
   public var fraction: Double
-
   /// Creates a two-pane split state.
   public init(
     leadingID: String?, trailingID: String?, focused: TabPane = .leading, fraction: Double = 0.5
@@ -216,26 +199,21 @@ nonisolated public struct TabSplitState: Hashable, Sendable {
       leadingID, trailingID, focused, Self.clamp(fraction)
     )
   }
-
   /// Active tab ID in `pane`.
   public func activeID(_ pane: TabPane) -> String? { pane == .leading ? leadingID : trailingID }
-
   /// Clamps `fraction` into ``fractionRange``, defaulting non-finite values to `0.5`.
   public static func clamp(_ fraction: Double) -> Double {
     fraction.isFinite ? min(fractionRange.upperBound, max(fractionRange.lowerBound, fraction)) : 0.5
   }
-
   /// Whether `width` fits both panes at ``minimumPaneWidth``.
   public static func fits(width: CGFloat) -> Bool {
     width >= minimumPaneWidth * 2 + TabSplitMetrics.divider
   }
 }
-
 nonisolated enum TabSplitMetrics {
   static let divider: CGFloat = 1
   static let handle: CGFloat = TabPlatform.tabDividerHandleWidth
 }
-
 /// Tab strip, overview, and pane management callbacks.
 public struct TabActions {
   /// Selects a tab by ID.
@@ -292,7 +270,6 @@ public struct TabActions {
   public var renameSession: (@MainActor (String) -> Void)?
   /// Switches a chat tab between transcript and terminal mode.
   public var setViewMode: (@MainActor (String, SessionViewMode) -> Void)?
-
   /// Creates tab interaction handlers.
   public init(
     select: @escaping @MainActor (String) -> Void = { _ in },
@@ -306,18 +283,12 @@ public struct TabActions {
     reopenClosed: (@MainActor () -> Void)? = nil,
     moveToNewWindow: (@MainActor (String) -> Void)? = nil
   ) {
-    self.select = select
-    self.close = close
-    self.newTab = newTab
-    self.move = move
-    self.setPinned = setPinned
-    self.duplicate = duplicate
-    self.closeOthers = closeOthers
-    self.closeToRight = closeToRight
-    self.reopenClosed = reopenClosed
-    self.moveToNewWindow = moveToNewWindow
+    (self.select, self.close, self.newTab, self.move, self.setPinned) = (
+      select, close, newTab, move, setPinned
+    )
+    (self.duplicate, self.closeOthers, self.closeToRight, self.reopenClosed, self.moveToNewWindow) =
+      (duplicate, closeOthers, closeToRight, reopenClosed, moveToNewWindow)
   }
-
   func newTabEntries(store: UserDefaults, locale: Locale) -> (() -> [TabMenuEntry])? {
     guard let options = newTabMenu?(), options.actions.offersLaunchers(in: options.state) else {
       return nil
@@ -329,18 +300,15 @@ public struct TabActions {
     }
   }
 }
-
 /// Content kind displayed by a tab.
 nonisolated public enum TabKind: String, Hashable, Sendable, CaseIterable {
   case newTab, chat, terminal, agentTerminal, sideChat, browser, agentBrowser, remoteBrowser
   case pullRequest, newSession, inbox, canvas, automations, workflows, usage, extensionPage, grid,
     project
-
   /// SF Symbol name for this tab kind.
   public var systemImage: String { presentation.symbol }
   /// Display noun for accessibility and overview rows.
   public var label: String { presentation.label }
-
   private var presentation: (symbol: String, label: String) {
     switch self {
     case .newTab: ("plus.square.on.square", "New tab")
@@ -364,11 +332,9 @@ nonisolated public enum TabKind: String, Hashable, Sendable, CaseIterable {
     }
   }
 }
-
 /// Priority-ordered status indicator shown on a tab.
 nonisolated public enum TabStatus: Hashable, Sendable {
   case none, needsYou, failed, running, loading, terminalActivity, unread, exited
-
   /// Short label for tooltips and accessibility, or `nil` for ``none``.
   public var label: String? {
     switch self {
@@ -382,7 +348,6 @@ nonisolated public enum TabStatus: Hashable, Sendable {
     case .exited: "Exited"
     }
   }
-
   /// Whether work is currently in progress.
   public var isBusy: Bool {
     switch self {
@@ -390,7 +355,6 @@ nonisolated public enum TabStatus: Hashable, Sendable {
     default: false
     }
   }
-
   @MainActor var pinnedDotColor: ThemeColor? {
     switch self {
     case .needsYou: Theme.attention
@@ -401,42 +365,33 @@ nonisolated public enum TabStatus: Hashable, Sendable {
     }
   }
 }
-
 /// Live status line reader for selected tab tooltips.
 public struct TabStatusDetails: Equatable {
   private let owner: ObjectIdentifier
   private let read: @MainActor (String) -> String?
-
   /// Creates a status detail reader scoped to `owner`.
   public init(owner: AnyObject, read: @escaping @MainActor (String) -> String?) {
     self.owner = ObjectIdentifier(owner)
     self.read = read
   }
-
   /// Returns the live status line for `tabID`, or `nil` when none is available.
   @MainActor public func detail(of tabID: String) -> String? { read(tabID) }
   /// Equal when reading from the same owner.
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.owner == rhs.owner }
 }
-
 /// Bounded in-memory cache of tab preview thumbnails for the iOS overview.
-@MainActor
-public final class TabThumbnails {
+@MainActor public final class TabThumbnails {
   /// Shared thumbnail cache across windows.
   public static let shared = TabThumbnails()
   let capacity: Int
   let longestSide: CGFloat
-  private var images: [String: CGImage] = [:]
-  private var order: [String] = []
-
+  private var (images, order): ([String: CGImage], [String]) = ([:], [])
   /// Creates an empty bounded thumbnail store.
   public init(capacity: Int = 10, longestSide: CGFloat = 1_000) {
     (self.capacity, self.longestSide) = (max(1, capacity), longestSide)
   }
-
   /// Returns the cached picture for `tabID`, if present.
   public func image(for tabID: String) -> CGImage? { images[tabID] }
-
   /// Caches `image` for `tabID`, evicting the oldest entry past ``capacity``.
   public func store(_ image: CGImage, for tabID: String) {
     images[tabID] = image
@@ -444,64 +399,50 @@ public final class TabThumbnails {
     order.append(tabID)
     while order.count > capacity { images[order.removeFirst()] = nil }
   }
-
   /// Removes a closed tab's cached picture.
   public func remove(_ tabID: String) {
     images[tabID] = nil
     order.removeAll { $0 == tabID }
   }
-
-  func remove(namespace: String) {
-    for id in order where id.hasPrefix(namespace) { remove(id) }
-  }
-
+  func remove(namespace: String) { for id in order where id.hasPrefix(namespace) { remove(id) } }
   /// Returns the drawing scale keeping `size`'s longest side within ``longestSide`` and `screenScale`.
   public func scale(for size: CGSize, screenScale: CGFloat) -> CGFloat {
     let side = max(size.width, size.height)
     return side > 0 ? min(screenScale, longestSide / side) : 1
   }
 }
-
 /// Preferred shell terminal selection persisted in `UserDefaults`.
 nonisolated public enum PreferredTerminal {
   /// UserDefaults key matching the web client.
   public static let key = "omnigent:preferred-shell"
-
   /// Resolves `preferred` if listed in `declared`, else the first declared terminal.
   public static func resolve(_ declared: [String], preferred: String?) -> String? {
     if let preferred, declared.contains(preferred) { return preferred }
     return declared.first
   }
-
   /// Returns the remembered preferred terminal name, if any.
   public static func stored(in defaults: UserDefaults = .standard) -> String? {
     defaults.string(forKey: key)
   }
 }
-
 enum TabCloseButton {
   static let help = "Close tab (Command-W)"
   static func label(_ title: String) -> String { "Close \(title)" }
   static func identifier(_ id: String) -> String { "tab-close-\(id)" }
 }
-
 struct TabFaceMarks: Equatable {
   let audio: Bool
   let status: TabStatus
   let close: Bool
-
   init(tab: TabItemState, selected: Bool, hovered: Bool) {
     close = !tab.isPinned && tab.isClosable && (selected || hovered)
     status = !tab.isPinned && (selected || !close) ? tab.status : .none
     audio = !tab.isPinned && tab.isPlayingAudio && (selected || (!close && status == .none))
   }
 }
-
 enum TabViewModeSwitch {
   static let side = TabPlatform.tabModeSwitchSide
-  static let label = "Chat or Terminal"
-  static let groupIdentifier = "session-view-mode"
-  static let shown = "Shown"
+  static let (label, groupIdentifier, shown) = ("Chat or Terminal", "session-view-mode", "Shown")
   static let radius = Theme.Radius.small - 2
   static func identifier(_ side: SessionViewMode) -> String { "tab-view-mode-\(side.rawValue)" }
   static func help(_ side: SessionViewMode) -> String {

@@ -111,11 +111,7 @@ public enum SupervisionNotificationCategories {
         authorize: { kind, request in
           guard available() else { throw CoreError.InvalidState(message: "Mac sharing ended.") }
           let coreKind: PairedRequestKind =
-            switch kind {
-            case .http: .http
-            case .events: .eventStream
-            case .socket: .webSocket
-            }
+            kind == .http ? .http : kind == .events ? .eventStream : .webSocket
           return try core.preparePairedWorkspaceRequest(
             accountId: account.accountId, generation: generation, kind: coreKind, request: request)
         },
@@ -173,7 +169,15 @@ public enum SupervisionNotificationCategories {
       center.setNotificationCategories(SupervisionNotificationCategories.all)
       if !BGTaskScheduler.shared.register(
         forTaskWithIdentifier: Self.refreshTaskIdentifier, using: .main,
-        launchHandler: { [weak self] task in MainActor.assumeIsolated { self?.run(task) } })
+        launchHandler: { [weak self] task in
+          MainActor.assumeIsolated {
+            guard let self else { return }
+            scheduleRefresh()
+            let work = Task { [weak self] in await self?.poll() ?? false }
+            task.expirationHandler = { work.cancel() }
+            Task { task.setTaskCompleted(success: await work.value) }
+          }
+        })
       {
         report("The background refresh task is not permitted by Info.plist.")
       }
@@ -216,7 +220,7 @@ public enum SupervisionNotificationCategories {
     }
     /// Whether notifications may be shown.
     public var isAllowed: Bool {
-      authorization == .authorized || authorization == .provisional || authorization == .ephemeral
+      [.authorized, .provisional, .ephemeral].contains(authorization)
     }
     /// Posts what the core decided to notify for `connection`.
     public func deliverPending(from connection: ConnectionStore) async {
@@ -314,12 +318,6 @@ public enum SupervisionNotificationCategories {
       do { try BGTaskScheduler.shared.submit(request) } catch {
         report("The background refresh could not be scheduled: \(error.localizedDescription)")
       }
-    }
-    private func run(_ task: BGTask) {
-      scheduleRefresh()
-      let work = Task { [weak self] in await self?.poll() ?? false }
-      task.expirationHandler = { work.cancel() }
-      Task { task.setTaskCompleted(success: await work.value) }
     }
     func poll() async -> Bool {
       guard let server = lastServerURL(), let connection = await connection(for: server) else {
@@ -465,7 +463,34 @@ public enum SupervisionNotificationCategories {
       }
       settings.update(&context, connection: connection)
       self.context = context
-      observeNotifications()
+      changes.bind(
+        { [session, supervision] in
+          let store = session.flatMap { $0.isSignedIn ? $0.connection : nil }
+          return Notifications(
+            connection: store.map(ObjectIdentifier.init), allowed: supervision.isAllowed,
+            badge: store?.notifications?.badgeCount ?? 0,
+            pending: store?.notifications?.pending.count ?? 0, tapped: supervision.pendingOpen)
+        },
+        update: { [weak self] current in
+          guard let self else { return }
+          let previous = last
+          last = current
+          if let previous, previous.badge != current.badge {
+            Task { [supervision] in await supervision.setBadge(current.badge) }
+          }
+          guard let connection else { return }
+          let changed = previous?.connection != current.connection
+          if changed { Task { [supervision] in await supervision.didSignIn(connection) } }
+          if changed || previous?.allowed != current.allowed {
+            connection.notifications?.setAllowed(current.allowed)
+          }
+          if current.pending > 0,
+            changed || previous?.pending != current.pending || previous?.allowed != current.allowed
+          {
+            Task { [supervision] in await supervision.deliverPending(from: connection) }
+          }
+          if changed || previous?.tapped != current.tapped { open() }
+        })
       if let pendingPairing, context.presentationAnchor?.window != nil {
         openPairingCode(pendingPairing)
       }
@@ -475,7 +500,30 @@ public enum SupervisionNotificationCategories {
         reconnect = nil
         return nil
       }
-      if reconnect == nil { reconnect = reconnectPrompt() }
+      if reconnect == nil {
+        let column = NativeStack(spacing: 14, insets: .init(24), alignment: .center)
+        column.appendSpace()
+        let scan = ContentAction("Scan Pairing Code", in: context) { [weak self] in
+          self?.context.presentSheet("Scan Pairing Code", showsDone: false) { [weak self] sheet in
+            PairingScannerSheet(validator: .app) { [weak self] server in
+              self?.choosePairedWorkspace(false)
+              self?.session?.signIn.connect(server)
+            }.makeView(options: sheet.phoneAuthOptions)
+          }
+        }
+        scan.configuration = .filled()
+        scan.configuration?.title = "Scan Pairing Code"
+        for view in [
+          contentIcon("laptopcomputer", size: 42), context.formHeading("Reconnect to your Mac"),
+          context.formDetail("Scan the sharing code in Omnigent on your signed-in Mac."),
+          scan.named("scan-pairing-code"),
+          ContentAction("Use another connection", in: context) { [weak self] in
+            self?.choosePairedWorkspace(false)
+          }.named("choose-connection"),
+        ] { column.append(view) }
+        column.appendSpace()
+        reconnect = column
+      }
       return reconnect
     }
     private struct Notifications: Equatable {
@@ -484,36 +532,6 @@ public enum SupervisionNotificationCategories {
       let badge: Int
       let pending: Int
       let tapped: SupervisionPayload?
-    }
-    private func observeNotifications() {
-      changes.bind { [session, supervision] in
-        let store = session.flatMap { $0.isSignedIn ? $0.connection : nil }
-        return Notifications(
-          connection: store.map(ObjectIdentifier.init), allowed: supervision.isAllowed,
-          badge: store?.notifications?.badgeCount ?? 0,
-          pending: store?.notifications?.pending.count ?? 0, tapped: supervision.pendingOpen)
-      } update: { [weak self] in
-        self?.notice($0)
-      }
-    }
-    private func notice(_ current: Notifications) {
-      let previous = last
-      last = current
-      if let previous, previous.badge != current.badge {
-        Task { [supervision] in await supervision.setBadge(current.badge) }
-      }
-      guard let connection else { return }
-      let changed = previous?.connection != current.connection
-      if changed { Task { [supervision] in await supervision.didSignIn(connection) } }
-      if changed || previous?.allowed != current.allowed {
-        connection.notifications?.setAllowed(current.allowed)
-      }
-      if current.pending > 0,
-        changed || previous?.pending != current.pending || previous?.allowed != current.allowed
-      {
-        Task { [supervision] in await supervision.deliverPending(from: connection) }
-      }
-      if changed || previous?.tapped != current.tapped { open() }
     }
     /// Schedules the scene's background check and gives active streams their grace period.
     public func didEnterBackground() {
@@ -544,31 +562,6 @@ public enum SupervisionNotificationCategories {
       workspace.value = preferred
       UserDefaults.standard.set(preferred, forKey: Self.workspaceKey)
     }
-    private func reconnectPrompt() -> NativeView {
-      let column = NativeStack(spacing: 14, insets: .init(24), alignment: .center)
-      column.appendSpace()
-      let scan = ContentAction("Scan Pairing Code", in: context) { [weak self] in self?.scan() }
-      scan.configuration = .filled()
-      scan.configuration?.title = "Scan Pairing Code"
-      for view in [
-        contentIcon("laptopcomputer", size: 42), context.formHeading("Reconnect to your Mac"),
-        context.formDetail("Scan the sharing code in Omnigent on your signed-in Mac."),
-        scan.named("scan-pairing-code"),
-        ContentAction("Use another connection", in: context) { [weak self] in
-          self?.choosePairedWorkspace(false)
-        }.named("choose-connection"),
-      ] { column.append(view) }
-      column.appendSpace()
-      return column
-    }
-    private func scan() {
-      context.presentSheet("Scan Pairing Code", showsDone: false) { [weak self] sheet in
-        PairingScannerSheet(validator: .app) { [weak self] server in
-          self?.choosePairedWorkspace(false)
-          self?.session?.signIn.connect(server)
-        }.makeView(options: sheet.phoneAuthOptions)
-      }
-    }
     /// Validates a Camera link and waits for explicit confirmation before connecting.
     public func openPairingCode(_ url: URL) {
       let confirmation: PairingConfirmation
@@ -598,7 +591,35 @@ public enum SupervisionNotificationCategories {
     let supervision: PhoneSupervision
     func makeView(in context: NativeViewContext) -> NativeView {
       let form = NativeStack(spacing: 18, insets: .init(16))
-      form.append(ObservedContent { permissionSection(in: context) })
+      form.append(
+        ObservedContent {
+          let status =
+            switch supervision.authorization {
+            case .notDetermined: "Not requested"
+            case .denied: "Off in Settings"
+            case .authorized: "Allowed"
+            case .provisional: "Delivered quietly"
+            case .ephemeral: "Allowed for now"
+            @unknown default: "Unknown"
+            }
+          let section = context.formSection(
+            "Permission", views: [contentLabel(status, font: context.font(.body))])
+          if supervision.authorization == .notDetermined {
+            section.append(
+              ContentAction(
+                "Allow Notifications", in: context,
+                action: asyncAction(supervision.requestAuthorization)
+              ).named("notifications.allow"))
+          } else if supervision.authorization == .denied {
+            section.append(
+              ContentAction("Open Settings", in: context) {
+                if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                  context.openURL(url)
+                }
+              })
+          }
+          return section
+        })
       let kinds: [(String, SupervisionKind)] = [
         ("Approval requests", .approval), ("Questions", .question), ("Finished turns", .completed),
         ("Failed turns", .failed),
@@ -629,34 +650,6 @@ public enum SupervisionNotificationCategories {
         })
       form.attachmentDidChange = { if $0 { Task { await supervision.refreshAuthorization() } } }
       return NativeScrollPane(content: form).named("notification-settings")
-    }
-    private func permissionSection(in context: NativeViewContext) -> NativeView {
-      let status =
-        switch supervision.authorization {
-        case .notDetermined: "Not requested"
-        case .denied: "Off in Settings"
-        case .authorized: "Allowed"
-        case .provisional: "Delivered quietly"
-        case .ephemeral: "Allowed for now"
-        @unknown default: "Unknown"
-        }
-      let section = context.formSection(
-        "Permission", views: [contentLabel(status, font: context.font(.body))])
-      if supervision.authorization == .notDetermined {
-        section.append(
-          ContentAction(
-            "Allow Notifications", in: context,
-            action: asyncAction(supervision.requestAuthorization)
-          ).named("notifications.allow"))
-      } else if supervision.authorization == .denied {
-        section.append(
-          ContentAction("Open Settings", in: context) {
-            if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
-              context.openURL(url)
-            }
-          })
-      }
-      return section
     }
   }
   /// A confirmed camera scan. The identity changes even when the same code is scanned again.

@@ -30,11 +30,6 @@ final class ConnectedWindow: NativeLayoutView {
   private let fork = PageAdapterSheet()
   private var attached = false
   private var showingError = false
-  private struct OptionsLoad: Equatable {
-    let sessionID: String?
-    let accountID: String?
-    let reconnections: Int
-  }
   init(_ window: ConnectedServerView, in context: NativeViewContext) {
     (input, session, recent) = (window, window.session, window.recentSessionsSwitching)
     gadgets = GadgetsPresentation(connection: window.connection)
@@ -76,20 +71,22 @@ final class ConnectedWindow: NativeLayoutView {
     guard visible != attached else { return }
     attached = visible
     if visible {
-      account.bind { [session] in
-        session.connection.connectedServer?.accountId
-      } update: { [session] _ in
-        session.designOutbox.restoreSaved()
-      }
-      optionsWatch.bind { [session] in
-        OptionsLoad(
-          sessionID: session.tabs.currentSessionID,
-          accountID: session.connection.connectedServer?.accountId,
-          reconnections: session.connection.health.reconnections)
-      } update: { [weak self, session] load in
-        self?.optionsTask?.cancel()
-        self?.optionsTask = Task { await session.loadRemoteBrowserProfiles(load.sessionID) }
-      }
+      account.bind(
+        { [session] in session.connection.connectedServer?.accountId },
+        update: { [session] _ in session.designOutbox.restoreSaved() })
+      optionsWatch.bind(
+        { [session] in
+          [
+            session.tabs.currentSessionID ?? "",
+            session.connection.connectedServer?.accountId ?? "",
+            String(session.connection.health.reconnections),
+          ]
+        },
+        update: { [weak self, session] _ in
+          let sessionID = session.tabs.currentSessionID
+          self?.optionsTask?.cancel()
+          self?.optionsTask = Task { await session.loadRemoteBrowserProfiles(sessionID) }
+        })
       refresh()
     } else {
       optionsTask?.cancel()
@@ -193,7 +190,6 @@ struct WaitingPage: PageContent {
     view.identify(identifier)
     return view
   }
-  func update(_ view: NativeView, in context: NativeViewContext) {}
 }
 struct UnavailablePage: PageContent {
   let title: String
@@ -201,17 +197,12 @@ struct UnavailablePage: PageContent {
   let message: String
   var showSessions: (@MainActor () -> Void)?
   func makeView(in context: NativeViewContext) -> NativeView {
-    let stack = NativeStack(spacing: 8, insets: .init(16), alignment: .center)
-    stack.appendSpace()
-    stack.append(contentCaption(title, symbol: symbol, in: context))
-    stack.append(context.formDetail(message))
-    if let showSessions {
-      stack.append(ContentAction("Show Sessions", in: context, action: showSessions))
-    }
-    stack.appendSpace()
-    return stack
+    NativeStack.centered(
+      spacing: 8, insets: .init(16),
+      views: [
+        contentCaption(title, symbol: symbol, in: context), context.formDetail(message),
+      ] + (showSessions.map { [ContentAction("Show Sessions", in: context, action: $0)] } ?? []))
   }
-  func update(_ view: NativeView, in context: NativeViewContext) {}
 }
 final class WindowPage: NativeSlot {
   private let body = NativeSlot(content: nil)
@@ -287,7 +278,7 @@ final class WindowPage: NativeSlot {
 }
 #if os(macOS)
   @MainActor private final class RecentSessionsPlatform {
-    let monitor = SwitcherKeyMonitor()
+    var keyToken: Any?
     let keys = SidebarSessionKeyView()
     var context = NativeViewContext()
     let visits = NativeObservation()
@@ -295,35 +286,47 @@ final class WindowPage: NativeSlot {
     var account: String?
     var lastVisit: String?
     var overlay: NSView?
+    isolated deinit { stopMonitor() }
+    func startMonitor(_ handle: @escaping @MainActor (NSEvent) -> Bool) {
+      stopMonitor()
+      keyToken = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { event in
+        MainActor.assumeIsolated { handle(event) } ? nil : event
+      }
+    }
+    func stopMonitor() {
+      if let keyToken { NSEvent.removeMonitor(keyToken) }
+      keyToken = nil
+    }
   }
   extension RecentSessionsSwitching {
     private var isQuickPickEnabled: Bool { connection.pages?.quickPickEnabled == true }
     func update(_ context: inout NativeViewContext, window: ConnectedServerView) {
       platform.context = context
-      platform.keys.numbered = SidebarSessionShortcuts(open: window.openNumberedSession)
-      platform.keys.step = { [weak self] offset in
-        guard let self, isQuickPickEnabled else { return false }
-        begin(offset, holding: true)
-        return true
-      }
-      platform.keys.resign = { [weak self] in self?.cancel() }
+      (platform.keys.openNumbered, platform.keys.resign, platform.keys.step) = (
+        window.openNumberedSession, { [weak self] in self?.cancel() },
+        { [weak self] offset in
+          guard let self, isQuickPickEnabled else { return false }
+          begin(offset, holding: true)
+          return true
+        }
+      )
       if let anchor = context.presentationAnchor, platform.keys.parentView !== anchor {
         anchor.addSubview(platform.keys)
       }
       var actions = RecentSessionsAction { [weak self] in self?.begin($0, holding: true) }
-      actions.choose = { [weak self] in self?.begin(1, holding: false) }
-      actions.canChoose = { [weak self] in
-        self?.sessionRows().contains { $0.id != self?.active() } == true
-      }
-      actions.canStepSidebar = { [weak self, active, sidebarOrder] in
-        self?.isQuickPickEnabled == true
-          && SidebarNavigationOrder.step(from: active(), by: 1, in: sidebarOrder()) != nil
-      }
-      actions.stepSidebar = { [active, sidebarOrder, open] offset in
-        if let id = SidebarNavigationOrder.step(from: active(), by: offset, in: sidebarOrder()) {
-          open(id)
+      (actions.choose, actions.canChoose, actions.canStepSidebar, actions.stepSidebar) = (
+        { [weak self] in self?.begin(1, holding: false) },
+        { [weak self] in self?.sessionRows().contains { $0.id != self?.active() } == true },
+        { [weak self, active, sidebarOrder] in
+          self?.isQuickPickEnabled == true
+            && SidebarNavigationOrder.step(from: active(), by: 1, in: sidebarOrder()) != nil
+        },
+        { [active, sidebarOrder, open] offset in
+          if let id = SidebarNavigationOrder.step(from: active(), by: offset, in: sidebarOrder()) {
+            open(id)
+          }
         }
-      }
+      )
       (context.paletteRecentSessions, context.recentSessions) = (actions, actions)
       platform.visits.observe { [weak self] in
         guard let self else { return }
@@ -352,7 +355,7 @@ final class WindowPage: NativeSlot {
     }
     func stop() {
       platform.visits.cancel()
-      platform.keys.numbered = nil
+      platform.keys.openNumbered = nil
       platform.keys.removeFromSuperview()
       cancel()
     }
@@ -361,11 +364,20 @@ final class WindowPage: NativeSlot {
       if starting { self.holding = holding }
       step(offset)
       guard starting, state != nil || pending != nil else { return }
-      platform.monitor.start { [weak self] in self?.handle($0) ?? false }
+      platform.startMonitor { [weak self] in self?.handle($0) ?? false }
       platform.availability.observe { [weak self] in
         guard let self else { return }
         _ = connection.sessionList.placementRevision
-        if pending != nil { resumePending() } else { reconcile() }
+        if let pending {
+          if connection.sessionList.isLoaded || connection.sessionList.lastError != nil {
+            self.pending = nil
+            step(pending.first)
+            state?.step(by: pending.additional)
+            if pending.released { commit() }
+          }
+        } else {
+          reconcile()
+        }
         refreshOverlay()
       }
       if holding && !NSEvent.modifierFlags.contains(.control) { commit() }
@@ -435,18 +447,10 @@ final class WindowPage: NativeSlot {
     }
     private func cancel() {
       (state, pending) = (nil, nil)
-      platform.monitor.stop()
+      platform.stopMonitor()
       platform.availability.cancel()
       platform.overlay?.removeFromSuperview()
       platform.overlay = nil
-    }
-    private func resumePending() {
-      guard let pending, connection.sessionList.isLoaded || connection.sessionList.lastError != nil
-      else { return }
-      self.pending = nil
-      step(pending.first)
-      state?.step(by: pending.additional)
-      if pending.released { commit() }
     }
     private func reconcile() {
       guard var switcher = state else { return }
@@ -485,20 +489,6 @@ final class WindowPage: NativeSlot {
       return true
     }
   }
-  @MainActor final class SwitcherKeyMonitor {
-    private var token: Any?
-    isolated deinit { stop() }
-    func start(_ handle: @escaping @MainActor (NSEvent) -> Bool) {
-      stop()
-      token = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { event in
-        MainActor.assumeIsolated { handle(event) } ? nil : event
-      }
-    }
-    func stop() {
-      if let token { NSEvent.removeMonitor(token) }
-      token = nil
-    }
-  }
 #else
   @MainActor private struct RecentSessionsPlatform {}
   extension RecentSessionsSwitching {
@@ -534,20 +524,16 @@ private struct PaneHeaderState: Equatable {
 private enum PaneHeaderAction: Int {
   case splitRight, splitDown, hide, close
   var title: String {
-    switch self {
-    case .splitRight: String(localized: "Split Right")
-    case .splitDown: String(localized: "Split Down")
-    case .hide: String(localized: "Hide Pane")
-    case .close: String(localized: "Close Pane")
-    }
+    [
+      String(localized: "Split Right"), String(localized: "Split Down"),
+      String(localized: "Hide Pane"), String(localized: "Close Pane"),
+    ][rawValue]
   }
   var symbol: String {
-    switch self {
-    case .splitRight: "rectangle.split.2x1"
-    case .splitDown: "rectangle.split.1x2"
-    case .hide: "minus.square"
-    case .close: "xmark"
-    }
+    ["rectangle.split.2x1", "rectangle.split.1x2", "minus.square", "xmark"][rawValue]
+  }
+  @MainActor func button() -> NativeButton {
+    NativeButton(title, symbol: symbol, iconOnly: true)
   }
 }
 @MainActor private struct PaneHeaderControls {
@@ -659,14 +645,10 @@ private final class PaneHeaderBar: NativeLayoutView {
   fileprivate let badge = NativeLabel("", lines: 1)
   fileprivate let picker = PaneMenuTrigger(frame: .zero)
   fileprivate let more = PaneMenuTrigger(frame: .zero)
-  fileprivate let right = NativeButton(
-    PaneHeaderAction.splitRight.title, symbol: PaneHeaderAction.splitRight.symbol, iconOnly: true)
-  fileprivate let down = NativeButton(
-    PaneHeaderAction.splitDown.title, symbol: PaneHeaderAction.splitDown.symbol, iconOnly: true)
-  fileprivate let hide = NativeButton(
-    PaneHeaderAction.hide.title, symbol: PaneHeaderAction.hide.symbol, iconOnly: true)
-  fileprivate let close = NativeButton(
-    PaneHeaderAction.close.title, symbol: PaneHeaderAction.close.symbol, iconOnly: true)
+  fileprivate let right = PaneHeaderAction.splitRight.button()
+  fileprivate let down = PaneHeaderAction.splitDown.button()
+  fileprivate let hide = PaneHeaderAction.hide.button()
+  fileprivate let close = PaneHeaderAction.close.button()
   fileprivate let rule = NativeView(frame: .zero)
   fileprivate var mirrored = false
   private var visibleButtons: [NativeView] = []
@@ -687,8 +669,36 @@ private final class PaneHeaderBar: NativeLayoutView {
     for view in [badge, picker, right, down, hide, more, close, rule] as [NativeView] {
       addSubview(view)
     }
-    picker.items = { [weak self] in self?.tabMenuItems() ?? [] }
-    more.items = { [weak self] in self?.actionMenuItems() ?? [] }
+    picker.items = { [weak self] in
+      guard let self, let controls else { return [] }
+      let (paneID, store) = (controls.state.id, controls.store)
+      let (numbers, sideChats) = (
+        store.splitLayout?.paneNumbers ?? [:], SideChatNumbers(store.tabs)
+      )
+      return store.tabs.map { tab in
+        let item = controls.resolve(tab, sideChats)
+        let title = numbers[tab.id].map { "Pane \($0) · \(item.displayTitle)" } ?? item.displayTitle
+        return NativeMenuItem(
+          title: title, symbol: item.kind.systemImage, identifier: tab.id,
+          isSelected: tab.id == paneID
+        ) { [weak self] in
+          guard let self, picker.isEnabled, self.controls?.state.id == paneID else { return }
+          self.controls?.store.showTab(tab.id, inPane: paneID)
+        }
+      }
+    }
+    more.items = { [weak self] in
+      guard let self, let controls else { return [] }
+      let paneID = controls.state.id
+      let commands: [PaneHeaderAction] =
+        controls.state.canClose ? [.splitRight, .splitDown, .hide] : [.splitRight, .splitDown]
+      return commands.map { command in
+        NativeMenuItem(title: command.title, symbol: command.symbol) { [weak self] in
+          guard let self, picker.isEnabled, self.controls?.state.id == paneID else { return }
+          self.controls?.perform(command)
+        }
+      }
+    }
     configureAccessibility(role: .group)
     onAppearanceChange { [weak self] in self?.updateAppearance() }
     updateAppearance()
@@ -768,34 +778,6 @@ private final class PaneHeaderBar: NativeLayoutView {
         in: place(actionStart + CGFloat(index) * actionWidth, 0, actionWidth, rect.height))
     }
     rule.place(in: CGRect(x: 0, y: rect.height - 1, width: rect.width, height: 1))
-  }
-  private func tabMenuItems() -> [NativeMenuItem] {
-    guard let controls else { return [] }
-    let (paneID, store) = (controls.state.id, controls.store)
-    let (numbers, sideChats) = (store.splitLayout?.paneNumbers ?? [:], SideChatNumbers(store.tabs))
-    return store.tabs.map { tab in
-      let item = controls.resolve(tab, sideChats)
-      let title = numbers[tab.id].map { "Pane \($0) · \(item.displayTitle)" } ?? item.displayTitle
-      return NativeMenuItem(
-        title: title, symbol: item.kind.systemImage, identifier: tab.id,
-        isSelected: tab.id == paneID
-      ) { [weak self] in
-        guard let self, picker.isEnabled, self.controls?.state.id == paneID else { return }
-        self.controls?.store.showTab(tab.id, inPane: paneID)
-      }
-    }
-  }
-  private func actionMenuItems() -> [NativeMenuItem] {
-    guard let controls else { return [] }
-    let paneID = controls.state.id
-    let commands: [PaneHeaderAction] =
-      controls.state.canClose ? [.splitRight, .splitDown, .hide] : [.splitRight, .splitDown]
-    return commands.map { command in
-      NativeMenuItem(title: command.title, symbol: command.symbol) { [weak self] in
-        guard let self, picker.isEnabled, self.controls?.state.id == paneID else { return }
-        self.controls?.perform(command)
-      }
-    }
   }
 }
 #if os(macOS)

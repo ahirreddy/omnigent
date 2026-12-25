@@ -12,7 +12,6 @@ nonisolated struct LinkSpan: Hashable, Sendable {
   var paragraph: Int
   var range: Range<Int>
 }
-
 nonisolated enum LinkGeometry {
   static func spans(in text: AttributedString) -> [LinkSpan] {
     var counter = SpanCounter()
@@ -24,26 +23,10 @@ nonisolated enum LinkGeometry {
     }
     return counter.spans
   }
-
-  static func spans(
-    in text: AttributedString, imageRuns isImage: (AttributedString.Runs.Run) -> Bool
-  ) -> [LinkSpan] {
-    var counter = SpanCounter()
-    for run in text.runs {
-      if isImage(run) {
-        counter.countImage(isLinked: run.link != nil)
-      } else {
-        counter.count(text.utf16[run.range], isLinked: run.link != nil)
-      }
-    }
-    return counter.spans
-  }
-
   struct FileCitation: Hashable {
     let span: LinkSpan
     let path: String
   }
-
   static func fileCitations(
     in text: AttributedString, imageRuns: (AttributedString.Runs.Run) -> Bool = { _ in false }
   ) -> [FileCitation] {
@@ -64,13 +47,11 @@ nonisolated enum LinkGeometry {
     }
     return result
   }
-
   private struct SpanCounter {
     var spans: [LinkSpan] = []
     private var paragraph = 0
     private var offset = 0
     private var followsReturn = false
-
     mutating func count(_ units: AttributedString.UTF16View, isLinked: Bool) {
       var start = offset
       for unit in units {
@@ -78,8 +59,7 @@ nonisolated enum LinkGeometry {
         if isBreak, !(unit == 0x0A && followsReturn) {
           if isLinked { keep(start..<offset) }
           paragraph += 1
-          offset = 0
-          start = 0
+          (offset, start) = (0, 0)
         } else if !isBreak {
           offset += 1
         }
@@ -87,13 +67,11 @@ nonisolated enum LinkGeometry {
       }
       if isLinked { keep(start..<offset) }
     }
-
     mutating func countImage(isLinked: Bool) {
       if isLinked { keep(offset..<offset + 1) }
       offset += 1
       followsReturn = false
     }
-
     private mutating func keep(_ range: Range<Int>) {
       guard !range.isEmpty else { return }
       if let last = spans.last, last.paragraph == paragraph,
@@ -105,18 +83,6 @@ nonisolated enum LinkGeometry {
       }
     }
   }
-
-  static func paragraphs<Index: Comparable>(ofLines lines: [ClosedRange<Index>?]) -> [Int] {
-    var paragraphs: [Int] = []
-    var above: ClosedRange<Index>?
-    for (number, line) in lines.enumerated() {
-      let goesOn = line.flatMap { line in above.map { line.lowerBound > $0.upperBound } } ?? false
-      paragraphs.append(number == 0 ? 0 : paragraphs[number - 1] + (goesOn ? 0 : 1))
-      above = line
-    }
-    return paragraphs
-  }
-
   static func linkedPositions(in characters: [Int], links: [Range<Int>]) -> [Range<Int>] {
     guard let first = characters.first, let last = characters.last else { return [] }
     let span = min(first, last)...max(first, last)
@@ -135,20 +101,7 @@ nonisolated enum LinkGeometry {
     if let begun = start { found.append(begun..<characters.count) }
     return found
   }
-
-  static func joined(_ rects: [CGRect]) -> [CGRect] {
-    var joined: [CGRect] = []
-    for rect in rects.sorted(by: { $0.minX < $1.minX }) {
-      if let last = joined.last, rect.minX - last.maxX < 1 {
-        joined[joined.count - 1] = last.union(rect)
-      } else {
-        joined.append(rect)
-      }
-    }
-    return joined
-  }
 }
-
 #if os(macOS)
   enum FileCitationMenu {
     static func menu(_ copy: @escaping @MainActor () -> Void) -> NSMenu {
@@ -157,20 +110,16 @@ nonisolated enum LinkGeometry {
       ])
     }
   }
-
   final class LinkHandTurns {
     private var observer: CFRunLoopObserver?
     private let turnEnded: @MainActor () -> Void
-
     init(_ turnEnded: @escaping @MainActor () -> Void) { self.turnEnded = turnEnded }
-
     var isWatching = false {
       didSet {
         guard isWatching != oldValue else { return }
         if isWatching { start() } else { stop() }
       }
     }
-
     private func start() {
       let turnEnded = turnEnded
       let observer = CFRunLoopObserverCreateWithHandler(
@@ -179,36 +128,29 @@ nonisolated enum LinkGeometry {
       CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
       self.observer = observer
     }
-
     private func stop() {
       if let observer { CFRunLoopObserverInvalidate(observer) }
       observer = nil
     }
-
-    func restingLocation(in window: NSWindow?, given location: (() -> NSPoint)?) -> NSPoint? {
+    func restingLocation(in window: NSWindow?) -> NSPoint? {
       guard NSEvent.pressedMouseButtons == 0, let window, window.isKeyWindow else { return nil }
-      return location?() ?? window.mouseLocationOutsideOfEventStream
+      return window.mouseLocationOutsideOfEventStream
     }
   }
-
   protocol MacMarkdownLinkOwner: AnyObject { var openURL: ((URL) -> Void)? { get } }
-
   class MacMarkdownLinkField: NSTextField, NSTextViewDelegate {
     override static var cellClass: AnyClass? {
       get { MacMarkdownLinkFieldCell.self }
       set { super.cellClass = newValue }
     }
-
     weak var linkOwner: (any MacMarkdownLinkOwner)?
     fileprivate var openURL: ((URL) -> Void)? { linkOwner?.openURL }
-
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
       guard let url = link as? URL else { return false }
       openURL?(url)
       return true
     }
   }
-
   private final class MacMarkdownLinkFieldCell: NSTextFieldCell {
     override func accessibilityChildren() -> [Any] {
       guard let field = unsafe controlView as? MacMarkdownLinkField else { return [] }
@@ -217,12 +159,10 @@ nonisolated enum LinkGeometry {
       }
     }
   }
-
   private nonisolated final class FieldLink: NSAccessibilityElement {
     private let url: URL
     private let range: NSRange
     private weak var field: MacMarkdownLinkField?
-
     @MainActor init(url: URL, range: NSRange, field: MacMarkdownLinkField, parent: NSTextFieldCell)
     {
       (self.url, self.range, self.field) = (url, range, field)
@@ -233,7 +173,6 @@ nonisolated enum LinkGeometry {
       setAccessibilityURL(url)
       setAccessibilityParent(parent)
     }
-
     override func accessibilityFrame() -> NSRect {
       let field = field
       let range = range
@@ -244,7 +183,6 @@ nonisolated enum LinkGeometry {
         return field.cell?.accessibilityFrame(for: range) ?? .zero
       }
     }
-
     override func accessibilityPerformPress() -> Bool {
       let field = field
       let url = url
@@ -265,7 +203,6 @@ nonisolated enum LinkGeometry {
     static func action(_ copy: @escaping @MainActor () -> Void) -> UIAction {
       UIAction(title: "Copy Path", image: UIImage(systemName: "doc.on.doc")) { _ in copy() }
     }
-
     static func selection(
       _ range: NSRange, in citations: [(range: NSRange, path: String)],
       copy: @escaping @MainActor (String) -> Void, suggestions: [UIMenuElement]

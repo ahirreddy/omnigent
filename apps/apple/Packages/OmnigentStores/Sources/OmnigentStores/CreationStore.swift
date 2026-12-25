@@ -109,10 +109,31 @@ public enum CreationPhase: Equatable, Sendable {
     )
   }
   private func finishFirstMessage(sessionID: String, text: String) async {
+    let store = conversation?(sessionID)
+    let composer =
+      store?.composer ?? uploadComposer ?? ComposerStore(sessionID: sessionID, core: core)
+    uploadComposer = composer
+    let pendingRow = store?.showSending(
+      text, attachments: attachments.map(PendingMessages.attachment))
     do {
-      try await sendWithAttachments(sessionID: sessionID, text: text)
+      for attachment in attachments where attachments.contains(where: { $0.id == attachment.id }) {
+        let item =
+          try stagedItems[attachment.id]
+          ?? core.addAttachment(
+            sessionId: sessionID, filename: attachment.filename, mediaType: attachment.mediaType,
+            data: attachment.data)
+        stagedItems[attachment.id] = item
+        try await composer.transfer(item, firstMessage: true)
+        stagedItems[attachment.id] = nil
+        attachments.removeAll { $0.id == attachment.id }
+      }
+      let sent = try await core.sendFirstMessage(sessionId: sessionID, text: text)
+      store?.messageAccepted(pendingRow, sent)
       created(sessionID)
-    } catch { created(sessionID, pending: text, error: coreError(error)) }
+    } catch {
+      store?.messageNotSent(pendingRow)
+      created(sessionID, pending: text, error: coreError(error))
+    }
   }
   func create(firstMessage: String, _ calls: CreationCalls) async {
     if case .created(_, .some) = phase {
@@ -176,33 +197,6 @@ public enum CreationPhase: Equatable, Sendable {
         store?.messageNotSent(pendingRow)
         created(sessionID, pending: firstMessage, error: coreError(error))
       }
-    }
-  }
-  private func sendWithAttachments(sessionID: String, text: String) async throws {
-    let store = conversation?(sessionID)
-    let composer =
-      store?.composer ?? uploadComposer ?? ComposerStore(sessionID: sessionID, core: core)
-    uploadComposer = composer
-    let pendingRow = store?.showSending(
-      text, attachments: attachments.map(PendingMessages.attachment))
-    do {
-      for attachment in attachments where attachments.contains(where: { $0.id == attachment.id }) {
-        let item =
-          try stagedItems[attachment.id]
-          ?? core.addAttachment(
-            sessionId: sessionID, filename: attachment.filename, mediaType: attachment.mediaType,
-            data: attachment.data)
-        stagedItems[attachment.id] = item
-        try await composer.transfer(item, firstMessage: true)
-        stagedItems[attachment.id] = nil
-        attachments.removeAll { $0.id == attachment.id }
-      }
-      let sent = try await core.sendFirstMessage(sessionId: sessionID, text: text)
-      store?.messageAccepted(pendingRow, sent)
-      pendingFirstMessage = nil
-    } catch {
-      store?.messageNotSent(pendingRow)
-      throw error
     }
   }
   /// Sends the first message again to the session that was created. Never creates another.
@@ -480,18 +474,17 @@ private final class ForkReceipt: ForkListener {
   /// Loads the hosts and agents.
   public func loadCatalog(for source: SessionSummary? = nil) async {
     catalog = .loading
-    async let session = resolvedSource(source)
+    async let session: SessionSummary? = {
+      guard var source, let known = source.configuration,
+        known.harness == nil || known.modelReported != true || known.inferenceConfigured == nil,
+        let fresh = try? await core.configurationSnapshot(sessionId: source.id),
+        fresh.id == source.id, let settings = fresh.configuration, settings.agentId == known.agentId
+      else { return source }
+      source.configuration = settings
+      return source
+    }()
     let result: CreationLoad<CreationCatalog> = await .fetch { try await core.creationCatalog() }
     (original, catalog) = (await session, result)
-  }
-  private func resolvedSource(_ source: SessionSummary?) async -> SessionSummary? {
-    guard var source, let known = source.configuration,
-      known.harness == nil || known.modelReported != true || known.inferenceConfigured == nil,
-      let fresh = try? await core.configurationSnapshot(sessionId: source.id),
-      fresh.id == source.id, let settings = fresh.configuration, settings.agentId == known.agentId
-    else { return source }
-    source.configuration = settings
-    return source
   }
   /// Loads the destination's models. The original agent may be private to its session.
   public func loadModels(
@@ -758,10 +751,8 @@ extension RunnerLaunch {
   public func loadMcpTools(_ server: InventoryMcpServer, harness: String, hostID: String) async {
     guard let family = harnessInventoryFamily(harness: harness) else { return }
     let key = Self.mcpToolsKey(hostID, harness, server.id)
-    switch mcpTools[key] {
-    case .loading, .loaded(.probed), .loaded(.routeMissing), .loaded(.hostOutdated): return
-    default: break
-    }
+    if case .loading = mcpTools[key] { return }
+    if case .loaded(let read) = mcpTools[key], read != .busy { return }
     await loadEntry(\.mcpTools, for: key) {
       try await $0.mcpServerTools(
         hostId: hostID, harness: family, server: server.name, plugin: server.plugin,
@@ -807,7 +798,7 @@ public enum HarnessFixPhase: Equatable, Sendable {
   @ObservationIgnored private let setup: HarnessSetupStore
   @ObservationIgnored private let pollInterval: Duration
   @ObservationIgnored private var poll: Task<Void, Never>?
-  @ObservationIgnored private var activeLogin: PendingLogin?
+  @ObservationIgnored private var activeLogin: (hostID: String, harness: String, id: String)?
   @ObservationIgnored private var run = 0
   init(core: ClientCore, setup: HarnessSetupStore, pollInterval: Duration = .seconds(2)) {
     (self.core, self.setup, self.pollInterval) = (core, setup, pollInterval)
@@ -871,9 +862,41 @@ public enum HarnessFixPhase: Equatable, Sendable {
         await cancelLogin(hostID: hostID, harness: detail.harness, loginID: loginID)
         return
       }
-      activeLogin = PendingLogin(hostID: hostID, harness: detail.harness, id: loginID)
+      activeLogin = (hostID, detail.harness, loginID)
       poll = Task { [weak self] in
-        await self?.pollLogin(loginID, detail: detail, hostID: hostID, run: id)
+        while !Task.isCancelled, let self, id == run {
+          do {
+            try await Task.sleep(for: pollInterval)
+            let status = try await core.harnessLoginStatus(
+              hostId: hostID, harness: detail.harness, loginId: loginID)
+            guard id == run else { return }
+            switch status.state {
+            case .pending: continue
+            case .succeeded:
+              activeLogin = nil
+              var snapshot = status.snapshot
+              if snapshot.harnesses == nil {
+                snapshot = try await core.refreshHarnesses(hostId: hostID)
+              }
+              guard id == run else { return }
+              setup.apply(snapshot, hostID: hostID)
+              let identity = setup.detail(
+                harness: detail.harness, name: detail.name, hostID: hostID)?
+                .account?.identity
+              phase = .done(
+                "\(detail.name) is ready on \(detail.hostName)."
+                  + (identity.map { " Signed in as \($0)." } ?? ""))
+            case .failed, .cancelled, .expired:
+              activeLogin = nil
+              phase = .failed(status.error ?? "The sign-in did not complete.")
+            }
+            return
+          } catch is CancellationError { return } catch {
+            activeLogin = nil
+            fail(error, run: id)
+            return
+          }
+        }
       }
     }
   }
@@ -934,53 +957,12 @@ public enum HarnessFixPhase: Equatable, Sendable {
     }
   }
   private func runStep(_ message: String? = nil, _ body: (Int) async throws -> Void) async {
-    let id = message == nil ? run : nextRun()
-    if let message { phase = .working(message) }
+    if let message {
+      poll?.cancel()
+      (poll, run, phase) = (nil, run + 1, .working(message))
+    }
+    let id = run
     do { try await body(id) } catch { fail(error, run: id) }
-  }
-  private func pollLogin(_ loginID: String, detail: HarnessDetail, hostID: String, run id: Int)
-    async
-  {
-    while !Task.isCancelled, id == run {
-      do {
-        try await Task.sleep(for: pollInterval)
-        let status = try await core.harnessLoginStatus(
-          hostId: hostID, harness: detail.harness, loginId: loginID)
-        guard id == run else { return }
-        switch status.state {
-        case .pending: continue
-        case .succeeded:
-          activeLogin = nil
-          await finishLogin(status.snapshot, detail: detail, hostID: hostID, run: id)
-        case .failed, .cancelled, .expired:
-          activeLogin = nil
-          phase = .failed(status.error ?? "The sign-in did not complete.")
-        }
-        return
-      } catch is CancellationError { return } catch {
-        activeLogin = nil
-        fail(error, run: id)
-        return
-      }
-    }
-  }
-  private func finishLogin(
-    _ reported: HarnessHostSnapshot, detail: HarnessDetail, hostID: String, run id: Int
-  ) async {
-    var snapshot = reported
-    if snapshot.harnesses == nil {
-      do { snapshot = try await core.refreshHarnesses(hostId: hostID) } catch {
-        fail(error, run: id)
-        return
-      }
-    }
-    guard id == run else { return }
-    setup.apply(snapshot, hostID: hostID)
-    let identity = setup.detail(harness: detail.harness, name: detail.name, hostID: hostID)?
-      .account?.identity
-    phase = .done(
-      "\(detail.name) is ready on \(detail.hostName)."
-        + (identity.map { " Signed in as \($0)." } ?? ""))
   }
   private func cancelLogin(hostID: String, harness: String, loginID: String) async {
     do {
@@ -989,20 +971,10 @@ public enum HarnessFixPhase: Equatable, Sendable {
       Self.logger.error("Cancelling sign-in \(loginID) failed: \(coreError(error).message)")
     }
   }
-  private func nextRun() -> Int {
-    poll?.cancel()
-    (poll, run) = (nil, run + 1)
-    return run
-  }
   private func fail(_ error: any Error, run id: Int) {
     if id == run { phase = .failed(coreError(error).message) }
   }
   private static let logger = Logger(subsystem: "ai.omnigent", category: "harness-fix")
-}
-private struct PendingLogin {
-  let hostID: String
-  let harness: String
-  let id: String
 }
 extension ConnectionStore {
   /// Harness setup for this server: a new store each time a setup sheet or Settings opens.

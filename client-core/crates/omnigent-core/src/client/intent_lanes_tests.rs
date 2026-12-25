@@ -1,17 +1,10 @@
 //! List-row edits: optimistic display, intent-lane ordering, link-loss replay, refusals,
 //! deletes, pin moves, and mute reindex holds.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
-use super::super::SessionError::{
-    DeliveryUncertain, NotConnected, Offline, ReadOnly, SessionNotFound, Transport,
-};
+use super::super::lock;
 use super::super::requests::FailedWrite;
 use super::super::sessions::SessionChange;
-use super::super::test_support::{
-    LOCAL, Recorder, Reply, RouteTransport, cache_row, connected, json_str, lines_after_connect,
-    record, run, still_pending,
-};
-use super::super::{ClientCore, ClientEvent, lock};
+use super::super::test_support::prelude::*;
 use super::Step;
 use crate::auth::endpoint::ServerEndpoint;
 use crate::http::TransportError;
@@ -19,7 +12,9 @@ use crate::intents::IntentTimerKind::{Hold, ReindexHold, Unclear};
 use crate::intents::{IntentTimer, SessionPatch, WritePolicy};
 use crate::realtime::{ConnectionState, LinkError};
 use crate::sessions::SessionSummary;
-use crate::testing::{asserts, chk, eqs};
+use SessionError::{
+    DeliveryUncertain, NotConnected, Offline, ReadOnly, SessionNotFound, Transport,
+};
 use std::pin::pin;
 use std::sync::Arc;
 const PATH: &str = "/v1/sessions/conv_a";
@@ -57,7 +52,7 @@ const fn pin_at(at_ms: u64) -> SessionChange {
     }
 }
 fn with_row() -> (ClientCore<RouteTransport>, Arc<Recorder>) {
-    let core = connected(RouteTransport::local());
+    let core = core_local();
     cache_row(&core, &row("conv_a", "Old"));
     let rec = record(&core);
     (core, rec)
@@ -251,7 +246,7 @@ fn link_down_disconnect_removal_delete_pin_move_and_mute_hold() {
     assert!(still_pending(del.as_mut()) && told(&r3) == "removed conv_a | Unclear timer");
     c3.updates_link_changed(&ConnectionState::Live);
     run(del).unwrap();
-    let cm = connected(RouteTransport::local());
+    let cm = core_local();
     let (m_on, m_off) = (
         r#"{"id":"conv_a","title":"Old","status":"idle","created_at":1,"permission_level":1,"labels":{"omnigent.muted":"1"}}"#,
         r#"{"id":"conv_a","title":"Old","status":"idle","created_at":1,"permission_level":1,"labels":{}}"#,

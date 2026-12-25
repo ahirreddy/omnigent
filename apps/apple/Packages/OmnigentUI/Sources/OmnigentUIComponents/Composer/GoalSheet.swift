@@ -6,7 +6,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// State for the session goal sheet.
 nonisolated public struct GoalSheetState: Hashable, Sendable {
   /// How the session takes a goal.
@@ -16,7 +15,6 @@ nonisolated public struct GoalSheetState: Hashable, Sendable {
     /// Started as a `/goal` message to `backend`.
     case command(backend: String, goal: ComposerGoal? = nil)
   }
-
   /// How the goal is managed.
   public var mode: Mode
   /// Whether a request is in flight.
@@ -25,7 +23,6 @@ nonisolated public struct GoalSheetState: Hashable, Sendable {
   public var errorMessage: String?
   /// Whether the viewer can only read the goal.
   public var isReadOnly: Bool
-
   /// Creates goal sheet state.
   public init(
     mode: Mode, isBusy: Bool = false, errorMessage: String? = nil, isReadOnly: Bool = false
@@ -34,7 +31,6 @@ nonisolated public struct GoalSheetState: Hashable, Sendable {
       mode, isBusy, errorMessage, isReadOnly
     )
   }
-
   /// The current goal reported by the host.
   public var goal: ComposerGoal? {
     switch mode {
@@ -42,7 +38,6 @@ nonisolated public struct GoalSheetState: Hashable, Sendable {
     }
   }
 }
-
 /// Actions invoked by ``GoalSheet``.
 public struct GoalSheetActions {
   /// Saves the objective and token cap, or starts the command goal.
@@ -53,41 +48,32 @@ public struct GoalSheetActions {
   public var clear: (@MainActor () -> Void)?
   /// Closes the sheet.
   public var dismiss: @MainActor () -> Void
-
   /// Creates goal sheet actions.
   public init(
     submit: @escaping @MainActor (String, UInt64?) -> Void,
     setActive: (@MainActor (Bool) -> Void)? = nil, clear: (@MainActor () -> Void)? = nil,
     dismiss: @escaping @MainActor () -> Void
   ) {
-    self.submit = submit
-    self.setActive = setActive
-    self.clear = clear
-    self.dismiss = dismiss
+    (self.submit, self.setActive, self.clear, self.dismiss) = (submit, setActive, clear, dismiss)
   }
 }
-
 /// Sets, pauses or clears the session's goal, or starts a `/goal` command.
 public struct GoalSheet {
   fileprivate let state: GoalSheetState
   fileprivate let actions: GoalSheetActions
-
   /// Presents the current goal and its available controls.
   public init(state: GoalSheetState, actions: GoalSheetActions) {
     (self.state, self.actions) = (state, actions)
   }
-
   /// Mounts the native goal form.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     GoalForm(self, in: context)
   }
-
   /// Receives provider updates without replacing user edits.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? GoalForm)?.apply(self, in: context)
   }
 }
-
 private final class GoalForm: NativeSlot {
   private var input: GoalSheet
   private var state: GoalSheetState { input.state }
@@ -96,10 +82,8 @@ private final class GoalForm: NativeSlot {
   private let heading = NativeSlot(frame: .zero)
   private let objectiveField: ContentField
   private let budgetField: ContentField
-  private let details = NativeSlot(frame: .zero)
-  private let buttons = NativeSlot(frame: .zero)
+  private let (details, buttons) = (NativeSlot(frame: .zero), NativeSlot(frame: .zero))
   private let budgetRow: NativeView
-
   init(_ next: GoalSheet, in context: NativeViewContext) {
     input = next
     objective = .local(next.state.goal?.objective ?? "")
@@ -127,10 +111,6 @@ private final class GoalForm: NativeSlot {
     content = page
     apply(next, in: context)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   func apply(_ next: GoalSheet, in context: NativeViewContext) {
     let old = state.goal
     input = next
@@ -147,8 +127,7 @@ private final class GoalForm: NativeSlot {
     if let goal = state.goal {
       status.append(
         ContentPair(
-          context.formDetail("Status"),
-          contentLabel(goal.statusLabel, font: context.font(.body))))
+          context.formDetail("Status"), contentLabel(goal.statusLabel, font: context.font(.body))))
       if case .managed = state.mode, !goal.usage.isEmpty {
         status.append(
           ContentPair(
@@ -164,7 +143,6 @@ private final class GoalForm: NativeSlot {
     (details.content, details.isHidden) = (status, status.subviews.isEmpty)
     buttons.content = controls(in: context)
   }
-
   private func controls(in context: NativeViewContext) -> NativeView {
     let actions = input.actions
     let row = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .center)
@@ -186,7 +164,7 @@ private final class GoalForm: NativeSlot {
     cancel.isEnabled = context.isEnabled
     row.append(cancel)
     row.append(
-      ObservedContent(reading: { [weak self] in self?.canSubmit ?? false }) { [weak self] enabled in
+      ObservedContent({ [weak self] in self?.canSubmit ?? false }) { [weak self] enabled in
         guard let self else { return nil }
         let button = NativeButton(submitTitle, role: .primary, id: "goal-submit") { [weak self] in
           guard let self, canSubmit else { return }
@@ -197,17 +175,11 @@ private final class GoalForm: NativeSlot {
       })
     return row
   }
-
-  private var tokenBudget: UInt64? {
-    UInt64(budget.value.trimmingCharacters(in: .whitespaces).replacing(",", with: ""))
-  }
-
+  private var tokenBudget: UInt64? { UInt64(budget.value.trimmedSpaces.replacing(",", with: "")) }
   private var canSubmit: Bool {
-    !state.isBusy && !state.isReadOnly
-      && (budget.value.trimmingCharacters(in: .whitespaces).isEmpty || tokenBudget != nil)
-      && !objective.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    !state.isBusy && !state.isReadOnly && (budget.value.trimmedSpaces.isEmpty || tokenBudget != nil)
+      && !objective.value.trimmed.isEmpty
   }
-
   private var title: String {
     switch state.mode {
     case .managed(let goal): goal == nil ? "Set a goal" : "Goal"
@@ -215,7 +187,6 @@ private final class GoalForm: NativeSlot {
       goal == nil ? "Start a \(backend) goal" : "\(backend) goal"
     }
   }
-
   private var submitTitle: String {
     switch state.mode {
     case .managed(let goal): goal == nil ? "Set Goal" : "Update Goal"

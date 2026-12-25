@@ -2,16 +2,18 @@
 
 use std::fmt;
 
-use crate::wire_enum::pub_enums;
 use serde_json::{Map, Value};
 
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum DecodeError => "Why a wire payload could not be decoded." {
-        #[error("not valid JSON: {message}")] Syntax { message: String => "The parser's message." } => "The bytes are not valid JSON.",
-        #[error("{context} is not a JSON object")] NotAnObject { context: String => "What was being decoded, for example `item` or `event`." } => "A value that must be a JSON object is something else.",
-        #[error("{context} has no usable `{field}`")] MissingField { context: String => "What was being decoded, for example ``item `error` ``.", field: String => "The field name.", } => "A required field is missing, empty, blank or not a string.",
-        #[error("invalid {context}: {message}")] Invalid { context: String => "What was being decoded, for example ``event `session.status` ``.", message: String => "The decoder's message.", } => "A known shape failed to decode.",
-    }
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DecodeError {
+    #[error("not valid JSON: {message}")]
+    Syntax { message: String },
+    #[error("{context} is not a JSON object")]
+    NotAnObject { context: String },
+    #[error("{context} has no usable `{field}`")]
+    MissingField { context: String, field: String },
+    #[error("invalid {context}: {message}")]
+    Invalid { context: String, message: String },
 }
 
 impl DecodeError {
@@ -30,19 +32,12 @@ impl DecodeError {
     }
 }
 
-/// A wire model decoded from a JSON value, with typed errors.
 pub trait FromWire: Sized {
-    /// Decodes an already-parsed JSON value.
-    /// # Errors
-    /// The value does not have this model's shape.
     fn from_value(value: Value) -> Result<Self, DecodeError>;
 
-    /// Decodes a JSON body.
-    /// # Errors
-    /// The bytes are not JSON, or do not have this model's shape.
     fn from_json(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let value = serde_json::from_slice(bytes).map_err(|error| DecodeError::Syntax {
-            message: error.to_string(),
+        let value = serde_json::from_slice(bytes).map_err(|e| DecodeError::Syntax {
+            message: e.to_string(),
         })?;
         Self::from_value(value)
     }
@@ -62,5 +57,5 @@ pub(crate) fn decode_as<T: serde::de::DeserializeOwned>(
     value: Value,
     context: impl FnOnce() -> String,
 ) -> Result<T, DecodeError> {
-    serde_json::from_value(value).map_err(|error| DecodeError::invalid(context(), &error))
+    serde_json::from_value(value).map_err(|e| DecodeError::invalid(context(), &e))
 }

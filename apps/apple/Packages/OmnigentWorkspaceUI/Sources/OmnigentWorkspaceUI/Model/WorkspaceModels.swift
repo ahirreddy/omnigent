@@ -11,6 +11,9 @@ public nonisolated enum SessionHostAvailability: Equatable, Sendable {
   /// Host is offline.
   case offline
 }
+func loadState<Value: Sendable>(_ work: @autoclosure @MainActor () async throws(WorkspaceFailure) -> Value) async -> LoadState<Value> {
+  do { return .loaded(try await work()) } catch { return .failed(error) }
+}
 /// Content search query state and latest results.
 @Observable public final class ContentSearchModel {
   private let source: any WorkspaceDataSource
@@ -33,10 +36,7 @@ public nonisolated enum SessionHostAvailability: Equatable, Sendable {
     generation += 1
     let (current, submitted) = (generation, query)
     (state, searchedQuery) = (.loading, submitted)
-    let result: LoadState<ContentSearchResult>
-    do { result = .loaded(try await source.searchContent(submitted)) } catch {
-      result = .failed(error)
-    }
+    let result = await loadState(try await source.searchContent(submitted))
     guard current == generation else { return }
     (state, selection) = (result, result.value?.files.first?.matches.first?.id)
   }
@@ -48,9 +48,7 @@ public nonisolated enum SessionHostAvailability: Equatable, Sendable {
   /// Flattened matches in display order.
   public var matches: [ContentMatch] { state.value?.files.flatMap(\.matches) ?? [] }
   /// Moves selection by `offset`, clamped to valid bounds.
-  public func moveSelection(by offset: Int) {
-    selection = stepSelection(selection, in: matches.map(\.id), by: offset)
-  }
+  public func moveSelection(by offset: Int) { selection = stepSelection(selection, in: matches.map(\.id), by: offset) }
 }
 private func stepSelection(_ current: String?, in items: [String], by offset: Int) -> String? {
   guard !items.isEmpty else { return current }
@@ -80,22 +78,16 @@ private func stepSelection(_ current: String?, in items: [String], by offset: In
   func choose(_ choice: WorkspaceComparisonChoice) async {
     guard self.choice != choice else { return }
     self.choice = choice
-    if let key = source.comparisonPreferenceKey, let bytes = try? JSONEncoder().encode(choice) {
-      UserDefaults.standard.set(bytes, forKey: key)
-    }
+    if let key = source.comparisonPreferenceKey, let bytes = try? JSONEncoder().encode(choice) { UserDefaults.standard.set(bytes, forKey: key) }
     (snapshot, selection, state) = (nil, nil, .loading)
     await reload()
   }
-  func suggestions(commits: Bool) async throws(WorkspaceFailure) -> [WorkspaceRevision] {
-    try await source.revisionSuggestions(commits: commits)
-  }
+  func suggestions(commits: Bool) async throws(WorkspaceFailure) -> [WorkspaceRevision] { try await source.revisionSuggestions(commits: commits) }
   func fileDiff(_ path: String) async throws(WorkspaceFailure) -> FileDiff {
     if case .idle = state, source.comparisonPreferenceKey != nil { await load(notify: false) }
     if let snapshot { return try await snapshot.readDiff(path) }
     if case .failed(let error) = state { throw error }
-    if choice != .automatic && choice != .workingCopy {
-      throw WorkspaceFailure(.unavailable, message: "Wait for the selected comparison to load.")
-    }
+    if choice != .automatic && choice != .workingCopy { throw WorkspaceFailure(.unavailable, message: "Wait for the selected comparison to load.") }
     return try await source.diff(path)
   }
   /// Reloads the active comparison listing.
@@ -105,27 +97,16 @@ private func stepSelection(_ current: String?, in items: [String], by offset: In
     let capabilities = try await source.comparisonCapabilities()
     guard generation == current else { return }
     (features, discovered) = (capabilities, true)
-    if let key = source.comparisonPreferenceKey,
-      let bytes = UserDefaults.standard.data(forKey: key),
-      let previous = try? JSONDecoder().decode(WorkspaceComparisonChoice.self, from: bytes) {
-      choice = previous
-    }
+    if let key = source.comparisonPreferenceKey, let bytes = UserDefaults.standard.data(forKey: key),
+      let previous = try? JSONDecoder().decode(WorkspaceComparisonChoice.self, from: bytes) { choice = previous }
   }
-  private func readComparison(_ choice: WorkspaceComparisonChoice) async throws(WorkspaceFailure)
-    -> (WorkspaceComparisonResult?, String?) {
-    guard choice != .workingCopy, features.branchPoint || choice != .automatic else {
-      return (nil, nil)
-    }
+  private func readComparison(_ choice: WorkspaceComparisonChoice) async throws(WorkspaceFailure) -> (WorkspaceComparisonResult?, String?) {
+    guard choice != .workingCopy, features.branchPoint || choice != .automatic else { return (nil, nil) }
     do throws(WorkspaceFailure) {
-      guard features.branchPoint && (choice.base == nil || features.revisions) else {
-        throw WorkspaceFailure(
-          .unavailable, message: "This host does not offer the selected comparison.")
-      }
+      guard features.branchPoint && (choice.base == nil || features.revisions) else { throw WorkspaceFailure(.unavailable, message: "This host does not offer the selected comparison.") }
       return (try await source.comparison(choice), nil)
     } catch {
-      guard choice == .automatic, error.kind != .forbidden, error.kind != .notConnected else {
-        throw error
-      }
+      guard choice == .automatic, error.kind != .forbidden, error.kind != .notConnected else { throw error }
       return (nil, error.message)
     }
   }
@@ -140,9 +121,7 @@ private func stepSelection(_ current: String?, in items: [String], by offset: In
       let files = if let listed { listed.files } else { try await source.changes() }
       guard generation == current else { return }
       (snapshot, fallback, state) = (listed, note, .loaded(files))
-      if let selection, !files.files.contains(where: { $0.path == selection }) {
-        self.selection = nil
-      }
+      if let selection, !files.files.contains(where: { $0.path == selection }) { self.selection = nil }
     } catch {
       guard generation == current else { return }
       (state, snapshot, fallback) = (.failed(error), nil, nil)
@@ -150,9 +129,7 @@ private func stepSelection(_ current: String?, in items: [String], by offset: In
     if notify { await onListingChanged?() }
   }
   /// Moves selection by `offset`, clamped to valid bounds.
-  public func moveSelection(by offset: Int) {
-    selection = stepSelection(selection, in: (state.value?.files ?? []).map(\.path), by: offset)
-  }
+  public func moveSelection(by offset: Int) { selection = stepSelection(selection, in: (state.value?.files ?? []).map(\.path), by: offset) }
 }
 /// Document shown in the workspace document area.
 nonisolated public enum WorkspaceDocument: Hashable, Sendable {
@@ -187,9 +164,7 @@ nonisolated public enum WorkspaceTab: String, Hashable, Sendable, CaseIterable, 
   /// Tab display title.
   public var title: String { rawValue.capitalized }
   /// Tab SF Symbol name.
-  public var symbol: String {
-    self == .files ? "folder" : self == .search ? "magnifyingglass" : "plusminus"
-  }
+  public var symbol: String { self == .files ? "folder" : self == .search ? "magnifyingglass" : "plusminus" }
 }
 struct WorkspaceFileVisits {
   var entries: [WorkspaceDocument]
@@ -198,8 +173,7 @@ struct WorkspaceFileVisits {
   var canGoForward: Bool { index + 1 < entries.count }
 }
 struct WorkspaceFileVisit {
-  let leaving: WorkspaceDocument
-  let target: WorkspaceDocument
+  let leaving, target: WorkspaceDocument
   let history: WorkspaceFileVisits
 }
 /// Workspace browser state coordinating tree, search, changes, open documents, editors, and comments.
@@ -244,47 +218,34 @@ struct WorkspaceFileVisit {
   private(set) var generation = 0
   /// Creates a workspace browser model over `source`.
   public init(source: any WorkspaceDataSource) {
-    (self.source, tree, search, changes) = (
-      source, FileTreeModel(source: source), ContentSearchModel(source: source),
-      ChangesModel(source: source))
-    changes.onListingChanged = { [weak self] in
-      if let self, case .diff = document, let document { await open(document) }
-    }
-    tree.onOpen = { [weak self] entry in
-      Task { await self?.open(.file(path: entry.path, line: nil)) }
-    }
+    (self.source, tree, search, changes) = (source, FileTreeModel(source: source), ContentSearchModel(source: source), ChangesModel(source: source))
+    changes.onListingChanged = { [weak self] in if let self, case .diff = document, let document { await open(document) } }
+    tree.onOpen = { [weak self] entry in Task { await self?.open(.file(path: entry.path, line: nil)) } }
     UnsavedFileEdits.register(self)
   }
   /// Opens `document` in its tab and loads its content.
   public func open(_ document: WorkspaceDocument, commentID: String? = nil) async {
-    let document = SpreadsheetFormat.of(path: document.path) == nil
-      ? document : .file(path: document.path, line: nil)
+    let document = SpreadsheetFormat.of(path: document.path) == nil ? document : .file(path: document.path, line: nil)
     generation += 1
     let current = generation
-    if let index = openDocuments.firstIndex(where: { $0.tabID == document.tabID }) {
-      openDocuments[index] = document
-    } else { openDocuments.append(document) }
+    if let index = openDocuments.firstIndex(where: { $0.tabID == document.tabID }) { openDocuments[index] = document } else { openDocuments.append(document) }
     (self.document, linkedCommentID, tree.activePath) = (document, commentID, document.path)
-    if case .diff(changes.selection ?? "") = document {} else { changes.selection = nil }
+    if document != changes.selection.map(WorkspaceDocument.diff) { changes.selection = nil }
     switch document {
     case .file(let path, _):
       (diff, file) = (.idle, .loading)
-      let result: LoadState<WorkspaceFile>
-      do { result = .loaded(try await source.readFile(path)) } catch { result = .failed(error) }
+      let result = await loadState(try await source.readFile(path))
       guard current == generation else { return }
       if let loaded = result.value { prepareEditor(for: loaded) }
       file = result
       if let loaded = result.value {
         await loadComments(for: loaded)
         if generation == current, let linkedCommentID,
-          let line = comments[path]?.value?.first(where: { $0.id == linkedCommentID })?.line {
-          reveal(line: line)
-        }
+          let line = comments[path]?.value?.first(where: { $0.id == linkedCommentID })?.line { reveal(line: line) }
       }
     case .diff(let path):
       (file, diff) = (.idle, .loading)
-      let result: LoadState<FileDiff>
-      do { result = .loaded(try await changes.fileDiff(path)) } catch { result = .failed(error) }
+      let result = await loadState(try await changes.fileDiff(path))
       if current == generation { diff = result }
     }
   }
@@ -306,9 +267,7 @@ struct WorkspaceFileVisit {
   }
   /// Closes `document`'s tab, prompting if it has unsaved edits.
   public func close(_ document: WorkspaceDocument) async {
-    guard let index = openDocuments.firstIndex(where: { $0.tabID == document.tabID }) else {
-      return
-    }
+    guard let index = openDocuments.firstIndex(where: { $0.tabID == document.tabID }) else { return }
     if case .file(let path, _) = document, editors[path]?.isDirty == true {
       pendingClose = document
       return
@@ -317,8 +276,7 @@ struct WorkspaceFileVisit {
     fileVisits[document.tabID] = nil
     if tree.activePath == document.path { tree.activePath = openDocuments.last?.path }
     guard self.document?.tabID == document.tabID else { return }
-    if let next = openDocuments.indices.contains(index) ? openDocuments[index] : openDocuments.last
-    { await open(next) } else { hideDocument() }
+    if let next = openDocuments.indices.contains(index) ? openDocuments[index] : openDocuments.last { await open(next) } else { hideDocument() }
   }
   /// Closes all open tabs except the optional tab matching `id`.
   public func closeDocuments(except id: String?) async {
@@ -328,9 +286,7 @@ struct WorkspaceFileVisit {
     if !tabs.isEmpty { await requestDocumentClose(tabs, keeping: kept) }
   }
   func requestDocumentClose(_ tabs: [WorkspaceDocument], keeping kept: WorkspaceDocument?) async {
-    let edited = tabs.filter {
-      if case .file(let path, _) = $0 { editors[path]?.isDirty == true } else { false }
-    }
+    let edited = tabs.filter { if case .file(let path, _) = $0 { editors[path]?.isDirty == true } else { false } }
     if let first = edited.first {
       if document == nil { await open(first) }
       closeRequest = DocumentClose(tabs: tabs, kept: kept, edited: edited)
@@ -339,8 +295,7 @@ struct WorkspaceFileVisit {
     let shown = document
     for tab in tabs where tab.tabID != shown?.tabID { await close(tab) }
     if let shown, tabs.contains(where: { $0.tabID == shown.tabID }) { await close(shown) }
-    if let kept, document?.tabID != kept.tabID,
-      let current = openDocuments.first(where: { $0.tabID == kept.tabID }) { await open(current) }
+    if let kept, document?.tabID != kept.tabID, let current = openDocuments.first(where: { $0.tabID == kept.tabID }) { await open(current) }
   }
   /// Hides the active document while keeping open tabs intact.
   public func hideDocument() {
@@ -355,8 +310,7 @@ struct WorkspaceFileVisit {
   }
   /// Returns editable `TextPreview` if `file` is complete with uniform line endings.
   public static func editableText(of file: WorkspaceFile) -> TextPreview? {
-    guard case .text(let text) = file.preview, !text.clipped, !text.serverTruncated,
-      text.lineEnding != .mixed else { return nil }
+    guard case .text(let text) = file.preview, !text.clipped, !text.serverTruncated, text.lineEnding != .mixed else { return nil }
     return text
   }
   func prepareEditor(for file: WorkspaceFile) {
@@ -366,8 +320,7 @@ struct WorkspaceFileVisit {
       return
     }
     let (source, path) = (source, file.path)
-    editors[path] = FileEditor(path: path, text: text.text, lineEnding: text.lineEnding) {
-      content, base throws(WorkspaceFailure) in
+    editors[path] = FileEditor(path: path, text: text.text, lineEnding: text.lineEnding) { content, base throws(WorkspaceFailure) in
       try await source.save(path, text: content, base: base)
     }
   }
@@ -380,30 +333,21 @@ struct WorkspaceFileVisit {
     }
     if comments[file.path]?.value == nil { comments[file.path] = .loading }
     let visit = generation
-    let result: LoadState<[FileCommentLine]>
-    do { result = .loaded(try await source.comments(on: file.path, text: text)) } catch {
-      result = .failed(error)
-    }
+    let result = await loadState(try await source.comments(on: file.path, text: text))
     if visit == generation { comments[file.path] = result }
   }
-  /// Adds a review comment on `span` and reloads the file's comments.
-  public func addComment(_ body: String, on span: FileTextSpan) async throws(WorkspaceFailure) {
-    try await source.addComment(body, on: span)
-    await reloadComments(on: span.path)
+  private func mutateComments(on path: String, _ work: @autoclosure @MainActor () async throws(WorkspaceFailure) -> Void) async throws(WorkspaceFailure) {
+    try await work()
+    await reloadComments(on: path)
   }
+  /// Adds a review comment on `span` and reloads the file's comments.
+  public func addComment(_ body: String, on span: FileTextSpan) async throws(WorkspaceFailure) { try await mutateComments(on: span.path, try await source.addComment(body, on: span)) }
   // swiftlint:disable discouraged_optional_boolean
   /// Updates or toggles open state for a comment on `path` and reloads comments.
-  public func updateComment(_ id: String, on path: String, body: String? = nil, open: Bool? = nil)
-    async throws(WorkspaceFailure) {
-    try await source.updateComment(id, body: body, open: open)
-    await reloadComments(on: path)
-  }
+  public func updateComment(_ id: String, on path: String, body: String? = nil, open: Bool? = nil) async throws(WorkspaceFailure) { try await mutateComments(on: path, try await source.updateComment(id, body: body, open: open)) }
   // swiftlint:enable discouraged_optional_boolean
   /// Deletes a comment on `path` and reloads comments.
-  public func deleteComment(_ id: String, on path: String) async throws(WorkspaceFailure) {
-    try await source.deleteComment(id)
-    await reloadComments(on: path)
-  }
+  public func deleteComment(_ id: String, on path: String) async throws(WorkspaceFailure) { try await mutateComments(on: path, try await source.deleteComment(id)) }
   /// Sends open comments on `path` to the agent and reloads comments.
   public func sendOpenComments(on path: String) async throws(WorkspaceFailure) {
     let ids = (comments[path]?.value ?? []).filter(\.isOpen).map(\.id)
@@ -415,43 +359,28 @@ struct WorkspaceFileVisit {
     await reloadComments(on: path)
   }
   /// Resolves `pendingClose` by saving or discarding edits.
-  public func finishPendingClose(saving save: Bool) async {
-    if let closeRequest { await finishClose(closeRequest, saving: save) }
-  }
+  public func finishPendingClose(saving save: Bool) async { if let closeRequest { await finishClose(closeRequest, saving: save) } }
   /// Resolves closing `document` by saving or discarding edits.
-  public func finishClose(of document: WorkspaceDocument, saving save: Bool) async {
-    await finishClose(DocumentClose(tabs: [document], kept: nil, edited: [document]), saving: save)
-  }
+  public func finishClose(of document: WorkspaceDocument, saving save: Bool) async { await finishClose(DocumentClose(tabs: [document], kept: nil, edited: [document]), saving: save) }
   func finishClose(_ request: DocumentClose, saving save: Bool) async {
     closeRequest = nil
     for document in request.edited {
       guard case .file(let path, _) = document, let editor = editors[path] else { continue }
-      if save {
-        await editor.save()
-        guard !editor.isDirty else { return }
-      } else { editor.revert() }
+      guard await resolveEditor(editor, save: save) else { return }
     }
-    for document in request.edited where editors[document.path]?.isDirty == false {
-      editors[document.path] = nil
-    }
+    for document in request.edited where editors[document.path]?.isDirty == false { editors[document.path] = nil }
     await requestDocumentClose(request.tabs, keeping: request.kept)
   }
   /// Sorted paths with unsaved edits.
   public var unsavedPaths: [String] { editors.values.filter(\.isDirty).map(\.path).sorted() }
   /// Saves all non-conflicting dirty editors and returns remaining unsaved paths.
   @discardableResult public func saveAll() async -> [String] {
-    for editor in editors.values where editor.isDirty && editor.conflict == nil {
-      await editor.save()
-    }
+    for editor in editors.values where editor.isDirty && editor.conflict == nil { await editor.save() }
     return unsavedPaths
   }
   /// Discards all unsaved edits and conflict states.
-  public func discardAll() {
-    for editor in editors.values where editor.isDirty || editor.conflict != nil { editor.revert() }
-  }
-  var currentFileVisits: WorkspaceFileVisits? {
-    document.map { fileVisits[$0.tabID] ?? WorkspaceFileVisits(entries: [$0], index: 0) }
-  }
+  public func discardAll() { for editor in editors.values where editor.isDirty || editor.conflict != nil { editor.revert() } }
+  var currentFileVisits: WorkspaceFileVisits? { document.map { fileVisits[$0.tabID] ?? WorkspaceFileVisits(entries: [$0], index: 0) } }
   func chooseFile(_ path: String) async {
     guard let document, path != document.path, var trail = currentFileVisits else { return }
     let target = WorkspaceDocument.file(path: path, line: nil)
@@ -463,38 +392,29 @@ struct WorkspaceFileVisit {
     await requestVisit(WorkspaceFileVisit(leaving: document, target: target, history: trail))
   }
   func moveFileHistory(forward: Bool) async {
-    guard let document, var trail = currentFileVisits,
-      forward ? trail.canGoForward : trail.canGoBack else { return }
+    guard let document, var trail = currentFileVisits, forward ? trail.canGoForward : trail.canGoBack else { return }
     trail.entries[trail.index] = document
     trail.index += forward ? 1 : -1
-    await requestVisit(
-      WorkspaceFileVisit(leaving: document, target: trail.entries[trail.index], history: trail))
+    await requestVisit(WorkspaceFileVisit(leaving: document, target: trail.entries[trail.index], history: trail))
   }
   func finishVisit(_ visit: WorkspaceFileVisit, save: Bool) async {
     pendingFileVisit = nil
     guard document?.tabID == visit.leaving.tabID else { return }
-    if let editor = editors[visit.leaving.path], editor.isDirty {
-      if save {
-        await editor.save()
-        guard !editor.isDirty else { return }
-      } else { editor.revert() }
-    }
+    if let editor = editors[visit.leaving.path], editor.isDirty, !(await resolveEditor(editor, save: save)) { return }
     await applyVisit(visit)
   }
-  private func replaceTab(_ previous: WorkspaceDocument, with next: WorkspaceDocument) {
-    if let index = openDocuments.firstIndex(where: { $0.tabID == previous.tabID }) {
-      openDocuments[index] = next
+  private func resolveEditor(_ editor: FileEditor, save: Bool) async -> Bool {
+    if save {
+      await editor.save()
+      return !editor.isDirty
     }
+    editor.revert()
+    return true
   }
-  private func reloadComments(on path: String) async {
-    if let file = file.value, file.path == path { await loadComments(for: file) }
-  }
+  private func replaceTab(_ previous: WorkspaceDocument, with next: WorkspaceDocument) { if let index = openDocuments.firstIndex(where: { $0.tabID == previous.tabID }) { openDocuments[index] = next } }
+  private func reloadComments(on path: String) async { if let file = file.value, file.path == path { await loadComments(for: file) } }
   private func requestVisit(_ visit: WorkspaceFileVisit) async {
-    if openDocuments.contains(where: { $0.tabID == visit.target.tabID }) {
-      await open(visit.target)
-    } else if editors[visit.leaving.path]?.isDirty == true {
-      pendingFileVisit = visit
-    } else { await applyVisit(visit) }
+    if openDocuments.contains(where: { $0.tabID == visit.target.tabID }) { await open(visit.target) } else if editors[visit.leaving.path]?.isDirty == true { pendingFileVisit = visit } else { await applyVisit(visit) }
   }
   private func applyVisit(_ visit: WorkspaceFileVisit) async {
     guard document?.tabID == visit.leaving.tabID else { return }

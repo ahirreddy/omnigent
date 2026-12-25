@@ -4,20 +4,8 @@ import OmnigentPlatform
 
 /// Keys the on-screen accessory row and commands send through Ghostty's key encoder.
 public enum TerminalKey: String, CaseIterable, Sendable, Identifiable {
-  case escape
-  case tab
-  case enter
-  case backspace
-  case delete
-  case arrowUp
-  case arrowDown
-  case arrowLeft
-  case arrowRight
-  case home
-  case end
-  case pageUp
-  case pageDown
-  case character
+  case escape, tab, enter, backspace, delete, arrowUp, arrowDown, arrowLeft, arrowRight
+  case home, end, pageUp, pageDown, character
   /// The stable identity.
   public var id: String { rawValue }
   private static let keyCodes: [Self: UInt32] = [
@@ -75,9 +63,7 @@ func lossyUTF8(_ bytes: some Sequence<UInt8>) -> String {
 func packGhosttyMods<Flags: OptionSet>(
   _ flags: Flags, _ pairs: [(Flags.Element, ghostty_input_mods_e)]
 ) -> UInt32 {
-  var mods = GHOSTTY_MODS_NONE.rawValue
-  for (flag, bit) in pairs where flags.contains(flag) { mods |= bit.rawValue }
-  return mods
+  pairs.reduce(GHOSTTY_MODS_NONE.rawValue) { flags.contains($1.0) ? $0 | $1.1.rawValue : $0 }
 }
 
 func makeGhosttyKey(
@@ -86,13 +72,10 @@ func makeGhosttyKey(
   codepoint: UInt32 = 0
 ) -> ghostty_input_key_s {
   var key = unsafe ghostty_input_key_s()
-  unsafe key.action = action
-  unsafe key.keycode = keycode
-  unsafe key.mods = mods
-  unsafe key.consumed_mods = consumed
-  unsafe key.unshifted_codepoint = codepoint
-  unsafe key.composing = false
-  unsafe key.text = nil
+  unsafe (key.action, key.keycode, key.mods, key.consumed_mods, key.unshifted_codepoint) = (
+    action, keycode, mods, consumed, codepoint
+  )
+  unsafe (key.composing, key.text) = (false, nil)
   return unsafe key
 }
 
@@ -133,8 +116,7 @@ struct TerminalMomentum {
     }
     guard elapsed > 0, !isFinished else { return 0 }
     previousTarget = target
-    let retention: CGFloat = 0.94
-    let speed = abs(velocity)
+    let (retention, speed): (CGFloat, CGFloat) = (0.94, abs(velocity))
     let remaining = max(20, speed * pow(retention, elapsed * 60))
     let direction: CGFloat = velocity.sign == .minus ? -1 : 1
     velocity = remaining > 20 ? remaining * direction : 0

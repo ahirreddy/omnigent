@@ -75,15 +75,9 @@ public struct NativeValue<Value> {
     (read, write) = (get, set)
   }
   /// Current underlying value.
-  public var value: Value {
-    get { read() }
-    nonmutating set { write(newValue) }
-  }
+  public var value: Value { get { read() } nonmutating set { write(newValue) } }
   /// Wrapped value for property-wrapper usage.
-  public var wrappedValue: Value {
-    get { value }
-    nonmutating set { value = newValue }
-  }
+  public var wrappedValue: Value { get { value } nonmutating set { value = newValue } }
   /// Projects this binding to pass to child controls.
   public var projectedValue: Self { self }
   /// Projects a child binding for a writable field.
@@ -181,28 +175,36 @@ public struct NativeViewContext {
   }
   /// Updates traits from `view` and its current window/environment.
   public mutating func resolveAppearance(of view: NativeView) {
-    displayScale = view.displayScale
-    isRightToLeft = view.isLayoutRightToLeft
+    (displayScale, isRightToLeft) = (view.displayScale, view.isLayoutRightToLeft)
     #if os(macOS)
-      isDark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
       let workspace = NSWorkspace.shared
-      colorSchemeContrast =
-        workspace.accessibilityDisplayShouldIncreaseContrast ? .increased : .standard
-      accessibilityReduceMotion = workspace.accessibilityDisplayShouldReduceMotion
-      accessibilityReduceTransparency = workspace.accessibilityDisplayShouldReduceTransparency
-      accessibilityVoiceOverEnabled = workspace.isVoiceOverEnabled
-      windowIsActive = unsafe view.window?.isKeyWindow ?? true
+      (isDark, colorSchemeContrast, accessibilityReduceMotion, accessibilityReduceTransparency) = (
+        view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua,
+        workspace.accessibilityDisplayShouldIncreaseContrast ? .increased : .standard,
+        workspace.accessibilityDisplayShouldReduceMotion,
+        workspace.accessibilityDisplayShouldReduceTransparency
+      )
+      (accessibilityVoiceOverEnabled, windowIsActive) = (
+        workspace.isVoiceOverEnabled, unsafe view.window?.isKeyWindow ?? true
+      )
     #else
       let traits = view.traitCollection
-      isDark = traits.userInterfaceStyle == .dark
-      colorSchemeContrast = traits.accessibilityContrast == .high ? .increased : .standard
-      dynamicTypeSize = InterfaceTextSize(traits.preferredContentSizeCategory)
-      legibilityWeight = traits.legibilityWeight == .bold ? .bold : .regular
-      accessibilityReduceMotion = unsafe UIAccessibility.isReduceMotionEnabled
-      accessibilityReduceTransparency = unsafe UIAccessibility.isReduceTransparencyEnabled
-      accessibilityVoiceOverEnabled = unsafe UIAccessibility.isVoiceOverRunning
-      accessibilitySwitchControlEnabled = unsafe UIAccessibility.isSwitchControlRunning
-      windowIsActive = view.window?.windowScene?.activationState == .foregroundActive
+      (isDark, colorSchemeContrast, dynamicTypeSize, legibilityWeight) = (
+        traits.userInterfaceStyle == .dark,
+        traits.accessibilityContrast == .high ? .increased : .standard,
+        InterfaceTextSize(traits.preferredContentSizeCategory),
+        traits.legibilityWeight == .bold ? .bold : .regular
+      )
+      (
+        accessibilityReduceMotion, accessibilityReduceTransparency, accessibilityVoiceOverEnabled,
+        accessibilitySwitchControlEnabled, windowIsActive
+      ) = (
+        unsafe UIAccessibility.isReduceMotionEnabled,
+        unsafe UIAccessibility.isReduceTransparencyEnabled,
+        unsafe UIAccessibility.isVoiceOverRunning,
+        unsafe UIAccessibility.isSwitchControlRunning,
+        view.window?.windowScene?.activationState == .foregroundActive
+      )
     #endif
   }
   /// Returns a copy with `key` set to `value`.

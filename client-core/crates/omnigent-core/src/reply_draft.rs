@@ -3,14 +3,8 @@
 use crate::macros::pub_structs;
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReplyQuote => "One quoted selection and the text typed before it." {
-        pub before: String => "The text typed before the quote.",
-        pub text: String => "The quoted text, with `\\n` line breaks.",
-    }
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReplyDraft => "A draft with quote blocks." {
-        pub quotes: Vec<ReplyQuote> => "The quotes, in order.",
-        pub text: String => "The text after the last quote.",
-    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReplyQuote { pub before: String, pub text: String }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReplyDraft { pub quotes: Vec<ReplyQuote>, pub text: String }
 }
 
 impl ReplyDraft {
@@ -104,6 +98,7 @@ fn edge_breaks(chars: impl Iterator<Item = char>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::eqs;
     fn quote(before: &str, text: &str) -> ReplyQuote {
         ReplyQuote {
             before: before.into(),
@@ -114,27 +109,23 @@ mod tests {
     #[test]
     fn quoting_and_removal_preserve_paragraphs() {
         let mut quoted = ReplyDraft::default().quoting("one\r\ntwo\n");
-        assert_eq!(quoted.message(), "> one\n> two");
+        let first = quoted.message();
         quoted.text = "Why?".into();
-        assert_eq!(quoted.message(), "> one\n> two\n\nWhy?");
         let moved = ReplyDraft {
             quotes: Vec::new(),
             text: "Look:\n".into(),
         }
         .quoting("x");
-        assert_eq!(moved.message(), "Look:\n\n> x");
-        assert_eq!(moved.quoting("y").message(), "Look:\n\n> x\n\n> y");
-        assert_eq!(moved.quoting(" \n "), moved);
         let draft = ReplyDraft {
             quotes: vec![quote("first", "a"), quote("second", "b")],
             text: "reply".into(),
         };
-        assert_eq!(draft.removing(0).quotes, [quote("first\n\nsecond", "b")]);
-        assert_eq!(draft.removing(1).text, "second\n\nreply");
-        assert_eq!(draft.removing(5), draft);
-        assert_eq!(
-            draft.removing(0).removing(0).message(),
-            "first\n\nsecond\n\nreply"
-        );
+        eqs! {
+            first => "> one\n> two"; quoted.message() => "> one\n> two\n\nWhy?";
+            moved.message() => "Look:\n\n> x"; moved.quoting("y").message() => "Look:\n\n> x\n\n> y"; moved.quoting(" \n ") => moved;
+            draft.removing(0).quotes => [quote("first\n\nsecond", "b")];
+            draft.removing(1).text => "second\n\nreply"; draft.removing(5) => draft;
+            draft.removing(0).removing(0).message() => "first\n\nsecond\n\nreply";
+        }
     }
 }

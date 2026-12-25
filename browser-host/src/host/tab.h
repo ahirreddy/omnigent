@@ -1,6 +1,4 @@
-// One remote tab: a windowless CEF browser, its FrameSink and TabStreamer, its navigation,
-// cursor, text-input, control and dialog state, and the attach connections viewing it.
-// Everything here runs on the CEF UI thread except the MediaSender methods.
+// One remote tab: windowless CEF browser, FrameSink, TabStreamer, state, and attached viewers.
 #pragma once
 
 #include <cstdint>
@@ -41,38 +39,28 @@ class Tab : public CefClient,
   const std::string& id() const { return id_; }
   const std::string& session_id() const { return session_id_; }
   protocol::TabRecord Record() const;
-  /// Records what the agent's DevTools proxy reports ("active", "idle", "" once released).
-  /// What the agent's DevTools proxy does on the tab: `active`, `idle`, or empty once it lets
-  /// go. Viewers see it in their control state.
-  /// Updates the request shown to viewers. A stale completion cannot clear a newer request.
   void SetHandoff(const std::string& id, const std::optional<std::string>& reason);
   void SetAgentState(const std::string& state);
   bool has_browser() const { return browser_ != nullptr; }
   bool target_known() const { return !target_id_.empty(); }
-  /// Runs once the CDP target id is known (or immediately if it is).
   void WhenTargetKnown(std::function<void()> callback);
 
-  /// Starts the CEF browser. False when CEF refused.
   bool Create(const std::string& url, CefRefPtr<CefRequestContext> context);
-  /// Marks a browser Chromium creates for this client (popups, DevTools targets).
   void ExpectBrowser() { browser_requested_ = true; }
   void Navigate(const std::string& url);
-  /// Closes the browser; viewers get tab_closed (`reason`) and close 4404.
   void Close(const std::string& reason);
   bool closing() const { return closing_; }
 
-  // Attach connections.
   void Attach(uint64_t connection, const std::string& mode);
   void OnClientMessage(uint64_t connection, const Json& message);
   void Detach(uint64_t connection);
   size_t viewer_count() const { return viewers_.size(); }
 
-  // Benchmarks.
   bool StartRecording(const std::string& path, int max_frames, std::string* error);
   int StopRecording();
   TabStreamer* streamer() { return streamer_.get(); }
 
-  // MediaSender (streamer threads).
+  // MediaSender
   void SendMedia(uint64_t connection, std::vector<uint8_t> message) override;
   void CloseStalled(uint64_t connection) override;
   void Log(const std::string& message) override;
@@ -159,21 +147,17 @@ class Tab : public CefClient,
   void OnDevToolsMethodResult(CefRefPtr<CefBrowser> browser, int message_id, bool success,
                               const void* result, size_t result_size) override;
 
-  /// Windowless browser settings shared by tabs and popups.
   static void ConfigureWindowless(CefWindowInfo* window_info, CefBrowserSettings* settings);
 
  private:
   struct Viewer {
-    std::string mode;  // view | control
+    std::string mode;
     bool hello = false;
     bool stats = false;
-    // Protocol v1.1 reports this connection asked for in its hello.
     bool wants_selection = false;
     bool wants_scroll = false;
     std::map<std::string, uint64_t> last_refusal_us;
   };
-  /// Rate limit for a report that needs an asynchronous DevTools round trip: at most one per
-  /// interval and one in flight; a change while one is in flight runs another after it.
   struct ReportThrottle {
     uint64_t last_us = 0;
     bool scheduled = false;
@@ -186,18 +170,21 @@ class Tab : public CefClient,
     CefRefPtr<CefJSDialogCallback> callback;
   };
 
+  void EnsureFocus();
+  void NotifyTargetWaiters();
+  void DismissDialogs();
+  void PresentDialog(protocol::Dialog dialog, CefRefPtr<CefJSDialogCallback> callback);
   void Send(uint64_t connection, const Json& message);
   void Broadcast(const Json& message);
+  void SendToViewers(const Json& message, bool Viewer::* flag);
   void SendError(uint64_t connection, const std::string& code, const std::string& message,
                  bool fatal);
-  /// Answers a refused message with a rate-limited non-fatal error (section 5.4).
   void Refuse(uint64_t connection, Viewer* viewer, const std::string& type, const std::string& code,
               const std::string& message);
   void HandleHello(uint64_t connection, Viewer* viewer, const protocol::ClientMessage& hello);
   void HandleSettings(uint64_t connection, Viewer* viewer, const protocol::ClientMessage& message);
   void HandleControl(uint64_t connection, Viewer* viewer, const protocol::ClientMessage& message);
   void InjectMouse(const protocol::ClientMessage& message);
-  /// Delivers input held back until the first paint (see OnPaint).
   void FlushPendingInput();
   void InjectKey(const protocol::ClientMessage& message);
   void InjectIme(const protocol::ClientMessage& message);
@@ -206,20 +193,16 @@ class Tab : public CefClient,
   void HandleDialogReply(uint64_t connection, const protocol::ClientMessage& message);
   void DispatchInput(const protocol::ClientMessage& message);
 
-  // Protocol v1.1 (design doc section 16), in tab_v11.cc.
+  // Protocol v1.1 (tab_v11.cc).
   void InjectTouch(const protocol::ClientMessage& message);
   void HandleEdit(uint64_t connection, const protocol::ClientMessage& message);
   void FinishCopy(uint64_t connection, const std::string& op, bool ok, const Json& result);
-  /// Applies a viewport, its scope and emulation; a no-op when nothing changes.
   void SetViewport(const protocol::Viewport& viewport, const std::string& scope,
                    const std::string& mobile);
-  /// Drops the holder's viewport and emulation and returns to the agent's viewport.
   void RestoreAgentViewport();
   protocol::ViewportState CurrentViewport() const;
   void ApplyEmulation(const std::string& mobile);
-  /// Sends a DevTools method on this tab's own session; `done` gets the result or the error.
   void CallDevTools(const std::string& method, Json params, DevToolsCallback done);
-  /// Evaluates `expression` in the main frame and passes `done` its value (by value).
   void Evaluate(const std::string& expression, DevToolsCallback done);
   DevToolsCallback ReportFailure(const std::string& what);
   bool AnyViewer(bool Viewer::* wants) const;
@@ -229,7 +212,6 @@ class Tab : public CefClient,
   void FinishReport(ReportThrottle* throttle, uint64_t interval_us, void (Tab::*send)());
   void ScheduleSelectionReport();
   void ScheduleScrollReport();
-  /// Sends the cached reports a v1.1 viewer asked for after its setup messages.
   void SendInitialReports(uint64_t connection, const Viewer& viewer);
   protocol::ControlState ControlFor(uint64_t connection) const;
   void BroadcastControl(const std::string& reason);
@@ -244,19 +226,15 @@ class Tab : public CefClient,
   const std::string session_id_;
   const std::string created_by_;
   protocol::Viewport viewport_;
-  // The agent's viewport (section 16.2); `viewport_` differs while scope is "control".
   protocol::Viewport agent_viewport_;
   std::string viewport_scope_ = "tab";
   std::string mobile_ = "off";
-  /// The connection whose control-scoped viewport is applied; 0 while it is orphaned (its
-  /// holder left during the grace period) or scope is "tab".
   uint64_t viewport_holder_ = 0;
   int next_devtools_id_ = 100;
   std::map<int, DevToolsCallback> devtools_calls_;
   std::string selected_text_;
   std::optional<protocol::SelectionState> selection_;
   std::optional<protocol::ScrollMetrics> scroll_;
-  /// The latest root scroll offset from CEF, in device pixels.
   std::optional<std::pair<double, double>> scroll_offset_;
   ReportThrottle selection_throttle_;
   ReportThrottle scroll_throttle_;
@@ -269,17 +247,13 @@ class Tab : public CefClient,
   bool browser_requested_ = false;
   std::string close_reason_ = "closed";
   bool focused_ = false;
-  // Chromium drops input that reaches a renderer before its first compositor frame (no
-  // hit-test data yet), so input waits for the tab's first paint.
   bool painted_ = false;
   std::vector<protocol::ClientMessage> pending_input_;
-  /// CEF button flags of the mouse buttons currently held (from down and up events).
   uint32_t pressed_buttons_ = 0;
 
   FrameSink sink_;
   std::unique_ptr<TabStreamer> streamer_;
   protocol::Settings settings_;
-
   protocol::NavState nav_;
   protocol::CursorState cursor_;
   protocol::TextInputState text_input_;
@@ -292,7 +266,7 @@ class Tab : public CefClient,
   uint64_t next_dialog_ = 0;
   uint64_t stats_generation_ = 0;
   std::map<uint64_t, Viewer> viewers_;
-  std::map<int, std::string> pending_popups_;  // CEF popup_id -> tab id
+  std::map<int, std::string> pending_popups_;
 
   IMPLEMENT_REFCOUNTING(Tab);
 };

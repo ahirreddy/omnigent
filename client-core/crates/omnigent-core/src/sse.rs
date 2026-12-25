@@ -15,10 +15,8 @@ pub const DONE_SENTINEL: &str = "[DONE]";
 const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct SseLimits => "Size caps that protect the client from an unbounded line or event." {
-        pub max_line_bytes: usize => "Maximum bytes in one line, excluding its terminator.",
-        pub max_event_bytes: usize => "Maximum bytes across the field lines of one event, excluding terminators and comments.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct SseLimits { pub max_line_bytes: usize, pub max_event_bytes: usize }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SseEvent { pub event: Option<String>, pub data: String, pub id: Option<String> }
 }
 
 impl Default for SseLimits {
@@ -27,14 +25,6 @@ impl Default for SseLimits {
             max_line_bytes: DEFAULT_MAX_LINE_BYTES,
             max_event_bytes: DEFAULT_MAX_EVENT_BYTES,
         }
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SseEvent => "One dispatched server-sent event." {
-        pub event: Option<String> => "The `event:` field, or `None` when it was absent or empty.",
-        pub data: String => "The `data:` lines joined with `\\n`.",
-        pub id: Option<String> => "The last `id:` value seen on this stream, if any. The Omnigent server sends none.",
     }
 }
 
@@ -47,32 +37,21 @@ impl SseEvent {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Error)] pub enum SseError => "Why the byte stream cannot be parsed further." {
-        #[error("server-sent event line {line} exceeds {limit} bytes")] LineTooLong { line: u64 => "The 1-based line number.", limit: usize => "The configured cap.", } => "A line grew past [`SseLimits::max_line_bytes`] before its terminator arrived.",
-        #[error("server-sent event ending at line {line} exceeds {limit} bytes")] EventTooLarge { line: u64 => "The 1-based line number of the line that crossed the cap.", limit: usize => "The configured cap.", } => "An event's field lines grew past [`SseLimits::max_event_bytes`] before it dispatched.",
-        #[error("server-sent event line {line} is not valid UTF-8 (valid up to byte {valid_up_to})")] InvalidUtf8 { line: u64 => "The 1-based line number.", valid_up_to: usize => "Bytes of the line that were valid before the bad sequence.", } => "A complete line was not valid UTF-8.",
+    #[derive(Debug, Clone, PartialEq, Eq, Error)] pub enum SseError {
+        #[error("server-sent event line {line} exceeds {limit} bytes")] LineTooLong { line: u64, limit: usize },
+        #[error("server-sent event ending at line {line} exceeds {limit} bytes")] EventTooLarge { line: u64, limit: usize },
+        #[error("server-sent event line {line} is not valid UTF-8 (valid up to byte {valid_up_to})")] InvalidUtf8 { line: u64, valid_up_to: usize },
     }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] enum BomState { Matching(usize), Done }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BomState {
-    Matching(usize),
-    Done,
-}
-
-/// Incremental parser from SSE body bytes to [`SseEvent`]s. Create one per connection.
-#[derive(Debug, Clone)]
-pub struct SseParser {
-    limits: SseLimits,
-    bom: BomState,
-    line: Vec<u8>,
-    after_cr: bool,
-    line_number: u64,
-    event_type: Option<String>,
-    data: String,
-    event_bytes: usize,
-    last_event_id: Option<String>,
-    failed: Option<SseError>,
+pub_structs! {
+    /// Incremental parser from SSE body bytes to [`SseEvent`]s. Create one per connection.
+    #[derive(Debug, Clone)] pub struct SseParser {
+        limits: SseLimits, bom: BomState, line: Vec<u8>, after_cr: bool, line_number: u64,
+        event_type: Option<String>, data: String, event_bytes: usize,
+        last_event_id: Option<String>, failed: Option<SseError>,
+    }
 }
 
 impl Default for SseParser {
@@ -263,42 +242,32 @@ mod tests {
 
     #[test]
     fn framing_bom_limits_poisoning_and_recorded_stream() {
+        use crate::testing::{chk, eqs};
         let raw = "\u{FEFF}event: test\r\ndata: héllo 🌎\r\n\r\ndata: [DONE]\n\n";
         let (bytewise, err) = run(&mut SseParser::default(), raw.as_bytes().chunks(1));
-        assert_eq!(
-            (err, bytewise.len(), bytewise[0].data.as_str()),
-            (None, 2, "héllo 🌎")
-        );
-        assert!(bytewise[1].is_done());
         let (mut p, mut out) = (SseParser::new(), Vec::new());
         let inv = SseError::InvalidUtf8 {
             line: 3,
             valid_up_to: 6,
         };
-        assert_eq!(
-            p.push(b"data: ok\n\ndata: \xFF\xFE\n", &mut out),
-            Err(inv.clone())
-        );
-        assert_eq!(p.push(b"data: later\n\n", &mut out), Err(inv));
         let mut ll = SseParser::with_limits(SseLimits {
             max_line_bytes: 8,
             max_event_bytes: 12,
         });
-        assert_eq!(
-            ll.push(b"data: 123", &mut out),
-            Err(SseError::LineTooLong { line: 1, limit: 8 })
-        );
         let mut el = SseParser::with_limits(SseLimits {
             max_line_bytes: 100,
             max_event_bytes: 12,
         });
-        assert!(matches!(
-            el.push(b"data: 12345\ndata: 6\n", &mut out),
-            Err(SseError::EventTooLarge { .. })
-        ));
         let rec = recorded_sse_stream("recorded-turn-text-tool-completion.jsonl");
         let (events, rerr) = run(&mut SseParser::new(), [rec.bytes.as_slice()]);
-        assert_eq!((rerr, events.len()), (None, 19));
+        eqs! {
+            (err, bytewise.len(), bytewise[0].data.as_str(), bytewise[1].is_done()) => (None, 2, "héllo 🌎", true);
+            p.push(b"data: ok\n\ndata: \xFF\xFE\n", &mut out) => Err(inv.clone());
+            p.push(b"data: later\n\n", &mut out) => Err(inv);
+            ll.push(b"data: 123", &mut out) => Err(SseError::LineTooLong { line: 1, limit: 8 });
+            (rerr, events.len()) => (None, 19);
+        }
+        chk! { el.push(b"data: 12345\ndata: 6\n", &mut out) => Err(SseError::EventTooLarge { .. }); }
     }
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]

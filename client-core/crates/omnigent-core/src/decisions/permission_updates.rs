@@ -4,14 +4,22 @@ use crate::macros::{enum_table, pub_enums, pub_structs};
 use serde_json::{Map, Value};
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PermissionMode => "A permission mode Claude can run in (`PermissionMode` in the Agent SDK)." {
-        Default => "`default`: asks before edits and commands.",
-        AcceptEdits => "`acceptEdits`: edits run without asking.",
-        Plan => "`plan`: plans without changing anything.",
-        BypassPermissions => "`bypassPermissions`: nothing asks.",
-        DontAsk => "`dontAsk`: denies what would ask.",
-        Auto => "`auto`: a classifier decides.",
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PermissionMode { Default, AcceptEdits, Plan, BypassPermissions, DontAsk, Auto }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum UpdateDestination { Session, LocalSettings, ProjectSettings, UserSettings, CliArg }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum RuleBehavior { Allow, Deny, Ask }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub enum UpdateChange {
+        AddRules { rules: Vec<PermissionRule>, behavior: RuleBehavior },
+        ReplaceRules { rules: Vec<PermissionRule>, behavior: RuleBehavior },
+        RemoveRules { rules: Vec<PermissionRule>, behavior: RuleBehavior },
+        SetMode { mode: PermissionMode },
+        AddDirectories { directories: Vec<String> },
+        RemoveDirectories { directories: Vec<String> },
     }
+}
+
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct PermissionRule { pub tool_name: String, pub rule_content: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct PermissionUpdate { pub change: UpdateChange, pub destination: UpdateDestination }
 }
 
 enum_table! {
@@ -29,16 +37,6 @@ enum_table! {
         BypassPermissions => ("bypassPermissions", "bypass-permissions mode"),
         DontAsk => ("dontAsk", "don't-ask mode"),
         Auto => ("auto", "auto mode"),
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum UpdateDestination => "Where an update applies and is kept." {
-        Session => "`session`: until the session ends.",
-        LocalSettings => "`localSettings`: this project, for this user.",
-        ProjectSettings => "`projectSettings`: this project, shared with everyone who uses it.",
-        UserSettings => "`userSettings`: every project of this user.",
-        CliArg => "`cliArg`: this launch of Claude.",
     }
 }
 
@@ -66,26 +64,11 @@ impl UpdateDestination {
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum RuleBehavior => "What a rule does to a matching call." {
-        Allow => "Runs without asking.",
-        Deny => "Refused.",
-        Ask => "Always asks.",
-    }
-}
-
 enum_table! {
     impl RuleBehavior;
     const fn noun;
     fn parse;
     { Allow => "allow", Deny => "deny", Ask => "ask" }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct PermissionRule => "One rule: a tool, and what of it the rule covers (`None`: every use)." {
-        pub tool_name: String => "The tool, as Claude names it (`Bash`, `mcp__server__tool`).",
-        pub rule_content: Option<String> => "What the rule matches within the tool (`npm test:*`, `domain:example.com`).",
-    }
 }
 
 impl PermissionRule {
@@ -96,24 +79,6 @@ impl PermissionRule {
             || self.tool_name.clone(),
             |content| format!("{}({content})", self.tool_name),
         )
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub enum UpdateChange => "What one update changes." {
-        AddRules { rules: Vec<PermissionRule> => "The rules.", behavior: RuleBehavior => "What they do." } => "`addRules`.",
-        ReplaceRules { rules: Vec<PermissionRule> => "The rules.", behavior: RuleBehavior => "Which rules are replaced.", } => "`replaceRules`: the destination's rules of this behavior become these.",
-        RemoveRules { rules: Vec<PermissionRule> => "The rules.", behavior: RuleBehavior => "Which rules they are.", } => "`removeRules`.",
-        SetMode { mode: PermissionMode => "The new mode." } => "`setMode`.",
-        AddDirectories { directories: Vec<String> => "The directories, as Claude spelled them." } => "`addDirectories`: the directories become readable and writable.",
-        RemoveDirectories { directories: Vec<String> => "The directories." } => "`removeDirectories`.",
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct PermissionUpdate => "One update Claude offers (`PermissionUpdate` in the Agent SDK)." {
-        pub change: UpdateChange => "What it changes.",
-        pub destination: UpdateDestination => "Where it applies.",
     }
 }
 

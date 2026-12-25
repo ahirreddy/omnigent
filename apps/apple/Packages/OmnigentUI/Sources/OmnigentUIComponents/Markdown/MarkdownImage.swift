@@ -13,12 +13,10 @@ import UniformTypeIdentifiers
 nonisolated enum MarkdownImageSource: Hashable {
   case workspace(String)
   case data(mimeType: String, base64: Substring)
-
   static let maxDataBytes = 10 * 1024 * 1024
   private static let rasterTypes: Set<String> = [
     "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp",
   ]
-
   init?(_ source: String) {
     if source.prefix(5).lowercased() == "data:" {
       guard let comma = source.firstIndex(of: ","),
@@ -32,9 +30,7 @@ nonisolated enum MarkdownImageSource: Hashable {
     guard let path = WorkspacePaths.linkedPath(source) else { return nil }
     self = .workspace(path)
   }
-
   var suggestedName: String? { if case .workspace(let path) = self { path } else { nil } }
-
   @MainActor static func failureTarget(
     _ source: String, viewer: WorkspaceFileLinks?, reader: WorkspaceFileLinks?
   ) -> WorkspaceFileTarget? {
@@ -43,7 +39,6 @@ nonisolated enum MarkdownImageSource: Hashable {
     else { return nil }
     return viewer.imageTarget(path)
   }
-
   @MainActor static func read(_ source: String, using links: WorkspaceFileLinks?) async throws
     -> Data
   {
@@ -55,7 +50,6 @@ nonisolated enum MarkdownImageSource: Hashable {
     case nil: throw MarkdownImageError.undecodable
     }
   }
-
   @concurrent static func decode(_ base64: Substring) async throws -> Data {
     try Task.checkCancellation()
     guard base64.utf8.count <= ((maxDataBytes + 2) / 3) * 4 else {
@@ -75,7 +69,6 @@ nonisolated public enum WorkspaceImageError: LocalizedError {
   case notInWorkspace
   /// The file is not a supported image format.
   case notAnImage
-
   /// Localized placeholder text describing the failure.
   public var errorDescription: String? {
     switch self {
@@ -84,10 +77,8 @@ nonisolated public enum WorkspaceImageError: LocalizedError {
     }
   }
 }
-
 nonisolated enum MarkdownImageError: LocalizedError {
   case tooLarge, undecodable, unavailable
-
   var errorDescription: String? {
     switch self {
     case .tooLarge: "The image is larger than 10 MB."
@@ -96,12 +87,10 @@ nonisolated enum MarkdownImageError: LocalizedError {
     }
   }
 }
-
 struct MarkdownImageView {
   let source: String
   let alt: String
   var failure: String?
-
   func makeView(in context: NativeViewContext, reusing previous: NativeView? = nil) -> NativeView {
     if let failure { return unavailable(failure, in: context) }
     if let attachment = PullRequestMarkdownAttachment(source) {
@@ -115,7 +104,6 @@ struct MarkdownImageView {
       unavailable: { unavailable($0, in: context) }
     ).makeView(in: context, reusing: previous)
   }
-
   private func unavailable(_ reason: String, in context: NativeViewContext) -> NativeView {
     let viewer = context.workspaceFileLinks
     let surface = NativeStack(
@@ -143,21 +131,19 @@ struct MarkdownImageView {
     return surface
   }
 }
-
 struct LoadedImageView {
   let id: String
   let alt: String
   var suggestedName: String?
+  var isCurrent: (@MainActor () -> Bool)?
   let load: @MainActor () async throws -> Data
   let unavailable: @MainActor (String) -> NativeView
-
   func makeView(in context: NativeViewContext, reusing previous: NativeView? = nil) -> NativeView {
     let slot = previous as? ImageSlot ?? ImageSlot(frame: .zero)
     slot.show(self, in: context)
     return slot
   }
 }
-
 private final class ImageSlot: NativeSlot {
   private struct Source: Equatable {
     let id: String
@@ -166,7 +152,6 @@ private final class ImageSlot: NativeSlot {
     let scope: WorkspaceFileLinks.Scope?
     let attachments: ObjectIdentifier?
   }
-
   private var source: Source?
   private var request: Task<Void, Never>?
   private var image: LoadedImageView?
@@ -174,19 +159,15 @@ private final class ImageSlot: NativeSlot {
   private var photo: Photo?
   private var failure: String?
   isolated deinit { request?.cancel() }
-
   #if os(macOS)
     private typealias Photo = MacChatPhoto
   #else
     private typealias Photo = MobileChatPhoto
   #endif
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     photo == nil && failure == nil
-      ? CGSize(width: min(limit.width ?? 160, 160), height: 120)
-      : super.preferredSize(in: limit)
+      ? ChatImageZoom.placeholderSize(width: limit.width ?? 160) : super.preferredSize(in: limit)
   }
-
   func show(_ image: LoadedImageView, in context: NativeViewContext) {
     (self.image, self.context) = (image, context)
     let key = Source(
@@ -205,11 +186,12 @@ private final class ImageSlot: NativeSlot {
       do {
         let data = try await image.load()
         try Task.checkCancellation()
+        if image.isCurrent?() == false { throw CancellationError() }
         #if os(macOS)
           let preview = try await MacChatPhoto.preview(from: data)
           try Task.checkCancellation()
-          self?.photo = MacChatPhoto(
-            data: data, image: preview, suggestedName: image.suggestedName)
+          if image.isCurrent?() == false { throw CancellationError() }
+          self?.photo = MacChatPhoto(data: data, image: preview, suggestedName: image.suggestedName)
         #else
           let loaded = try MobileChatPhoto(
             data: data, suggestedName: image.suggestedName, scale: context.displayScale)
@@ -219,14 +201,17 @@ private final class ImageSlot: NativeSlot {
           try Task.checkCancellation()
         #endif
         self?.refresh()
-      } catch is CancellationError { return } catch {
+      } catch is CancellationError {
+        guard !Task.isCancelled, image.isCurrent?() == false else { return }
+        self?.failure = ""
+        self?.refresh()
+      } catch {
         guard !Task.isCancelled else { return }
         self?.failure = error.localizedDescription
         self?.refresh()
       }
     }
   }
-
   private func refresh() {
     guard let image else { return }
     if let failure {
@@ -238,12 +223,12 @@ private final class ImageSlot: NativeSlot {
         content = LoadingCaptionView(title: "Loading image \(image.alt)")
         return
       }
-      install(MacMarkdownImagePreview(photo: photo, title: image.alt))
+      install(
+        MacMarkdownImagePreview(photo: photo, title: image.alt, allowsAction: image.isCurrent))
     #else
       install(MobileMarkdownImagePreview(photo: photo, title: image.alt, image: photo?.preview))
     #endif
   }
-
   private func install<Preview: NativeControlConfiguration>(_ preview: Preview) {
     if let current = content as? BoundControl<Preview> {
       current.apply(preview, in: context)
@@ -253,44 +238,42 @@ private final class ImageSlot: NativeSlot {
     }
   }
 }
-
 nonisolated enum ChatImageZoom {
   static let minimum: CGFloat = 0.25
   static let maximum: CGFloat = 8
   static func clamped(_ value: CGFloat) -> CGFloat { min(max(value, minimum), maximum) }
-
+  static func stepped(_ scale: CGFloat, zoomIn: Bool) -> CGFloat {
+    clamped(zoomIn ? scale * 1.5 : scale / 1.5)
+  }
+  static func placeholderSize(width: CGFloat) -> CGSize {
+    CGSize(width: min(max(width, 0), 160), height: 120)
+  }
   static func inlineSize(_ natural: CGSize, width: CGFloat, reserved: CGFloat) -> CGSize {
     let image = fitted(natural, in: CGSize(width: min(max(width - reserved, 0), 560), height: 256))
     return CGSize(
       width: min(width, max(28, ceil(image.width)) + reserved), height: max(28, ceil(image.height)))
   }
-
   static func fitted(_ size: CGSize, in bounds: CGSize) -> CGSize {
     guard size.width > 0, size.height > 0 else { return bounds }
     let ratio = min(bounds.width / size.width, bounds.height / size.height, 1)
     return CGSize(width: size.width * ratio, height: size.height * ratio)
   }
 }
-
 @MainActor
 final class ScopedImageCache {
   static let shared = ScopedImageCache()
-
   struct Page: Hashable {
     let scope: [String]
     let generation = UUID()
   }
-
   private struct Key: Hashable {
     let page: Page
     let address: String
   }
-
   private struct Pending {
     let read: @MainActor () async throws -> Data
     var waiters: [UUID: CheckedContinuation<Data, any Error>]
   }
-
   private let maxImages: Int
   private let maxBytes: Int
   private var holders: [[String]: (page: Page, count: Int)] = [:]
@@ -299,18 +282,15 @@ final class ScopedImageCache {
   private var queue: [Key] = []
   private var pending: [Key: Pending] = [:]
   private var running: [Key: Task<Void, Never>] = [:]
-
   init(maxImages: Int = 50, maxBytes: Int = 64 * 1_024 * 1_024) {
     (self.maxImages, self.maxBytes) = (maxImages, maxBytes)
   }
-
   func retain(_ scope: [String]) -> Page {
     let holder = holders[scope]
     let page = holder?.page ?? Page(scope: scope)
     holders[scope] = (page, (holder?.count ?? 0) + 1)
     return page
   }
-
   func release(_ page: Page) {
     guard let holder = holders[page.scope], holder.page == page else { return }
     if holder.count > 1 {
@@ -331,14 +311,12 @@ final class ScopedImageCache {
       }
     }
   }
-
   func forget(_ address: String, on page: Page) {
     let key = Key(page: page, address: address)
     if let index = kept.firstIndex(where: { $0.key == key }) {
       keptBytes -= kept.remove(at: index).data.count
     }
   }
-
   func image(_ address: String, on page: Page, read: @escaping @MainActor () async throws -> Data)
     async throws -> Data
   {
@@ -361,12 +339,13 @@ final class ScopedImageCache {
           startReads()
         }
       }
-    } onCancel: { Task { @MainActor in self.cancelWaiter(id, for: key) } }
+    } onCancel: {
+      Task { @MainActor in self.cancelWaiter(id, for: key) }
+    }
     try Task.checkCancellation()
     guard holders[page.scope]?.page == page else { throw CancellationError() }
     return data
   }
-
   private func cancelWaiter(_ id: UUID, for key: Key) {
     guard let waiter = pending[key]?.waiters.removeValue(forKey: id) else { return }
     waiter.resume(throwing: CancellationError())
@@ -375,7 +354,6 @@ final class ScopedImageCache {
       queue.removeAll { $0 == key }
     }
   }
-
   private func startReads() {
     while running.count < 2, !queue.isEmpty {
       let key = queue.removeFirst()
@@ -387,7 +365,6 @@ final class ScopedImageCache {
       }
     }
   }
-
   private func finish(_ key: Key, result: Result<Data, any Error>) {
     running.removeValue(forKey: key)
     if let request = pending.removeValue(forKey: key) {
@@ -403,13 +380,10 @@ final class ScopedImageCache {
     startReads()
   }
 }
-
 nonisolated struct ChatImageExport {
-  static var readableContentTypes: [UTType] { [.image] }
   let data: Data
   let type: UTType
   let filename: String
-
   init?(data: Data, suggestedName: String?) {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),
       let identifier = CGImageSourceGetType(source), let type = UTType(identifier as String),
@@ -426,29 +400,16 @@ nonisolated struct ChatImageExport {
     filename =
       !existing.isEmpty && UTType(filenameExtension: existing) == type ? stem : "\(stem).\(ext)"
   }
-
-  init(file: FileWrapper) throws {
-    guard let contents = file.regularFileContents,
-      let image = Self(data: contents, suggestedName: file.preferredFilename)
-    else { throw CocoaError(.fileReadCorruptFile) }
-    self = image
-  }
-
-  func fileWrapper() -> FileWrapper { FileWrapper(regularFileWithContents: data) }
 }
-
 nonisolated struct ChatImageThumbnail: Sendable {
   let pixels: CGImage
   let natural: CGSize
-
   @concurrent static func decode(_ data: Data, displayScale: CGFloat = 2) async -> Self? {
     Source(data)?.thumbnail(displayScale: displayScale)
   }
-
   nonisolated struct Source {
     private let image: CGImageSource
     let natural: CGSize
-
     init?(_ data: Data) {
       guard !Task.isCancelled, let source = CGImageSourceCreateWithData(data as CFData, nil),
         let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -461,7 +422,6 @@ nonisolated struct ChatImageThumbnail: Sendable {
         source
       )
     }
-
     func thumbnail(displayScale: CGFloat) -> ChatImageThumbnail? {
       guard !Task.isCancelled else { return nil }
       let fitted = ChatImageZoom.fitted(natural, in: CGSize(width: 560, height: 256))
@@ -479,12 +439,10 @@ nonisolated struct ChatImageThumbnail: Sendable {
     }
   }
 }
-
 nonisolated enum MarkdownVideoSource: Hashable, Sendable {
   case workspace(String)
   case remote(URL)
   static let extensions: Set<String> = ["mp4", "webm", "mov", "m4v", "ogv"]
-
   init?(_ destination: String) {
     let address = destination.hasPrefix("//") ? "https:" + destination : destination
     if let url = MarkdownParser.safeURL(address) {
@@ -497,7 +455,6 @@ nonisolated enum MarkdownVideoSource: Hashable, Sendable {
     }
     self = .workspace(path)
   }
-
   static func isVideoName(_ path: String) -> Bool {
     let path = path.prefix { $0 != "?" && $0 != "#" }
     guard let file = path.split(separator: "/", omittingEmptySubsequences: false).last,
@@ -506,7 +463,6 @@ nonisolated enum MarkdownVideoSource: Hashable, Sendable {
     return extensions.contains(file[file.index(after: dot)...].lowercased())
   }
 }
-
 nonisolated extension MarkdownBlock {
   func mediaLabel(namingSource: Bool) -> String {
     switch self {
@@ -518,16 +474,13 @@ nonisolated extension MarkdownBlock {
     }
   }
 }
-
 struct MarkdownVideoRow {
   let videos: [MarkdownVideoLink]
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let view = VideoStrip(frame: .zero)
     view.observe(videos, in: context)
     return view
   }
-
   static func playable(_ videos: [MarkdownVideoLink], with links: WorkspaceFileLinks?)
     -> [MarkdownVideoLink]
   {
@@ -545,11 +498,9 @@ struct MarkdownVideoRow {
     }
   }
 }
-
 private final class VideoStrip: NativeSlot {
   private let observation = NativeObservation()
   private var row: VideoPlayers?
-
   func observe(_ videos: [MarkdownVideoLink], in context: NativeViewContext) {
     identify("markdown.videos")
     let links = context.workspaceFileLinks
@@ -579,46 +530,37 @@ private final class VideoStrip: NativeSlot {
         (row, content) = (next, NativeScrollPane(content: next, axis: .horizontal))
       })
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let size = row?.playerSize(for: limit.width) ?? .zero
     return CGSize(width: limit.width ?? size.width, height: size.height)
   }
 }
-
 private final class VideoPlayers: NativeLayoutView {
   private let players: [NativeView]
   private let viewport: () -> CGFloat?
   private let spacing = Theme.Spacing.medium
-
   init(players: [NativeView], viewport: @escaping () -> CGFloat?) {
-    self.players = players
-    self.viewport = viewport
+    (self.players, self.viewport) = (players, viewport)
     super.init(frame: .zero)
     for player in players { addSubview(player) }
   }
-
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   func playerSize(for available: CGFloat?) -> CGSize {
     let width = min(320, max(1, available ?? 320))
     return CGSize(
       width: width, height: players.map { $0.contentSizeThatFits(width: width).height }.max() ?? 0)
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let size = playerSize(for: viewport())
     return CGSize(
       width: size.width * CGFloat(players.count) + spacing * CGFloat(players.count - 1),
       height: size.height)
   }
-
   override func arrange(in rect: CGRect) {
     let width = min(320, max(1, viewport() ?? rect.width))
     for (index, player) in players.enumerated() {
-      player.place(
-        x: CGFloat(index) * (width + spacing), y: 0, width: width, height: rect.height)
+      player.place(x: CGFloat(index) * (width + spacing), y: 0, width: width, height: rect.height)
     }
   }
 }

@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import Observation
   import OmnigentCoreFFI
   import OmnigentPlatform
 
@@ -39,7 +38,6 @@
       }
     }
   }
-
   extension TranscriptTableRow {
     var activityRow: Row? {
       if case .segment(let entry) = content, case .item(.activity(let row)) = entry.segment {
@@ -65,15 +63,13 @@
       return row
     }
   }
-
   @MainActor protocol MacActivityDisclosure: NSView {
     var height: CGFloat { get }
     var changed: (() -> Void)? { get set }
     func show(_ row: Row, width: CGFloat)
   }
-
   extension MacWorkedReasoning: MacActivityDisclosure {}
-  final class MacActivityDisclosureCell: TranscriptNativeCellView, TranscriptTableFlashCell {
+  final class MacActivityDisclosureCell: TranscriptNativeCellView, TranscriptFlashRow {
     let style: TranscriptTableTextStyle
     let content: any MacActivityDisclosure
     let kind: TranscriptTableCellKind?
@@ -110,7 +106,6 @@
       showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
     }
   }
-
   final class MacRecordedActivityNote: TranscriptFlippedView {
     private let note = NativeLabel("", secondary: true)
     private let icon = NativeIcon(symbol: "info.circle", tintColor: .secondaryLabel)
@@ -134,8 +129,7 @@
       return max(note.frame.maxY, icon.frame.maxY)
     }
   }
-
-  final class MacActivityMarkerCell: TranscriptNativeCellView, TranscriptTableFlashCell {
+  final class MacActivityMarkerCell: TranscriptNativeCellView, TranscriptFlashRow {
     let style: TranscriptTableTextStyle
     private let grouped: Bool
     private let leading = NativeRule(.horizontal)
@@ -146,8 +140,7 @@
     private let link = TranscriptLinkButton()
     private var row: Row?
     private var destination = Destination.plain
-    private var observing = false
-    private var observation = 0
+    private let observer = TranscriptObservation()
     private var serial = -1
     var kind: TranscriptTableCellKind? { .activityMarker }
     override var idealHeight: CGFloat {
@@ -181,7 +174,8 @@
       let changed = shown?.id != next.id || shown?.version != version
       if changed {
         link.cancelPress()
-        (self.row, observing) = (marker, false)
+        self.row = marker
+        observer.reset()
       }
       let resized = shown?.width != width
       shown = next
@@ -189,8 +183,7 @@
       if !grouped { showFlash(style.environment.values?.transcriptFocus?.flashedRowID) }
     }
     override func attachmentChanged() {
-      observing = false
-      observation += 1
+      observer.reset()
       if isAttachedToWindow { refresh() }
     }
     private enum Destination: Equatable {
@@ -214,23 +207,13 @@
       }
     }
     private func currentDestination(_ activity: Activity) -> Destination {
-      func read() -> Destination {
+      observer.track(when: isAttachedToWindow) {
         style.environment.values.map { .current(activity, in: $0) } ?? .plain
-      }
-      guard !observing, isAttachedToWindow else { return read() }
-      observing = true
-      observation += 1
-      let token = observation
-      return withObservationTracking {
-        read()
       } onChange: { [weak self] in
-        MainRunLoop.onMain {
-          guard let self, self.observation == token else { return }
-          self.observing = false
-          let previous = self.idealHeight
-          self.refresh()
-          if self.idealHeight != previous { self.notifyRowSizeChanged() }
-        }
+        guard let self else { return }
+        let previous = idealHeight
+        refresh()
+        if idealHeight != previous { notifyRowSizeChanged() }
       }
     }
     private func refresh(changed: Bool = false, resized: Bool = false) {
@@ -336,8 +319,7 @@
       flashView?.frame = flashFrame
     }
   }
-
-  final class MacAnsweredDecisionCell: TranscriptNativeCellView, TranscriptTableFlashCell {
+  final class MacAnsweredDecisionCell: TranscriptNativeCellView, TranscriptFlashRow {
     let style: TranscriptTableTextStyle
     private let folds: TranscriptTableFolds
     private let card = TranscriptFlippedView()
@@ -409,7 +391,6 @@
       idealHeight = card.frame.height + Theme.Spacing.row
     }
   }
-
   final class MacAnsweredDecisionDetail: TranscriptFlippedView {
     private let environment: TranscriptTableEnvironment
     private let folds: TranscriptTableFolds
@@ -529,7 +510,6 @@
       }
     }
   }
-
   final class MacDetailedActivity: TranscriptFlippedView, MacActivityDisclosure {
     private let style: TranscriptTableTextStyle
     private let disclosures: TranscriptDisclosures
@@ -825,7 +805,6 @@
       }
     }
   }
-
   final class MacWorkedProse: TranscriptFlippedView, MacMarkdownLinkOwner {
     let source: String
     let style: MessageTextStyle
@@ -895,7 +874,6 @@
       return height
     }
   }
-
   final class MacMessageAnnotation: TranscriptFlippedView, TranscriptTableAccessorySurface {
     private let style: TranscriptTableTextStyle
     private let wrapWatcher = TranscriptCodeWrapWatcher()

@@ -1,7 +1,6 @@
 public import CoreGraphics
 internal import Foundation
 public import Observation
-
 /// Element picked by Annotate along with its viewport fraction for re-location.
 nonisolated public struct BrowserDesignPick: Hashable, Sendable {
   /// The element as picked.
@@ -19,8 +18,7 @@ struct BrowserDesignPageAccess {
   /// Sending's notice once the request is handed to the app.
   public static let sendingNotice = "Sending to agent\u{2026}"
   /// Annotate's notice when its request goes without the element's screenshot.
-  public static let withoutScreenshotNotice =
-    "Sending to agent without the element's screenshot, which couldn't be taken."
+  public static let withoutScreenshotNotice = "Sending to agent without the element's screenshot, which couldn't be taken."
   /// The notice when the page navigates under an open tool.
   public static let pageChangedNotice = "The page changed, so the tool closed."
   /// The open tool, if any.
@@ -40,14 +38,11 @@ struct BrowserDesignPageAccess {
   /// Draw's note for the agent.
   public var note = ""
   /// The shape the next mark takes.
-  public var shape = BrowserDesignMarkKind.pen {
-    didSet { if shape != oldValue { previousShape = oldValue } }
-  }
+  public var shape = BrowserDesignMarkKind.pen { didSet { if shape != oldValue { previousShape = oldValue } } }
   /// The shape chosen before this one, which Apple Pencil's double tap goes back to.
   @ObservationIgnored public private(set) var previousShape: BrowserDesignMarkKind?
   /// Each shape's color.
-  public var colors = Dictionary(
-    uniqueKeysWithValues: BrowserDesignMarkKind.allCases.map { ($0, BrowserDesignMarkColor.red) })
+  public var colors = Dictionary(uniqueKeysWithValues: BrowserDesignMarkKind.allCases.map { ($0, BrowserDesignMarkColor.red) })
   /// The latest notice, until it is dismissed.
   public private(set) var notice: BrowserDesignNotice?
   /// Where the visible page sat when Draw last read it; `nil` before the first read.
@@ -67,14 +62,9 @@ struct BrowserDesignPageAccess {
   /// Whether the tools can work here: an app takes their requests.
   public var isAvailable: Bool { send != nil }
   /// The color of the shape the next mark takes.
-  public var color: BrowserDesignMarkColor {
-    get { colors[shape] ?? .red }
-    set { colors[shape] = newValue }
-  }
+  public var color: BrowserDesignMarkColor { get { colors[shape] ?? .red } set { colors[shape] = newValue } }
   /// Opens `tool`, or closes it when it's the open one.
-  public func toggle(_ tool: BrowserDesignTool) {
-    if self.tool == tool { close() } else { open(tool) }
-  }
+  public func toggle(_ tool: BrowserDesignTool) { if self.tool == tool { close() } else { open(tool) } }
   /// Opens `tool`, dropping the previous tool's drafts.
   public func open(_ tool: BrowserDesignTool) {
     reset()
@@ -92,18 +82,12 @@ struct BrowserDesignPageAccess {
   }
   private func reset() {
     opening += 1
-    (tool, isPreparing, hover, picked, request, marks, drawing, note) = (
-      nil, false, nil, nil, "", [], nil, "")
-    (hoverPoint, viewport, provisionalViewport, viewportFailed) = (nil, nil, nil, false)
+    (tool, isPreparing, hover, picked, request, marks, drawing, note, hoverPoint, viewport, provisionalViewport, viewportFailed) = (nil, false, nil, nil, "", [], nil, "", nil, nil, nil, false)
   }
   /// Shows `message` over the page.
-  public func show(_ message: String, isError: Bool) {
-    notice = BrowserDesignNotice(message, isError: isError)
-  }
+  public func show(_ message: String, isError: Bool) { notice = BrowserDesignNotice(message, isError: isError) }
   /// Hides `notice`, unless a newer one replaced it.
-  public func dismiss(_ notice: BrowserDesignNotice) {
-    if self.notice?.id == notice.id { self.notice = nil }
-  }
+  public func dismiss(_ notice: BrowserDesignNotice) { if self.notice?.id == notice.id { self.notice = nil } }
   private func fail(_ error: BrowserError, opening: Int) {
     guard opening == self.opening else { return }
     let name = tool?.title ?? "The tool"
@@ -136,18 +120,14 @@ struct BrowserDesignPageAccess {
     let opening = self.opening
     do throws(BrowserError) {
       let hit = try await page.hitTest(point)
-      guard opening == self.opening, picked == nil, let hit else { return }
-      (picked, hover) = (BrowserDesignPick(hit: hit, point: point), nil)
+      if opening == self.opening, picked == nil, let hit { (picked, hover) = (BrowserDesignPick(hit: hit, point: point), nil) }
     } catch { fail(error, opening: opening) }
   }
   /// Lets go of the picked element, to pick another; what was typed stays.
   public func unpick() { if tool == .annotate && !isPreparing { picked = nil } }
   /// Why Annotate's Send can't run now; `nil` when it can.
   public var annotationBlocked: String? {
-    if isPreparing { return "Annotate is still taking its screenshot." }
-    if picked == nil { return "Point at an element on the page first." }
-    return request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      ? "Say what should change first." : nil
+    isPreparing ? "Annotate is still taking its screenshot." : picked == nil ? "Point at an element on the page first." : request.trimmed.isEmpty ? "Say what should change first." : nil
   }
   /// Active viewport for rendering marks at `viewWidth`, falling back until loaded.
   public func shownViewport(viewWidth: CGFloat) -> BrowserDesignViewport {
@@ -157,9 +137,7 @@ struct BrowserDesignPageAccess {
     return stand
   }
   /// The page point under `point` in an overlay `viewWidth` points wide.
-  public func pagePoint(_ point: CGPoint, viewWidth: CGFloat) -> CGPoint {
-    shownViewport(viewWidth: viewWidth).pagePoint(point, viewWidth: viewWidth)
-  }
+  public func pagePoint(_ point: CGPoint, viewWidth: CGFloat) -> CGPoint { shownViewport(viewWidth: viewWidth).pagePoint(point, viewWidth: viewWidth) }
   /// Reads where the visible page sits, so Draw's marks follow its scroll and zoom.
   public func refreshViewport() async {
     guard tool == .draw, !isReadingViewport, let page else { return }
@@ -169,11 +147,7 @@ struct BrowserDesignPageAccess {
     do throws(BrowserError) {
       let read = try await page.viewport()
       guard opening == self.opening else { return }
-      if viewport == nil, let provisionalViewport {
-        marks = marks(under: read)
-        drawing = drawing?.mapped { read.rebased($0, from: provisionalViewport) }
-        self.provisionalViewport = nil
-      }
+      if viewport == nil, let provisionalViewport { (marks, drawing, self.provisionalViewport) = (marks(under: read), drawing?.mapped { read.rebased($0, from: provisionalViewport) }, nil) }
       if viewport != read { viewport = read }
       viewportFailed = false
     } catch {
@@ -187,15 +161,9 @@ struct BrowserDesignPageAccess {
     return marks.map { $0.mapped { read.rebased($0, from: provisionalViewport) } }
   }
   /// Starts a mark of the chosen shape at `point` (the page's CSS pixels).
-  public func beginMark(at point: CGPoint) {
-    if tool == .draw, !isPreparing, shape != .text {
-      drawing = BrowserDesignMark(kind: shape, points: [point], color: color)
-    }
-  }
+  public func beginMark(at point: CGPoint) { if tool == .draw, !isPreparing, shape != .text { drawing = BrowserDesignMark(kind: shape, points: [point], color: color) } }
   /// Draws the mark on to `point`.
-  public func continueMark(to point: CGPoint) {
-    if tool == .draw, let drawing { self.drawing = drawing.extended(to: point) }
-  }
+  public func continueMark(to point: CGPoint) { if tool == .draw, let drawing { self.drawing = drawing.extended(to: point) } }
   /// Ends the mark, at `point` when the pointer let go there; it is kept if it went anywhere.
   public func endMark(at point: CGPoint?) {
     guard let drawing else { return }
@@ -205,28 +173,19 @@ struct BrowserDesignPageAccess {
   }
   /// Adds a text mark at `point` (the page's CSS pixels); blank words add nothing.
   @discardableResult public func addText(_ text: String, at point: CGPoint) -> Bool {
-    let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let words = text.trimmed
     guard tool == .draw, !isPreparing, !words.isEmpty else { return false }
-    marks.append(
-      BrowserDesignMark(kind: .text, points: [point], color: colors[.text] ?? .red, text: words))
+    marks.append(BrowserDesignMark(kind: .text, points: [point], color: colors[.text] ?? .red, text: words))
     return true
   }
   /// Goes back to the shape chosen before this one, as Apple Pencil's "switch to previous tool".
-  public func switchToPreviousShape() {
-    if tool == .draw, let previousShape { shape = previousShape }
-  }
+  public func switchToPreviousShape() { if tool == .draw, let previousShape { shape = previousShape } }
   /// Removes the newest mark.
   public func undo() { if tool == .draw, !isPreparing, !marks.isEmpty { marks.removeLast() } }
   /// Why Draw's Undo can't run now; `nil` when it can.
-  public var undoBlocked: String? {
-    isPreparing
-      ? "Draw is still taking its screenshot." : marks.isEmpty ? "There's nothing to undo." : nil
-  }
+  public var undoBlocked: String? { isPreparing ? "Draw is still taking its screenshot." : marks.isEmpty ? "There's nothing to undo." : nil }
   /// Why Draw's Send can't run now; `nil` when it can.
-  public var drawingBlocked: String? {
-    isPreparing
-      ? "Draw is still taking its screenshot." : marks.isEmpty ? "Draw on the page first." : nil
-  }
+  public var drawingBlocked: String? { isPreparing ? "Draw is still taking its screenshot." : marks.isEmpty ? "Draw on the page first." : nil }
   private func beginSend(_ tool: BrowserDesignTool) -> Bool {
     guard self.tool == tool, !isPreparing else { return false }
     isPreparing = true
@@ -243,28 +202,21 @@ struct BrowserDesignPageAccess {
     let (opening, request) = (self.opening, self.request)
     let screenshot = await elementScreenshot(picked)
     guard opening == self.opening else { return }
-    let message = BrowserDesignRequest(
-      content: .element(picked.hit.element, request: request), pageURL: pageURL(),
-      screenshotPNG: try? screenshot.get())
-    do throws(BrowserError) { try send(message) } catch {
+    do throws(BrowserError) { try send(BrowserDesignRequest(content: .element(picked.hit.element, request: request), pageURL: pageURL(), screenshotPNG: try? screenshot.get())) } catch {
       sendFailed(error, opening: opening)
       return
     }
     close()
     switch screenshot {
     case .success: show(Self.sendingNotice, isError: false)
-    case .failure(let error):
-      show("\(Self.withoutScreenshotNotice) \(error.localizedDescription)", isError: false)
+    case .failure(let error): show("\(Self.withoutScreenshotNotice) \(error.localizedDescription)", isError: false)
     }
   }
   private func elementScreenshot(_ picked: BrowserDesignPick) async -> Result<Data, BrowserError> {
     guard let page else { return .failure(.tabNotReady) }
     do throws(BrowserError) {
-      guard let now = try await page.hitTest(picked.point), now.isSameElement(as: picked.hit) else {
-        return .failure(.snapshotFailed("The element moved or changed."))
-      }
-      return .success(
-        try BrowserDesignCapture.elementPNG(snapshot: try await page.snapshot(), hit: now))
+      guard let now = try await page.hitTest(picked.point), now.isSameElement(as: picked.hit) else { return .failure(.snapshotFailed("The element moved or changed.")) }
+      return .success(try BrowserDesignCapture.elementPNG(snapshot: try await page.snapshot(), hit: now))
     } catch { return .failure(error) }
   }
   /// Sends the Draw request with marks rendered onto the current page snapshot.
@@ -272,15 +224,11 @@ struct BrowserDesignPageAccess {
     guard drawingBlocked == nil, let page, let send, beginSend(.draw) else { return }
     let (opening, note) = (self.opening, self.note)
     do throws(BrowserError) {
-      let viewport = try await page.viewport()
-      let snapshot = try await page.snapshot()
+      let (viewport, snapshot) = (try await page.viewport(), try await page.snapshot())
       guard opening == self.opening else { return }
       let drawn = marks(under: viewport)
-      let png = try BrowserDesignCapture.drawingPNG(
-        snapshot: snapshot, marks: drawn, viewport: viewport)
-      try send(BrowserDesignRequest(
-          content: .drawing(note: note, marks: drawn.count), pageURL: pageURL(), screenshotPNG: png)
-      )
+      let png = try BrowserDesignCapture.drawingPNG(snapshot: snapshot, marks: drawn, viewport: viewport)
+      try send(BrowserDesignRequest(content: .drawing(note: note, marks: drawn.count), pageURL: pageURL(), screenshotPNG: png))
     } catch {
       sendFailed(error, opening: opening)
       return

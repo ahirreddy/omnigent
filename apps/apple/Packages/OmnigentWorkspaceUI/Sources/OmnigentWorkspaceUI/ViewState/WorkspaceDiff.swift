@@ -20,35 +20,23 @@ public typealias FileDiff = OmnigentCoreFFI.FileDiff
 public typealias WorkspaceErrorKind = OmnigentCoreFFI.WorkspaceErrorKind
 nonisolated extension DiffLine {
   /// Creates a diff line that ends with a newline.
-  public init(kind: DiffLineKind, oldNumber: UInt64?, newNumber: UInt64?, text: String) {
-    self.init(
-      kind: kind, oldNumber: oldNumber, newNumber: newNumber, text: text, missingNewline: false)
-  }
+  public init(kind: DiffLineKind, oldNumber: UInt64?, newNumber: UInt64?, text: String) { self.init(kind: kind, oldNumber: oldNumber, newNumber: newNumber, text: text, missingNewline: false) }
 }
 nonisolated extension DiffHunk {
   /// Creates a hunk deriving omitted ranges from `header` or `lines`.
-  public init(header: String, lines: [DiffLine], oldStart: UInt64? = nil, oldCount: UInt64? = nil,
-    newStart: UInt64? = nil, newCount: UInt64? = nil) {
+  public init(header: String, lines: [DiffLine], oldStart: UInt64? = nil, oldCount: UInt64? = nil, newStart: UInt64? = nil, newCount: UInt64? = nil) {
     let parsed = Self.ranges(header)
-    self.init(
-      oldStart: oldStart ?? parsed?.oldStart ?? lines.lazy.compactMap(\.oldNumber).first ?? 0,
+    self.init(oldStart: oldStart ?? parsed?.oldStart ?? lines.lazy.compactMap(\.oldNumber).first ?? 0,
       oldCount: oldCount ?? parsed?.oldCount ?? UInt64(lines.count { $0.kind != .added }),
       newStart: newStart ?? parsed?.newStart ?? lines.lazy.compactMap(\.newNumber).first ?? 0,
-      newCount: newCount ?? parsed?.newCount ?? UInt64(lines.count { $0.kind != .removed }),
-      section: "", header: header, lines: lines)
+      newCount: newCount ?? parsed?.newCount ?? UInt64(lines.count { $0.kind != .removed }), section: "", header: header, lines: lines)
   }
-  struct Ranges: Hashable {
-    let oldStart: UInt64
-    let oldCount: UInt64
-    let newStart: UInt64
-    let newCount: UInt64
-  }
+  struct Ranges: Hashable { let oldStart, oldCount, newStart, newCount: UInt64 }
   static func ranges(_ header: String) -> Ranges? {
     let parts = header.split(separator: " ")
-    guard parts.count >= 3, parts[0] == "@@", parts[1].hasPrefix("-"), parts[2].hasPrefix("+")
-    else { return nil }
+    guard parts.count >= 3, parts[0] == "@@", parts[1].hasPrefix("-"), parts[2].hasPrefix("+") else { return nil }
     func parse(_ part: Substring) -> (UInt64, UInt64)? {
-      let nums = part.dropFirst().split(separator: ",", omittingEmptySubsequences: false)
+      let nums = part.dropFirst().split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false)
       guard let start = nums.first.flatMap({ UInt64($0) }) else { return nil }
       return nums.count > 1 ? UInt64(nums[1]).map { (start, $0) } : (start, 1)
     }
@@ -62,31 +50,27 @@ nonisolated extension DiffHunk {
 }
 nonisolated extension SplitCell {
   /// Creates a cell without an inline changed span.
-  public init(kind: DiffLineKind, number: UInt64, text: String) {
-    self.init(kind: kind, number: number, text: text, changed: nil)
-  }
+  public init(kind: DiffLineKind, number: UInt64, text: String) { self.init(kind: kind, number: number, text: text, changed: nil) }
 }
 nonisolated extension FileDiff: @retroactive Identifiable {
   /// Display path preferring new path over old path.
   public var path: String { newPath ?? oldPath ?? "" }
   /// Stable identifier matching ``path``.
   public var id: String { path }
-}
-nonisolated extension FileDiff {
   /// Creates a diff deriving ``displayPath`` and ``isIdentical``.
-  public init(oldPath: String?, newPath: String?, change: FileChangeKind, hunks: [DiffHunk],
-    splitRows: [SplitRow], added: UInt64, removed: UInt64, binary: Bool = false,
-    approximate: Bool = false, tooLarge: Bool = false) {
-    self.init(
-      oldPath: oldPath, newPath: newPath, change: change, hunks: hunks, splitRows: splitRows,
-      added: added, removed: removed, binary: binary, approximate: approximate, tooLarge: tooLarge,
-      displayPath: newPath ?? oldPath ?? "", isIdentical: hunks.isEmpty && !binary && !tooLarge)
+  public init(oldPath: String?, newPath: String?, change: FileChangeKind, hunks: [DiffHunk], splitRows: [SplitRow], added: UInt64, removed: UInt64, binary: Bool = false, approximate: Bool = false, tooLarge: Bool = false) {
+    self.init(oldPath: oldPath, newPath: newPath, change: change, hunks: hunks, splitRows: splitRows, added: added, removed: removed,
+      binary: binary, approximate: approximate, tooLarge: tooLarge, displayPath: newPath ?? oldPath ?? "", isIdentical: hunks.isEmpty && !binary && !tooLarge)
   }
 }
 /// Structured workspace read failure.
 nonisolated public struct WorkspaceFailure: Error, Hashable, Sendable {
   /// Error category.
   public typealias Kind = OmnigentCoreFFI.WorkspaceErrorKind
+  private static let symbols: [Kind: String] = [
+    .notConnected: "bolt.horizontal.circle", .invalidInput: "exclamationmark.circle", .notFound: "questionmark.folder", .notChanged: "questionmark.folder",
+    .unavailable: "folder.badge.questionmark", .forbidden: "lock", .runnerOffline: "powersleep",
+    .searchDisabled: "magnifyingglass", .searchFailed: "exclamationmark.magnifyingglass", .server: "exclamationmark.triangle"]
   /// Failure category.
   public var kind: Kind
   /// Raw failure message.
@@ -94,23 +78,9 @@ nonisolated public struct WorkspaceFailure: Error, Hashable, Sendable {
   /// Creates a workspace failure.
   public init(_ kind: Kind, message: String) { (self.kind, self.message) = (kind, message) }
   /// User-facing panel message, turning offline runner errors into a reconnect notice.
-  public var displayMessage: String {
-    kind == .runnerOffline ? "Send a message in the chat to reconnect." : message
-  }
+  public var displayMessage: String { kind == .runnerOffline ? "Send a message in the chat to reconnect." : message }
   /// SF Symbol for this failure kind.
-  public var symbol: String {
-    switch kind {
-    case .notConnected: "bolt.horizontal.circle"
-    case .invalidInput: "exclamationmark.circle"
-    case .notFound, .notChanged: "questionmark.folder"
-    case .unavailable: "folder.badge.questionmark"
-    case .forbidden: "lock"
-    case .runnerOffline: "powersleep"
-    case .searchDisabled: "magnifyingglass"
-    case .searchFailed: "exclamationmark.magnifyingglass"
-    case .server: "exclamationmark.triangle"
-    }
-  }
+  public var symbol: String { Self.symbols[kind] ?? "exclamationmark.triangle" }
 }
 /// State of an asynchronous workspace read.
 nonisolated public enum LoadState<Value: Sendable>: Sendable {
@@ -139,16 +109,9 @@ nonisolated public enum DiffExpansion: Hashable, Sendable {
   case below
   /// Reveal all hidden lines in the gap.
   case all
-  var symbol: String {
-    self == .above ? "chevron.up" : self == .below ? "chevron.down" : "arrow.up.and.down"
-  }
-  var label: String {
-    self == .above ? "Show lines above" : self == .below ? "Show lines below" : "Show all lines"
-  }
-  var help: String {
-    self == .above ? "Show \(DiffContextState.step) more lines above"
-      : self == .below ? "Show \(DiffContextState.step) more lines below" : "Show all hidden lines"
-  }
+  var symbol: String { self == .above ? "chevron.up" : self == .below ? "chevron.down" : "arrow.up.and.down" }
+  var label: String { self == .above ? "Show lines above" : self == .below ? "Show lines below" : "Show all lines" }
+  var help: String { self == .above ? "Show \(DiffContextState.step) more lines above" : self == .below ? "Show \(DiffContextState.step) more lines below" : "Show all hidden lines" }
 }
 /// Unchanged lines omitted before hunk ``index`` or after the last hunk.
 nonisolated public struct DiffGap: Hashable, Sendable {
@@ -194,21 +157,14 @@ nonisolated public struct DiffContextState: Hashable, Sendable {
   }
   /// Returns a copy with `gap` expanded by `expansion`.
   public func expanding(_ gap: DiffGap, _ expansion: DiffExpansion) -> Self {
-    guard let count = gap.count ?? text.map({ Self.trailingCount(gap, total: $0.lines.count) })
-    else { return self }
+    guard let count = gap.count ?? text.map({ Self.trailingCount(gap, total: $0.lines.count) }) else { return self }
     var (next, reveal) = (self, reveals[gap.index] ?? DiffGapReveal())
     let hidden = max(count - reveal.top - reveal.bottom, 0)
-    switch expansion {
-    case .above: reveal.bottom += min(Self.step, hidden)
-    case .below: reveal.top += min(Self.step, hidden)
-    case .all: reveal.top += hidden
-    }
+    if expansion == .above { reveal.bottom += min(Self.step, hidden) } else { reveal.top += expansion == .below ? min(Self.step, hidden) : hidden }
     next.reveals[gap.index] = reveal
     return next
   }
-  static func trailingCount(_ gap: DiffGap, total: Int) -> Int {
-    max(total - Int(gap.newStart) + 1, 0)
-  }
+  static func trailingCount(_ gap: DiffGap, total: Int) -> Int { max(total - Int(gap.newStart) + 1, 0) }
 }
 /// Loaded file lines used when expanding diff context.
 nonisolated public struct DiffContextText: Hashable, Sendable {
@@ -222,50 +178,35 @@ nonisolated public enum DiffContext {
   /// Computes every non-empty gap before each hunk and after the last hunk.
   public static func gaps(_ diff: FileDiff, lineCount: Int?) -> [DiffGap] {
     guard !diff.hunks.isEmpty, diff.change != .added, diff.change != .deleted else { return [] }
-    var (gaps, old, new): ([DiffGap], UInt64, UInt64) = ([], 1, 1)
+    var (gaps, old, new) = ([DiffGap](), UInt64(1), UInt64(1))
     for (index, hunk) in diff.hunks.enumerated() {
-      if hunk.newFirst > new {
-        gaps.append(
-          DiffGap(index: index, oldStart: old, newStart: new, count: Int(hunk.newFirst - new)))
-      }
+      if hunk.newFirst > new { gaps.append(DiffGap(index: index, oldStart: old, newStart: new, count: Int(hunk.newFirst - new))) }
       (old, new) = (hunk.oldEnd, hunk.newEnd)
     }
     let trailing = DiffGap(index: diff.hunks.count, oldStart: old, newStart: new, count: nil)
     let total = lineCount.map { DiffContextState.trailingCount(trailing, total: $0) }
-    if total != 0 {
-      gaps.append(DiffGap(index: trailing.index, oldStart: old, newStart: new, count: total))
-    }
+    if total != 0 { gaps.append(DiffGap(index: trailing.index, oldStart: old, newStart: new, count: total)) }
     return gaps
   }
   /// Returns unchanged lines revealed from the top and bottom of `gap`.
-  public static func revealed(_ gap: DiffGap, _ reveal: DiffGapReveal, lines: [String])
-    -> (top: [DiffLine], bottom: [DiffLine]) {
+  public static func revealed(_ gap: DiffGap, _ reveal: DiffGapReveal, lines: [String]) -> (top: [DiffLine], bottom: [DiffLine]) {
     let count = gap.count ?? DiffContextState.trailingCount(gap, total: lines.count)
-    let top = min(reveal.top, count)
-    let bottom = min(reveal.bottom, count - top)
+    let (top, bottom) = (min(reveal.top, count), min(reveal.bottom, count - min(reveal.top, count)))
     func line(_ offset: Int) -> DiffLine? {
       let number = Int(gap.newStart) + offset
-      guard (1...lines.count).contains(number) else { return nil }
-      return DiffLine(
-        kind: .context, oldNumber: gap.oldStart + UInt64(offset), newNumber: UInt64(number),
-        text: lines[number - 1])
+      return (1...lines.count).contains(number) ? DiffLine(kind: .context, oldNumber: gap.oldStart + UInt64(offset), newNumber: UInt64(number), text: lines[number - 1]) : nil
     }
     return ((0..<top).compactMap(line), ((count - bottom)..<count).compactMap(line))
   }
   /// Remaining hidden line count in `gap`.
-  public static func hidden(_ gap: DiffGap, _ reveal: DiffGapReveal?) -> Int? {
-    gap.count.map { max($0 - (reveal?.top ?? 0) - (reveal?.bottom ?? 0), 0) }
-  }
+  public static func hidden(_ gap: DiffGap, _ reveal: DiffGapReveal?) -> Int? { gap.count.map { max($0 - (reveal?.top ?? 0) - (reveal?.bottom ?? 0), 0) } }
 }
 nonisolated struct DiffGapPresentation: Equatable {
   let label: String
   let expansions: [DiffExpansion]
   init(gap: DiffGap, header: String?, hidden: Int?) {
-    let count = hidden.map { $0 == 1 ? "1 unchanged line" : "\($0) unchanged lines" }
-      ?? "Unchanged lines below"
-    label = [header, count].compactMap(\.self).joined(separator: "  ")
-    expansions = (gap.index > 0 ? [.below] : []) + (header != nil ? [.above] : [])
-      + (hidden != nil ? [.all] : [])
+    label = [header, hidden.map { $0 == 1 ? "1 unchanged line" : "\($0) unchanged lines" } ?? "Unchanged lines below"].compactMap(\.self).joined(separator: "  ")
+    expansions = (gap.index > 0 ? [.below] : []) + (header != nil ? [.above] : []) + (hidden != nil ? [.all] : [])
   }
 }
 /// One searchable path or line target in a patch.
@@ -325,82 +266,52 @@ nonisolated public enum DiffFind {
   public static let limit = 10_000
   /// Builds path and line search targets for `files`.
   public static func corpus(_ files: [StackedDiffFile]) -> [DiffFindTarget] {
-    var corpus: [DiffFindTarget] = []
-    for file in files {
-      corpus.append(DiffFindTarget(path: file.path, kind: .path, text: file.path))
-      if let previous = file.renamedFrom {
-        corpus.append(DiffFindTarget(path: file.path, kind: .path, text: previous))
-      }
-      for line in (file.diff?.hunks ?? []).flatMap(\.lines) {
+    files.flatMap { file in
+      var targets = [DiffFindTarget(path: file.path, kind: .path, text: file.path)]
+      if let previous = file.renamedFrom { targets.append(DiffFindTarget(path: file.path, kind: .path, text: previous)) }
+      return targets + (file.diff?.hunks ?? []).flatMap(\.lines).compactMap { line in
         let side: DiffLineAnchor.Side = line.kind == .removed ? .old : .new
-        guard let number = side == .old ? line.oldNumber : line.newNumber else { continue }
-        corpus.append(DiffFindTarget(path: file.path, kind: .line, side: side, line: number,
-            text: DiffText.display(line.text)))
+        return (side == .old ? line.oldNumber : line.newNumber).map { DiffFindTarget(path: file.path, kind: .line, side: side, line: $0, text: DiffText.display(line.text)) }
       }
     }
-    return corpus
   }
   /// Finds every non-empty match of `query` in `corpus`.
-  public static func matches(
-    in corpus: [DiffFindTarget], query: String, matchCase: Bool, regex: Bool, limit: Int = limit
-  ) -> DiffFindResult {
+  public static func matches(in corpus: [DiffFindTarget], query: String, matchCase: Bool, regex: Bool, limit: Int = limit) -> DiffFindResult {
     var result = DiffFindResult()
     guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return result }
-    let pattern = regex ? query : NSRegularExpression.escapedPattern(for: query)
-    let expression: NSRegularExpression
-    do {
-      expression = try NSRegularExpression(
-        pattern: pattern, options: matchCase ? [] : [.caseInsensitive])
-    } catch {
+    guard let expression = try? NSRegularExpression(pattern: regex ? query : NSRegularExpression.escapedPattern(for: query), options: matchCase ? [] : [.caseInsensitive]) else {
       result.invalid = true
       return result
     }
     for target in corpus {
-      for found in expression.matches(
-        in: target.text, range: NSRange(location: 0, length: target.text.utf16.count))
-      where found.range.length > 0 {
+      for found in expression.matches(in: target.text, range: NSRange(location: 0, length: target.text.utf16.count)) where found.range.length > 0 {
         if result.matches.count == limit {
           result.truncated = true
           return result
         }
-        result.matches.append(
-          DiffFindMatch(target: target, range: found.range.location..<NSMaxRange(found.range)))
+        result.matches.append(DiffFindMatch(target: target, range: found.range.location..<NSMaxRange(found.range)))
       }
     }
     return result
   }
   /// First match at or below `top` in `paths` order, or `0`.
-  public static func firstAtOrBelow(_ matches: [DiffFindMatch], paths: [String], top: String?)
-    -> Int {
-    let order = Dictionary(
-      paths.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+  public static func firstAtOrBelow(_ matches: [DiffFindMatch], paths: [String], top: String?) -> Int {
+    let order = Dictionary(paths.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
     let start = top.flatMap { order[$0] } ?? 0
     return matches.firstIndex { (order[$0.target.path] ?? 0) >= start } ?? 0
   }
   /// Finds `previous` in a refreshed match list, falling back to nearest line or `0`.
   public static func refreshedIndex(_ matches: [DiffFindMatch], previous: DiffFindMatch) -> Int {
     let target = previous.target
-    if let same = matches.firstIndex(where: {
-      $0.target == target && $0.range.lowerBound == previous.range.lowerBound
-    }) { return same }
-    if target.kind == .path {
-      return matches.firstIndex { $0.target.path == target.path && $0.target.kind == .path } ?? 0
-    }
+    if let same = matches.firstIndex(where: { $0.target == target && $0.range.lowerBound == previous.range.lowerBound }) { return same }
+    if target.kind == .path { return matches.firstIndex { $0.target.path == target.path && $0.target.kind == .path } ?? 0 }
     let inFile = matches.indices.filter { matches[$0].target.path == target.path }
-    let onSide = inFile.filter {
-      matches[$0].target.kind == target.kind && matches[$0].target.side == target.side
-    }
+    let onSide = inFile.filter { matches[$0].target.kind == target.kind && matches[$0].target.side == target.side }
     let line = Int(target.line ?? 0)
-    return (onSide.isEmpty ? inFile : onSide).min {
-      abs(Int(matches[$0].target.line ?? 0) - line) < abs(Int(matches[$1].target.line ?? 0) - line)
-    } ?? 0
+    return (onSide.isEmpty ? inFile : onSide).min { abs(Int(matches[$0].target.line ?? 0) - line) < abs(Int(matches[$1].target.line ?? 0) - line) } ?? 0
   }
   /// Advances or rewinds to the next match, wrapping around.
-  public static func step(from active: Int?, forward: Bool, count: Int) -> Int {
-    guard count > 0 else { return 0 }
-    guard let active else { return forward ? 0 : count - 1 }
-    return (active + (forward ? 1 : -1) + count) % count
-  }
+  public static func step(from active: Int?, forward: Bool, count: Int) -> Int { count > 0 ? active.map { ($0 + (forward ? 1 : -1) + count) % count } ?? (forward ? 0 : count - 1) : 0 }
   /// Find bar status summary text.
   public static func status(query: String, result: DiffFindResult, position: Int) -> String {
     guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
@@ -428,16 +339,12 @@ nonisolated public struct DiffLineAnchor: Hashable, Sendable {
   /// 1-based line number.
   public var line: UInt64
   /// Creates a line anchor.
-  public init(path: String, side: Side, line: UInt64) {
-    (self.path, self.side, self.line) = (path, side, line)
-  }
+  public init(path: String, side: Side, line: UInt64) { (self.path, self.side, self.line) = (path, side, line) }
   static func of(_ line: DiffLine, path: String) -> Self? {
-    line.kind == .removed ? line.oldNumber.map { Self(path: path, side: .old, line: $0) }
-      : line.newNumber.map { Self(path: path, side: .new, line: $0) }
+    line.kind == .removed ? line.oldNumber.map { Self(path: path, side: .old, line: $0) } : line.newNumber.map { Self(path: path, side: .new, line: $0) }
   }
   static func all(_ line: DiffLine, path: String) -> [Self] {
-    (line.kind != .added ? line.oldNumber.map { [Self(path: path, side: .old, line: $0)] } ?? [] : [])
-      + (line.kind != .removed ? line.newNumber.map { [Self(path: path, side: .new, line: $0)] } ?? [] : [])
+    [line.kind != .added ? line.oldNumber.map { Self(path: path, side: .old, line: $0) } : nil, line.kind != .removed ? line.newNumber.map { Self(path: path, side: .new, line: $0) } : nil].compactMap(\.self)
   }
 }
 /// Selected line range on one side of a single hunk.
@@ -453,22 +360,14 @@ nonisolated public struct DiffLineSelection: Hashable, Sendable {
   /// Hunk index containing the selection.
   public var hunk: Int
   /// Creates a normalized line selection.
-  public init(path: String, side: DiffLineAnchor.Side, start: UInt64, end: UInt64, hunk: Int) {
-    (self.path, self.side, self.start, self.end, self.hunk) = (
-      path, side, min(start, end), max(start, end), hunk)
-  }
+  public init(path: String, side: DiffLineAnchor.Side, start: UInt64, end: UInt64, hunk: Int) { (self.path, self.side, self.start, self.end, self.hunk) = (path, side, min(start, end), max(start, end), hunk) }
   /// Whether `anchor` falls within the selection.
-  public func contains(_ anchor: DiffLineAnchor) -> Bool {
-    anchor.path == path && anchor.side == side && (start...end).contains(anchor.line)
-  }
+  public func contains(_ anchor: DiffLineAnchor) -> Bool { anchor.path == path && anchor.side == side && (start...end).contains(anchor.line) }
   /// Extends the selection within the same hunk side or resets to `anchor`.
   public func extended(to anchor: DiffLineAnchor, hunk index: Int) -> Self {
-    guard anchor.path == path, anchor.side == side, index == hunk else {
-      return Self(
-        path: anchor.path, side: anchor.side, start: anchor.line, end: anchor.line, hunk: index)
-    }
-    return Self(path: path, side: side, start: anchor.line < start ? end : start, end: anchor.line,
-      hunk: hunk)
+    anchor.path == path && anchor.side == side && index == hunk
+      ? Self(path: path, side: side, start: anchor.line < start ? end : start, end: anchor.line, hunk: hunk)
+      : Self(path: anchor.path, side: anchor.side, start: anchor.line, end: anchor.line, hunk: index)
   }
 }
 /// Review slots and line selection callbacks attached to a stacked diff view.
@@ -553,14 +452,7 @@ nonisolated public enum ChangedFileKind: Hashable, Sendable {
   /// File was renamed.
   case renamed
   /// Display title for the status.
-  public var title: String {
-    switch self {
-    case .added: "Added"
-    case .modified: "Modified"
-    case .deleted: "Deleted"
-    case .renamed: "Renamed"
-    }
-  }
+  public var title: String { "\(self)".capitalized }
 }
 /// One file entry in a stacked diff.
 nonisolated public struct StackedDiffFile: Hashable, Sendable, Identifiable {
@@ -579,77 +471,56 @@ nonisolated public struct StackedDiffFile: Hashable, Sendable, Identifiable {
   /// Stable identifier matching ``path``.
   public var id: String { path }
   /// Creates a stacked diff file entry.
-  public init(
-    path: String, previousPath: String? = nil, kind: ChangedFileKind, added: UInt64? = nil,
-    removed: UInt64? = nil, diff: FileDiff? = nil) {
-    (self.path, self.previousPath, self.kind, self.added, self.removed, self.diff) = (
-      path, previousPath, kind, added, removed, diff)
-  }
+  public init(path: String, previousPath: String? = nil, kind: ChangedFileKind, added: UInt64? = nil, removed: UInt64? = nil, diff: FileDiff? = nil) { (self.path, self.previousPath, self.kind, self.added, self.removed, self.diff) = (path, previousPath, kind, added, removed, diff) }
   /// Derives status and line counts from a parsed diff.
   public init(diff: FileDiff) {
     let previous = diff.oldPath.flatMap { $0 != diff.path ? $0 : nil }
-    let kind: ChangedFileKind = diff.change == .added
-      ? .added : diff.change == .deleted ? .deleted : (previous == nil ? .modified : .renamed)
-    self.init(path: diff.path, previousPath: previous, kind: kind, added: diff.added,
-      removed: diff.removed, diff: diff)
+    let kind: ChangedFileKind = diff.change == .added ? .added : diff.change == .deleted ? .deleted : (previous == nil ? .modified : .renamed)
+    self.init(path: diff.path, previousPath: previous, kind: kind, added: diff.added, removed: diff.removed, diff: diff)
   }
   /// Previous path when it differs from ``path``.
-  public var renamedFrom: String? {
-    (previousPath ?? diff?.oldPath).flatMap { $0 != path ? $0 : nil }
-  }
+  public var renamedFrom: String? { (previousPath ?? diff?.oldPath).flatMap { $0 != path ? $0 : nil } }
   /// Total unified diff lines across all hunks.
   public var unifiedLineCount: Int { diff?.hunks.reduce(0) { $0 + $1.lines.count } ?? 0 }
 }
 /// Path filter for changed file lists.
 nonisolated public enum ChangedPathFilter {
   /// Filters files matching `query` against path or previous path.
-  public static func filter(_ files: [StackedDiffFile], query: String) -> [StackedDiffFile] {
-    files.filter { matches($0, query: query) }
-  }
+  public static func filter(_ files: [StackedDiffFile], query: String) -> [StackedDiffFile] { files.filter { matches($0, query: query) } }
   /// Whether `file` matches `query` ignoring case and slash direction.
   public static func matches(_ file: StackedDiffFile, query: String) -> Bool {
     let needle = normalized(query.trimmingCharacters(in: .whitespacesAndNewlines))
-    return needle.isEmpty || [file.path, file.previousPath].contains { path in
-        path.map { normalized($0).contains(needle) } ?? false
-      }
+    return needle.isEmpty || [file.path, file.previousPath].contains { $0.map { normalized($0).contains(needle) } ?? false }
   }
   /// Matching files excluding paths in `hidden`.
-  public static func visible(_ files: [StackedDiffFile], query: String, hiding hidden: Set<String>
-  ) -> [StackedDiffFile] {
+  public static func visible(_ files: [StackedDiffFile], query: String, hiding hidden: Set<String>) -> [StackedDiffFile] {
     let matching = filter(files, query: query)
     return hidden.isEmpty ? matching : matching.filter { !hidden.contains($0.path) }
   }
-  private static func normalized(_ text: String) -> String {
-    text.replacingOccurrences(of: "\\", with: "/").lowercased()
-  }
+  private static func normalized(_ text: String) -> String { text.replacingOccurrences(of: "\\", with: "/").lowercased() }
 }
 /// Computes a 53-bit hunk fingerprint so viewed marks survive unchanged patches.
 nonisolated public enum DiffFingerprint {
   /// Computes the hunk fingerprint of `diff`, or `nil` if it has no hunks.
   public static func of(_ diff: FileDiff) -> String? {
     guard !diff.hunks.isEmpty else { return nil }
-    let lines = diff.hunks.flatMap { hunk in
+    return hash(diff.hunks.flatMap { hunk in
       ["@@ -\(hunk.oldStart),\(hunk.oldCount) +\(hunk.newStart),\(hunk.newCount) @@"]
         + hunk.lines.map { ($0.kind == .added ? "+" : ($0.kind == .removed ? "-" : " ")) + $0.text }
-    }
-    return hash(lines.joined(separator: "\n"))
+    }.joined(separator: "\n"))
   }
   /// Builds an unverified fingerprint bound to `head`.
   public static func unverified(head: String) -> String { "unverified:\(head)" }
   /// Whether `fingerprint` was derived from hunks rather than ``unverified(head:)``.
-  public static func isVerified(_ fingerprint: String) -> Bool {
-    !fingerprint.hasPrefix("unverified:")
-  }
+  public static func isVerified(_ fingerprint: String) -> Bool { !fingerprint.hasPrefix("unverified:") }
   static func hash(_ text: String) -> String {
-    var (first, second): (UInt32, UInt32) = (0xdead_beef, 0x41c6_ce57)
+    var (first, second) = (UInt32(0xdead_beef), UInt32(0x41c6_ce57))
     for unit in text.utf16 {
       first = (first ^ UInt32(unit)) &* 2_654_435_761
       second = (second ^ UInt32(unit)) &* 1_597_334_677
     }
-    first =
-      ((first ^ (first >> 16)) &* 2_246_822_507) ^ ((second ^ (second >> 13)) &* 3_266_489_909)
-    second =
-      ((second ^ (second >> 16)) &* 2_246_822_507) ^ ((first ^ (first >> 13)) &* 3_266_489_909)
+    first = ((first ^ (first >> 16)) &* 2_246_822_507) ^ ((second ^ (second >> 13)) &* 3_266_489_909)
+    second = ((second ^ (second >> 16)) &* 2_246_822_507) ^ ((first ^ (first >> 13)) &* 3_266_489_909)
     return String(UInt64(second & 0x1f_ffff) << 32 | UInt64(first), radix: 36)
   }
 }

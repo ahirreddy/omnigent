@@ -215,7 +215,6 @@
       }
     }
   }
-
   extension TranscriptDragSelection {
     func autoscroll(with event: NSEvent, otherwise native: () -> Bool) -> Bool {
       guard let origin, let table, let controller = table.owner, let window = unsafe table.window,
@@ -297,12 +296,10 @@
         origin: origin, endpoint: end.point)
     }
   }
-
   struct TranscriptSelection: Equatable {
     var text: String
     var rect: CGRect
   }
-
   final class TranscriptSelectionPopup: NativeLayoutView {
     private let watcher = SelectionWatcher.WatcherView()
     private var selection: TranscriptSelection?
@@ -364,7 +361,6 @@
       return hit === self ? nil : hit
     }
   }
-
   struct SelectionPopupPlacement {
     let selection: CGRect
     let gap: CGFloat
@@ -377,7 +373,6 @@
       return CGRect(origin: CGPoint(x: bounds.minX + leading, y: bounds.minY + top), size: size)
     }
   }
-
   enum SelectionWatcher {
     final class WatcherView: NSView {
       var changed: (@MainActor (TranscriptSelection?) -> Void)?

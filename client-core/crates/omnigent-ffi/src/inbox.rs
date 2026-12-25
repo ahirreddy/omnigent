@@ -79,70 +79,61 @@ ffi_records! {
     pub struct AdvisorRunsRecord { started: u32, summary: String }
 }
 
-impl From<InboxChart> for InboxChartRecord {
-    fn from(c: InboxChart) -> Self {
-        let (highlight_from, highlight_to) = c.highlight.unzip();
-        let (source_label, source_url) = c.source.map_or((None, None), |(l, u)| (Some(l), u));
-        Self {
-            is_bar: c.is_bar,
-            title: c.title,
-            unit: c.unit,
-            labels: c.labels,
-            series: c.series,
-            highlight_from,
-            highlight_to,
-            markers: c
-                .markers
-                .into_iter()
-                .map(|(at, label)| InboxChartMarkerRecord { at, label })
-                .collect(),
-            source_label,
-            source_url,
-        }
-    }
+struct_from! {
+    InboxChart => InboxChartRecord {
+        same: [is_bar, title, unit, labels, series],
+        pre(c): {
+            highlight_from: c.highlight.as_ref().map(|(f, _)| f.clone()),
+            highlight_to: c.highlight.as_ref().map(|(_, t)| t.clone()),
+            source_label: c.source.as_ref().map(|(l, _)| l.clone()),
+            source_url: c.source.as_ref().and_then(|(_, u)| u.clone()),
+        },
+        set(c): {
+            markers: c.markers.into_iter().map(|(at, label)| InboxChartMarkerRecord { at, label }).collect(),
+        },
+    };
+    AgentInboxItem => AgentInboxItemRecord {
+        same: [id, source_session_id, agent_id, kind, title, body_md, actions, created_at],
+        vec_into: [charts],
+        pre(i): {
+            is_unread: i.is_unread(), is_open: i.is_open(),
+            preview: items_core::inbox_item_preview(&i.body_md),
+            kind_label: items_core::inbox_item_kind_label(&i.kind).to_owned(),
+        },
+        set(i): {
+            links: i.links.into_iter().map(|link| {
+                let title = link.title();
+                let (session_id, web_url) = match link.target {
+                    Some(InboxLinkTarget::Session(id)) => (Some(id), None),
+                    Some(InboxLinkTarget::Web(url)) => (None, Some(url)),
+                    None => (None, None),
+                };
+                InboxLinkRecord { title, session_id, web_url }
+            }).collect(),
+        },
+    };
+    AgentInboxPage => AgentInboxPageRecord {
+        same: [next_cursor, unread_count, unread_count_capped], vec_into: [items],
+    };
+    AgentInboxUpdate => AgentInboxUpdateRecord {
+        same: [unread_count, unread_count_capped], into: [item],
+    };
+    AutomationFailurePage => AutomationFailurePageRecord {
+        same: [next_cursor],
+        set(p): {
+            failures: p.failures.into_iter().map(|f| AutomationFailureRecord {
+                reason: f.reason(), at: f.at(), task_id: f.task_id, task_name: f.task_name, run_id: f.run_id,
+            }).collect(),
+        },
+    };
+    AdvisorSettings => AdvisorSettingsRecord {
+        same: [workspace_enabled, user_enabled, enabled, can_manage_workspace, agent_id],
+        pre(s): { shows_on: s.shows_on() },
+    };
+    AdvisorRuns => AdvisorRunsRecord {
+        pre(r): { started: u32_of(r.started.len()), summary: r.summary() },
+    };
 }
-
-struct_from!(AgentInboxItem => AgentInboxItemRecord {
-    same: [id, source_session_id, agent_id, kind, title, body_md, actions, created_at],
-    vec_into: [charts],
-    pre(i): {
-        is_unread: i.is_unread(), is_open: i.is_open(),
-        preview: items_core::inbox_item_preview(&i.body_md),
-        kind_label: items_core::inbox_item_kind_label(&i.kind).to_owned(),
-    },
-    set(i): {
-        links: i.links.into_iter().map(|link| {
-            let title = link.title();
-            let (session_id, web_url) = match link.target {
-                Some(InboxLinkTarget::Session(id)) => (Some(id), None),
-                Some(InboxLinkTarget::Web(url)) => (None, Some(url)),
-                None => (None, None),
-            };
-            InboxLinkRecord { title, session_id, web_url }
-        }).collect(),
-    },
-});
-struct_from!(AgentInboxPage => AgentInboxPageRecord {
-    same: [next_cursor, unread_count, unread_count_capped], vec_into: [items],
-});
-struct_from!(AgentInboxUpdate => AgentInboxUpdateRecord {
-    same: [unread_count, unread_count_capped], into: [item],
-});
-struct_from!(AutomationFailurePage => AutomationFailurePageRecord {
-    same: [next_cursor],
-    set(p): {
-        failures: p.failures.into_iter().map(|f| AutomationFailureRecord {
-            reason: f.reason(), at: f.at(), task_id: f.task_id, task_name: f.task_name, run_id: f.run_id,
-        }).collect(),
-    },
-});
-struct_from!(AdvisorSettings => AdvisorSettingsRecord {
-    same: [workspace_enabled, user_enabled, enabled, can_manage_workspace, agent_id],
-    pre(s): { shows_on: s.shows_on() },
-});
-struct_from!(AdvisorRuns => AdvisorRunsRecord {
-    pre(r): { started: u32_of(r.started.len()), summary: r.summary() },
-});
 
 export_fns! {
     fn file_comment_lines(comments: Vec<FileComment>, path: String, text: String) -> Vec<FileCommentLine>
@@ -168,12 +159,10 @@ export_fns! {
 session_methods! {
     fwd latest_output(session_id: String = r) -> Option<LatestOutput>;
     async fn add_session_comment(session_id: String, path: String, body: String, start_index: u64, end_index: u64, anchor: Option<String>) -> FileComment => |s| async move {
-        let c = comments_core::NewFileComment { path, body, start_index, end_index, anchor };
-        s.add_session_comment(&session_id, &c).await
+        s.add_session_comment(&session_id, &comments_core::NewFileComment { path, body, start_index, end_index, anchor }).await
     };
     async fn update_session_comment(session_id: String, comment_id: String, body: Option<String>, open: Option<bool>) -> FileComment => |s| async move {
-        let u = comments_core::CommentUpdate { body, open };
-        s.update_session_comment(&session_id, &comment_id, &u).await
+        s.update_session_comment(&session_id, &comment_id, &comments_core::CommentUpdate { body, open }).await
     };
     fwd delete_session_comment(session_id: String = r, comment_id: String = r) -> ();
     fwd send_comments_to_agent(session_id: String = r, comment_ids: Vec<String> = r) -> MessageSent => into;

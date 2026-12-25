@@ -7,7 +7,6 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 struct SessionRowMenu {
   let session: SessionSummary
   let isUnread: Bool
@@ -15,16 +14,15 @@ struct SessionRowMenu {
   let pinLimitReached: Bool
   let projects: [SessionProject]
   let actions: SessionListActions
-  let rename: () -> Void
-  let confirmDelete: () -> Void
-  let confirmLeave: () -> Void
-  let confirmStop: () -> Void
+  let rename: @MainActor () -> Void
+  let confirmDelete: @MainActor () -> Void
+  let confirmLeave: @MainActor () -> Void
+  let confirmStop: @MainActor () -> Void
   var project: SessionProject?
-  var newProject: (() -> Void)?
+  var newProject: (@MainActor () -> Void)?
   var shareUnavailableReason: String?
   var move: @MainActor () -> SessionRowMove? = { nil }
   var nests: @MainActor () -> [SessionSummary] = { [] }
-
   var mutedByProject: Bool { session.isMutedByProject || (!isShared && project?.isMuted == true) }
   var isMuted: Bool { session.isMuted || mutedByProject }
   var muteTitle: String {
@@ -43,20 +41,17 @@ struct SessionRowMenu {
     actions.moveToNest != nil && !isShared && !session.isArchived
       && (actions.canJoinNests || session.family != nil)
   }
-
   func togglePin() {
     guard let setPinned = actions.setPinned, offersPin, session.isPinned || !pinLimitReached else {
       return
     }
     setPinned(session, !session.isPinned)
   }
-
   struct AccessibleAction {
     let title: String
     var enabled = true
     let perform: @MainActor () -> Void
   }
-
   var accessibleActions: [AccessibleAction] {
     var items: [AccessibleAction] = []
     if offersPin, session.isPinned || !pinLimitReached {
@@ -79,11 +74,10 @@ struct SessionRowMenu {
         })
     }
     if actions.rename != nil, session.canRename {
-      items.append(.init(title: String(localized: "Rename"), perform: { rename() }))
+      items.append(.init(title: String(localized: "Rename"), perform: rename))
     }
     return items
   }
-
   enum Entry {
     case action(
       _ title: String, _ symbol: String? = nil, enabled: Bool = true, reason: String? = nil,
@@ -92,17 +86,14 @@ struct SessionRowMenu {
     case label(String)
     case divider
   }
-
   private func text(_ key: String.LocalizationValue, _ locale: Locale) -> String {
     String(localized: key, locale: locale)
   }
-
   func entries(locale: Locale, copy: CopyAction, gadgets: OpenGadgetsAction?) -> [Entry] {
     primaryEntries(locale: locale) + activityEntries + placementEntries(locale: locale) + [.divider]
       + managementEntries(locale: locale) + [.divider]
       + openingEntries(locale: locale, copy: copy, gadgets: gadgets)
   }
-
   private func primaryEntries(locale: Locale) -> [Entry] {
     var items: [Entry] = []
     if let delete = actions.deleteNestedDraft {
@@ -136,11 +127,10 @@ struct SessionRowMenu {
       items.add(text("Create automation", locale), "clock.arrow.circlepath") { create(session) }
     }
     if actions.rename != nil, session.canRename {
-      items.add(text("Rename…", locale), "pencil") { rename() }
+      items.add(text("Rename…", locale), "pencil", perform: rename)
     }
     return items
   }
-
   private var activityEntries: [Entry] {
     var items: [Entry] = []
     if let mute = actions.setMuted {
@@ -155,14 +145,17 @@ struct SessionRowMenu {
     }
     return items
   }
-
   private func placementEntries(locale: Locale) -> [Entry] {
     var items: [Entry] = []
     if offersNests, let move = actions.moveToNest {
       items.sub(text("Move session", locale), "folder") {
         (offersProjects
           ? [.submenu(text("Projects", locale), "folder") { projectEntries(locale: locale) }] : [])
-          + [.submenu(text("Nests", locale), "square.on.square") { nestEntries(locale: locale, move: move) }]
+          + [
+            .submenu(text("Nests", locale), "square.on.square") {
+              nestEntries(locale: locale, move: move)
+            }
+          ]
       }
     } else if offersProjects {
       items.sub(project == nil ? "Add to project" : "Move session", "folder") {
@@ -180,7 +173,6 @@ struct SessionRowMenu {
     }
     return items
   }
-
   private func projectEntries(locale: Locale) -> [Entry] {
     guard let move = actions.moveToProject else { return [] }
     var items: [Entry] = projects.map { target in
@@ -188,7 +180,7 @@ struct SessionRowMenu {
     }
     if let newProject {
       if !items.isEmpty { items.append(.divider) }
-      items.add(text("New project…", locale), "folder.badge.plus") { newProject() }
+      items.add(text("New project…", locale), "folder.badge.plus", perform: newProject)
     }
     if project != nil {
       items.append(.divider)
@@ -196,7 +188,6 @@ struct SessionRowMenu {
     }
     return items
   }
-
   private func nestEntries(
     locale: Locale, move: @escaping @MainActor (SessionSummary, SessionSummary?) -> Void
   ) -> [Entry] {
@@ -219,14 +210,13 @@ struct SessionRowMenu {
     }
     return items
   }
-
   private func managementEntries(locale: Locale) -> [Entry] {
     var items: [Entry] = []
     if actions.stop != nil, session.canStop {
       items.add(
         text("Stop session", locale), "stop.circle", enabled: !isShared,
-        help: isShared ? text("Only the owner can stop this session", locale) : nil
-      ) { confirmStop() }
+        help: isShared ? text("Only the owner can stop this session", locale) : nil,
+        perform: confirmStop)
     }
     if let archive = actions.setArchived, session.canArchive {
       items.add(
@@ -235,16 +225,15 @@ struct SessionRowMenu {
       ) { archive(session, !session.isArchived) }
     }
     if actions.delete != nil, !isShared {
-      items.add(text("Delete…", locale), "trash", destructive: true) { confirmDelete() }
+      items.add(text("Delete…", locale), "trash", destructive: true, perform: confirmDelete)
     }
     if actions.leave != nil, isShared {
       items.add(
-        text("Leave session…", locale), "rectangle.portrait.and.arrow.right", destructive: true
-      ) { confirmLeave() }
+        text("Leave session…", locale), "rectangle.portrait.and.arrow.right", destructive: true,
+        perform: confirmLeave)
     }
     return items
   }
-
   private func openingEntries(locale: Locale, copy: CopyAction, gadgets: OpenGadgetsAction?)
     -> [Entry]
   {
@@ -278,20 +267,17 @@ struct SessionRowMenu {
     }
     return items
   }
-
   #if os(macOS)
     var showsHoverActions: Bool { offersPin || (actions.setArchived != nil && session.canArchive) }
-
     func nativeMenu(in environment: NativeViewContext, includesGadgets: Bool = true) -> NSMenu {
       let menu = NSMenu.sidebarMenu()
       Self.append(
         entries(
           locale: environment.locale, copy: environment.copyWithConfirmation,
-          gadgets: includesGadgets ? environment.openGadgets : nil),
-        to: menu, enabled: environment.isEnabled)
+          gadgets: includesGadgets ? environment.openGadgets : nil), to: menu,
+        enabled: environment.isEnabled)
       return menu
     }
-
     private static func append(_ entries: [Entry], to menu: NSMenu, enabled: Bool) {
       for entry in entries {
         switch entry {
@@ -313,7 +299,6 @@ struct SessionRowMenu {
     }
   #else
     var showsHoverActions: Bool { false }
-
     func nativeMenu(
       in environment: NativeViewContext, includesGadgets: Bool = true,
       isCurrent: @escaping @MainActor () -> Bool
@@ -325,7 +310,6 @@ struct SessionRowMenu {
             gadgets: includesGadgets ? environment.openGadgets : nil),
           enabled: environment.isEnabled, isCurrent: isCurrent))
     }
-
     private static func groups(
       _ entries: [Entry], enabled: Bool, isCurrent: @escaping @MainActor () -> Bool
     ) -> [UIMenuElement] {
@@ -360,7 +344,6 @@ struct SessionRowMenu {
       return groups
     }
   #endif
-
   func paletteActions(ownerIsUnknown: Bool) -> [PagePaletteAction] {
     guard actions.deleteNestedDraft == nil else { return [] }
     let ownerReason =
@@ -394,8 +377,7 @@ struct SessionRowMenu {
     if actions.rename != nil {
       rows.offer(
         "rename", "Rename", "pencil",
-        ownerReason ?? (session.canRename ? nil : "Renaming is unavailable.")
-      ) { rename() }
+        ownerReason ?? (session.canRename ? nil : "Renaming is unavailable."), rename)
     }
     if let mute = actions.setMuted {
       rows.offer(
@@ -418,7 +400,7 @@ struct SessionRowMenu {
     }
     if ownerReason == nil { rows += filingActions }
     if actions.stop != nil, session.canStop {
-      rows.offer("stop", "Stop session", "stop.circle", ownerReason) { confirmStop() }
+      rows.offer("stop", "Stop session", "stop.circle", ownerReason, confirmStop)
     }
     if let archive = actions.setArchived {
       rows.offer(
@@ -428,17 +410,15 @@ struct SessionRowMenu {
       ) { archive(session, !session.isArchived) }
     }
     if actions.delete != nil, !isShared || ownerIsUnknown {
-      rows.offer("delete", "Delete", "trash", ownerReason) { confirmDelete() }
+      rows.offer("delete", "Delete", "trash", ownerReason, confirmDelete)
     }
     if actions.leave != nil, isShared || ownerIsUnknown {
       rows.offer(
         "leave", "Leave session", "rectangle.portrait.and.arrow.right",
-        ownerIsUnknown ? ownerReason : nil
-      ) { confirmLeave() }
+        ownerIsUnknown ? ownerReason : nil, confirmLeave)
     }
     return rows
   }
-
   private var filingActions: [PagePaletteAction] {
     var rows: [PagePaletteAction] = []
     if offersProjects, let move = actions.moveToProject {
@@ -449,9 +429,8 @@ struct SessionRowMenu {
         ) { move(session, target) }
       }
       if let newProject {
-        rows.offer("move-to-project:new", "Add to a new project…", "folder.badge.plus") {
-          newProject()
-        }
+        rows.offer(
+          "move-to-project:new", "Add to a new project…", "folder.badge.plus", nil, newProject)
       }
       if project != nil {
         rows.offer("move-to-project:remove", "Remove from project", "folder.badge.minus") {
@@ -472,7 +451,6 @@ struct SessionRowMenu {
     return rows
   }
 }
-
 extension Array where Element == SessionRowMenu.Entry {
   fileprivate mutating func add(
     _ title: String, _ symbol: String? = nil, enabled: Bool = true, reason: String? = nil,
@@ -487,7 +465,6 @@ extension Array where Element == SessionRowMenu.Entry {
     _ title: String, _ symbol: String? = nil, children: @escaping @MainActor () -> [Element]
   ) { append(.submenu(title, symbol, children: children)) }
 }
-
 extension Array where Element == PagePaletteAction {
   fileprivate mutating func offer(
     _ id: String, _ title: String, _ symbol: String, _ reason: String? = nil,

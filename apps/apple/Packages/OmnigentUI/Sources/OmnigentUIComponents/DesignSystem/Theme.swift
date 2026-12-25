@@ -10,7 +10,6 @@ import Synchronization
 #else
   public import UIKit
 #endif
-
 /// Colors and metrics shared with the Omnigent web UI.
 nonisolated public enum DesignTokens {
   /// Corner radius for cards and controls.
@@ -63,17 +62,10 @@ nonisolated public enum LayoutWidth: Hashable, Sendable {
 }
 enum Theme {
   enum Spacing {
-    static let tiny: CGFloat = 2
-    static let extraSmall: CGFloat = 4
-    static let small: CGFloat = 8
-    static let medium: CGFloat = 12
-    static let large: CGFloat = 16
-    static let extraLarge: CGFloat = 24
+    static let (tiny, extraSmall, small): (CGFloat, CGFloat, CGFloat) = (2, 4, 8)
+    static let (medium, large, extraLarge): (CGFloat, CGFloat, CGFloat) = (12, 16, 24)
     static let section: CGFloat = 32
-    static let paragraph = large
-    static let row = extraLarge
-    static let card = large
-    static let gutter = extraLarge
+    static let (paragraph, row, card, gutter) = (large, extraLarge, large, extraLarge)
     static let compactGutter = medium
     static let bubbleVertical: CGFloat = 10
     static func chatGutter(_ layoutWidth: LayoutWidth, hasHinge: Bool) -> CGFloat {
@@ -84,12 +76,9 @@ enum Theme {
   enum Radius {
     static let small: CGFloat = 8
     static let medium: CGFloat = DesignTokens.radius
-    static let large: CGFloat = 16
-    static let bubble: CGFloat = 20
-    static let composer: CGFloat = 24
+    static let (large, bubble, composer): (CGFloat, CGFloat, CGFloat) = (16, 20, 24)
   }
-  static let transcriptWidth: CGFloat = 736
-  static let inboxWidth: CGFloat = 880
+  static let (transcriptWidth, inboxWidth): (CGFloat, CGFloat) = (736, 880)
   static let userMessageWidth: CGFloat = 516
   enum Typography {
     static let proseSize: CGFloat = platformValue(mac: 15, ios: 17)
@@ -107,13 +96,9 @@ enum Theme {
     static let target: CGFloat = platformValue(mac: 28, ios: 44)
     static let send: CGFloat = platformValue(mac: 34, ios: 44)
     static let sidebarRow: CGFloat = platformValue(mac: 32, ios: 44)
-    static let compactModelWidth: CGFloat = 130
-    static let modelWidth: CGFloat = 220
-    static let serverNameWidth: CGFloat = 130
-    static let icon: CGFloat = 16
-    static let mascot: CGFloat = 44
-    static let dockHeight: CGFloat = 320
-    static let compactDockHeight: CGFloat = 240
+    static let (compactModelWidth, modelWidth): (CGFloat, CGFloat) = (130, 220)
+    static let (serverNameWidth, icon, mascot): (CGFloat, CGFloat, CGFloat) = (130, 16, 44)
+    static let (dockHeight, compactDockHeight): (CGFloat, CGFloat) = (320, 240)
   }
   enum Motion {
     static let disabledKey = "OmnigentDisableAnimations"
@@ -123,8 +108,7 @@ enum Theme {
   }
   enum Timing {
     static var scale: Double = 1
-    static let pauseBegan = Notification.Name("OmnigentPauseBegan")
-    static let secondsKey = "seconds"
+    static let (pauseBegan, secondsKey) = (Notification.Name("OmnigentPauseBegan"), "seconds")
     private static let reportsPauses = UserDefaults.standard.bool(forKey: "OmnigentReportsPauses")
     static func pause(_ duration: Duration) -> Duration {
       let scaled = scale == 1 ? duration : duration * max(0, scale)
@@ -139,20 +123,12 @@ enum Theme {
   }
   static var codeFont: NativeFont { CodeTypography.shared.nativeFont(size: 12) }
   static var codeBackground: NativeColor { NativeColor.secondaryText.applyingOpacity(0.1) }
-  static let accent = ThemeColor.accent
-  static let brandAccent = ThemeColor.attention
-  static let userBubble = ThemeColor.userBubble
-  static let running = ThemeColor.running
-  static let attention = ThemeColor.attention
-  static let warning = ThemeColor.warning
-  static let success = ThemeColor.success
-  static let info = ThemeColor.info
-  static let failure = ThemeColor.failure
-  static let unread = ThemeColor.info
-  static let selection = ThemeColor.rowSelection
-  static let focus = ThemeColor.focus
-  static let link = ThemeColor.link
-  static let secondary = ThemeColor.secondary
+  static let (accent, brandAccent) = (ThemeColor.accent, ThemeColor.attention)
+  static let (userBubble, running) = (ThemeColor.userBubble, ThemeColor.running)
+  static let (attention, warning) = (ThemeColor.attention, ThemeColor.warning)
+  static let (success, info, failure) = (ThemeColor.success, ThemeColor.info, ThemeColor.failure)
+  static let (unread, selection) = (ThemeColor.info, ThemeColor.rowSelection)
+  static let (focus, link, secondary) = (ThemeColor.focus, ThemeColor.link, ThemeColor.secondary)
   static let mutedText = ThemeColor.mutedText
   static func lineCount(_ text: String, upTo limit: Int = .max) -> Int {
     guard limit > 1 else { return 1 }
@@ -401,8 +377,7 @@ nonisolated struct TypeRamp: Hashable, Sendable {
   var usesBoldText = false
   var usesCompactLeading = false
   private static let headingScales: [CGFloat] = [1.65, 1.4, 1.2, 1.05, 1, 1]
-  static let codeScale: CGFloat = 0.875
-  static let paragraphSpacing: CGFloat = 16
+  static let (codeScale, paragraphSpacing): (CGFloat, CGFloat) = (0.875, 16)
   static let listSpacing: CGFloat = 4
   static let grid: CGFloat = platformValue(mac: 2, ios: 4)
   static let defaultBody: CGFloat = platformValue(mac: 14, ios: 17)
@@ -485,9 +460,9 @@ struct PoweredByFooter {
 nonisolated enum GlassStyle {
   static let denseContent = 0.25
   static func tintOpacity(increased: Bool) -> Double { increased ? 0.85 : 0.4 }
-  static func contrastBackgrounds(
-    canvas: SRGB, surface: SRGB, foreground: SRGB, increased: Bool
-  ) -> [SRGB] {
+  static func contrastBackgrounds(canvas: SRGB, surface: SRGB, foreground: SRGB, increased: Bool)
+    -> [SRGB]
+  {
     let opacity = tintOpacity(increased: increased)
     return [canvas, canvas.mixed(with: foreground, by: denseContent)].map {
       $0.mixed(with: surface, by: opacity)
@@ -532,8 +507,6 @@ public final class ThemeBackdrop: NativeLayoutView {
     configureFlexibleSizing()
     configure(style, in: context, radius: radius)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   public override func arrange(in rect: CGRect) { resize() }
   private func configureBackground(_ next: Appearance, in context: NativeViewContext) {
     let palette = next.palette
@@ -572,57 +545,55 @@ public final class ThemeBackdrop: NativeLayoutView {
       solid: context.accessibilityReduceTransparency, flat: context.flattensGlass, radius: radius)
     guard next != last else { return }
     last = next
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    defer { CATransaction.commit() }
-    material?.removeFromSuperview()
-    gradient?.removeFromSuperlayer()
-    (material, gradient) = (nil, nil)
-    (
-      background.cornerRadius, background.cornerCurve, background.masksToBounds,
-      background.borderWidth, background.backgroundColor
-    ) = (radius, .continuous, true, 0, nil)
-    switch style {
-    case .bar, .canvas, .sidebar: configureBackground(next, in: context)
-    case .card(let tint, let stroke):
-      let color = ThemeColor.surface.resolve(in: context)
-      background.backgroundColor =
-        tint.map {
-          SRGB(color).mixed(with: SRGB($0.resolve(in: context)), by: next.solid ? 0.04 : 0.05).color
-            .cgColor
-        } ?? color.cgColor
-      background.borderColor = (stroke ?? .border).resolve(in: context).cgColor
-      background.borderWidth = next.contrast ? 1.5 : 0.5
-    case .glass(let interactive):
-      let color = ThemeColor.surface.resolve(in: context)
-      if next.solid {
-        background.backgroundColor = color.cgColor
-      } else {
-        let tint = color.applyingOpacity(GlassStyle.tintOpacity(increased: next.contrast))
-        let view = Self.makeGlassView(next, tint: tint, interactive: interactive)
-        (background.masksToBounds, material) = (next.flat, view)
-        addSubview(view)
-      }
-      if next.contrast || next.flat || next.solid {
-        background.borderColor = ThemeColor.border.resolve(in: context).cgColor
+    withoutLayerAnimations {
+      material?.removeFromSuperview()
+      gradient?.removeFromSuperlayer()
+      (material, gradient) = (nil, nil)
+      (
+        background.cornerRadius, background.cornerCurve, background.masksToBounds,
+        background.borderWidth, background.backgroundColor
+      ) = (radius, .continuous, true, 0, nil)
+      switch style {
+      case .bar, .canvas, .sidebar: configureBackground(next, in: context)
+      case .card(let tint, let stroke):
+        let color = ThemeColor.surface.resolve(in: context)
+        background.backgroundColor =
+          tint.map {
+            SRGB(color).mixed(with: SRGB($0.resolve(in: context)), by: next.solid ? 0.04 : 0.05)
+              .color.cgColor
+          } ?? color.cgColor
+        background.borderColor = (stroke ?? .border).resolve(in: context).cgColor
         background.borderWidth = next.contrast ? 1.5 : 0.5
+      case .glass(let interactive):
+        let color = ThemeColor.surface.resolve(in: context)
+        if next.solid {
+          background.backgroundColor = color.cgColor
+        } else {
+          let tint = color.applyingOpacity(GlassStyle.tintOpacity(increased: next.contrast))
+          let view = Self.makeGlassView(next, tint: tint, interactive: interactive)
+          (background.masksToBounds, material) = (next.flat, view)
+          addSubview(view)
+        }
+        if next.contrast || next.flat || next.solid {
+          background.borderColor = ThemeColor.border.resolve(in: context).cgColor
+          background.borderWidth = next.contrast ? 1.5 : 0.5
+        }
       }
+      resize()
     }
-    resize()
   }
   private func resize() {
     material?.frame = bounds
     guard let gradient else { return }
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    defer { CATransaction.commit() }
-    if gradient.type == .radial {
-      let radius = max(bounds.width, bounds.height) * 0.56
-      gradient.frame = CGRect(
-        x: bounds.midX - radius, y: bounds.height * 0.46 - radius,
-        width: 2 * radius, height: 2 * radius)
-    } else {
-      gradient.frame = bounds
+    withoutLayerAnimations {
+      if gradient.type == .radial {
+        let radius = max(bounds.width, bounds.height) * 0.56
+        gradient.frame = CGRect(
+          x: bounds.midX - radius, y: bounds.height * 0.46 - radius, width: 2 * radius,
+          height: 2 * radius)
+      } else {
+        gradient.frame = bounds
+      }
     }
   }
 }
@@ -634,8 +605,6 @@ final class SidewaysScrollView: NativeLayoutView {
     super.init(frame: .zero)
     addSubview(content)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let natural = document.contentSizeThatFits()
     let width = limit.width ?? natural.width
@@ -678,19 +647,10 @@ extension NativeView {
   }
 }
 #if DEBUG
-  @MainActor
-  enum RenderTally {
+  @MainActor enum RenderTally {
     private static var isRecording = false
     private static var counts: [String: Int] = [:]
     static func count(_ name: String) { if isRecording { counts[name, default: 0] += 1 } }
-    static func recordingAsync(_ update: @MainActor () async throws -> Void) async rethrows
-      -> [String: Int]
-    {
-      (counts, isRecording) = ([:], true)
-      defer { isRecording = false }
-      try await update()
-      return counts
-    }
     static func recording(_ update: () -> Void) -> [String: Int] {
       (counts, isRecording) = ([:], true)
       defer { isRecording = false }
@@ -787,8 +747,7 @@ nonisolated enum LayoutTally {
   extension SidewaysScrollView {
     fileprivate static func legacyScrollerHeight(overflows: Bool) -> CGFloat { 0 }
     fileprivate static func makeHorizontalScrollPane(_ document: NativeView) -> NativeScrollPane {
-      NativeScrollPane(
-        content: document, axis: .horizontal, scrollView: UIScrollView(frame: .zero))
+      NativeScrollPane(content: document, axis: .horizontal, scrollView: UIScrollView(frame: .zero))
     }
   }
 #endif

@@ -77,8 +77,7 @@ public struct SettingsRowRequest: Equatable, Sendable {
       let next = context.requestedSettingsRow.flatMap { $0.anchor == anchor ? $0 : nil }
       if request != next {
         scheduled?.cancel()
-        scheduled = nil
-        request = next
+        (scheduled, request) = (nil, next)
       }
       (found, enabled) = (context.foundSettingsRow, context.isEnabled)
       revealIfMounted()

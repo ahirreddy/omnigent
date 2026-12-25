@@ -5,50 +5,35 @@ use url::Url;
 use super::policy::is_identifier;
 use super::session_resource_url;
 use crate::http::{HttpHeader, HttpRequest, HttpResponse};
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{pub_enums, pub_structs, table};
 
 /// Largest attachment previewed natively.
 pub const MAX_PREVIEW_BYTES: usize = 10 * 1024 * 1024;
 
 /// Media types that may be previewed, with the fixed extension used for the local copy.
-pub const PREVIEW_EXTENSIONS: &[(&str, &str)] = &[
-    ("application/pdf", "pdf"),
-    ("text/plain", "txt"),
-    ("application/json", "json"),
-    ("text/markdown", "txt"),
-    ("text/csv", "csv"),
-    ("image/png", "png"),
-    ("image/jpeg", "jpg"),
-    ("image/gif", "gif"),
-    ("image/webp", "webp"),
-    ("image/heic", "heic"),
-    ("image/tiff", "tiff"),
-    ("audio/mpeg", "mp3"),
-    ("audio/wav", "wav"),
-    ("audio/x-wav", "wav"),
-    ("audio/mp4", "m4a"),
-    ("video/mp4", "mp4"),
-    ("video/quicktime", "mov"),
-];
+pub const PREVIEW_EXTENSIONS: &[(&str, &str)] = &table! {
+    ("application/pdf", "pdf"), ("text/plain", "txt"), ("application/json", "json"),
+    ("text/markdown", "txt"), ("text/csv", "csv"), ("image/png", "png"), ("image/jpeg", "jpg"),
+    ("image/gif", "gif"), ("image/webp", "webp"), ("image/heic", "heic"), ("image/tiff", "tiff"),
+    ("audio/mpeg", "mp3"), ("audio/wav", "wav"), ("audio/x-wav", "wav"), ("audio/mp4", "m4a"),
+    ("video/mp4", "mp4"), ("video/quicktime", "mov")
+};
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AttachmentPreview => "A previewable attachment." {
-        pub data: Vec<u8> => "The exact bytes the server returned.",
-        pub file_extension: &'static str => "Safe extension for the media type, from [`PREVIEW_EXTENSIONS`].",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AttachmentPreview { pub data: Vec<u8>, pub file_extension: &'static str }
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum PreviewError => "Why an attachment cannot be previewed." {
-        #[error("this attachment is not a file of this session")] NotASessionFile => "The reference is not a file of this session on the connected server. Nothing was sent.",
-        #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String => "The rejected value." } => "A session or file id is not an identifier. Nothing was sent.",
-        #[error("the server redirected the attachment request (HTTP {status})")] RedirectNotAllowed { status: u16 => "The 3xx status." } => "The server redirected; redirects are never followed.",
-        #[error("not signed in")] Unauthorized => "HTTP 401. The caller must drop the connection and ask for sign-in again.",
-        #[error("not allowed to read this attachment")] Forbidden => "HTTP 403.",
-        #[error("attachment request failed with HTTP {status}")] HttpStatus { status: u16 => "The status." } => "Any other non-200 status.",
-        #[error("this file type cannot be safely previewed here; open it in the web app")] UnsupportedMedia { content_type: Option<String> => "The `Content-Type` as received, if any." } => "The media type is missing, active content, or not in [`PREVIEW_EXTENSIONS`].",
-        #[error("this file exceeds the 10 MB native preview limit; open it in the web app")] TooLarge => "The advertised or actual size exceeds [`MAX_PREVIEW_BYTES`].",
-        #[error("malformed Content-Length {value:?}")] MalformedContentLength { value: String => "The header value." } => "`Content-Length` is not a number.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum PreviewError {
+        #[error("this attachment is not a file of this session")] NotASessionFile,
+        #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String },
+        #[error("the server redirected the attachment request (HTTP {status})")] RedirectNotAllowed { status: u16 },
+        #[error("not signed in")] Unauthorized,
+        #[error("not allowed to read this attachment")] Forbidden,
+        #[error("attachment request failed with HTTP {status}")] HttpStatus { status: u16 },
+        #[error("this file type cannot be safely previewed here; open it in the web app")] UnsupportedMedia { content_type: Option<String> },
+        #[error("this file exceeds the 10 MB native preview limit; open it in the web app")] TooLarge,
+        #[error("malformed Content-Length {value:?}")] MalformedContentLength { value: String },
     }
 }
 
@@ -234,6 +219,7 @@ pub(crate) fn declared_size_exceeds(
 mod tests {
     use super::*;
     use crate::attachments::tests::{fixture_json, fixture_lines, with_port};
+    use crate::testing::{chk, eqs};
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
     use serde_json::Value;
@@ -244,13 +230,12 @@ mod tests {
         Url::parse("http://127.0.0.1:6767").unwrap()
     }
     fn resp(status: u16, headers: &[(&str, &str)], body: Vec<u8>) -> HttpResponse {
-        let headers = headers
-            .iter()
-            .map(|(n, v)| HttpHeader::new(*n, *v))
-            .collect();
         HttpResponse {
             status,
-            headers,
+            headers: headers
+                .iter()
+                .map(|(n, v)| HttpHeader::new(*n, *v))
+                .collect(),
             body,
         }
     }
@@ -265,16 +250,17 @@ mod tests {
                 env.get("response_generated").map_or_else(
                     || s(&env["response"]).as_bytes().to_vec(),
                     |g| {
-                        let len = usize::try_from(g["length"].as_u64().unwrap()).unwrap();
-                        vec![s(&g["fill"]).as_bytes()[0]; len]
+                        vec![
+                            s(&g["fill"]).as_bytes()[0];
+                            usize::try_from(g["length"].as_u64().unwrap()).unwrap()
+                        ]
                     },
                 )
             },
             |b64| STANDARD.decode(s(b64)).unwrap(),
         );
-        let status = u16::try_from(env["status"].as_u64().unwrap()).unwrap();
         HttpResponse {
-            status,
+            status: u16::try_from(env["status"].as_u64().unwrap()).unwrap(),
             headers,
             body,
         }
@@ -282,32 +268,49 @@ mod tests {
 
     #[test]
     fn reference_resolution_enforces_session_origin_and_org() {
-        let f1 = "LocalAttachment--ReferenceResolutionAcceptsOnlyExactSessionResources.json";
-        let fix = fixture_json(f1);
-        let base = Url::parse(s(&fix["base_url"])).unwrap();
-        let def = s(&fix["session_id"]);
+        let fix = fixture_json(
+            "LocalAttachment--ReferenceResolutionAcceptsOnlyExactSessionResources.json",
+        );
+        let (base, def) = (
+            Url::parse(s(&fix["base_url"])).unwrap(),
+            s(&fix["session_id"]),
+        );
         for c in fix["cases"].as_array().unwrap() {
-            let sid = c["session_id"].as_str().unwrap_or(def);
-            let got = attachment_file_id(&base, None, c["reference"].as_str(), sid);
-            assert_eq!(got.as_deref(), c["expected_file_id"].as_str());
+            assert_eq!(
+                attachment_file_id(
+                    &base,
+                    None,
+                    c["reference"].as_str(),
+                    c["session_id"].as_str().unwrap_or(def)
+                )
+                .as_deref(),
+                c["expected_file_id"].as_str()
+            );
         }
         let p80 = Some("http://127.0.0.1:80/v1/sessions/fixture/resources/files/f/content");
-        assert_eq!(attachment_file_id(&local(), None, p80, "fixture"), None);
-        let b80 = Url::parse("http://127.0.0.1").unwrap();
-        assert_eq!(
-            attachment_file_id(&b80, None, p80, "fixture").as_deref(),
-            Some("f")
+        eqs! {
+            attachment_file_id(&local(), None, p80, "fixture") => None;
+            attachment_file_id(&Url::parse("http://127.0.0.1").unwrap(), None, p80, "fixture").as_deref() => Some("f");
+        }
+        let org_fix = fixture_json(
+            "DatabricksRouting--AttachmentReferencesResolveWithScopeQueryAndRejectDifferentOrg.json",
         );
-        let f2 = "DatabricksRouting--AttachmentReferencesResolveWithScopeQueryAndRejectDifferentOrg.json";
-        let org_fix = fixture_json(f2);
-        let root = with_port(s(&org_fix["server_root"]), "8443");
-        let ob = Url::parse(&format!("{root}?o=123")).unwrap();
-        let (org, sid) = (org_fix["org_id"].as_str(), s(&org_fix["session_id"]));
-        let exp = org_fix["expected_file_id"].as_str();
+        let ob = Url::parse(&format!(
+            "{}?o=123",
+            with_port(s(&org_fix["server_root"]), "8443")
+        ))
+        .unwrap();
+        let (org, sid, exp) = (
+            org_fix["org_id"].as_str(),
+            s(&org_fix["session_id"]),
+            org_fix["expected_file_id"].as_str(),
+        );
         for (key, want) in [("accepted", exp), ("rejected", None)] {
             for item in org_fix[key].as_array().unwrap() {
-                let r = with_port(s(item), "8443");
-                assert_eq!(attachment_file_id(&ob, org, Some(&r), sid).as_deref(), want);
+                assert_eq!(
+                    attachment_file_id(&ob, org, Some(&with_port(s(item), "8443")), sid).as_deref(),
+                    want
+                );
             }
         }
     }
@@ -317,28 +320,26 @@ mod tests {
         use PreviewError as E;
         let dec = preview_from_response;
         let req = preview_request(&local(), "fixture", "file_1").unwrap();
-        assert_eq!(req.method, "GET");
-        assert_eq!(req.headers, [HttpHeader::new("Accept", "*/*")]);
-        let bad = preview_request(&local(), "../other", "f").unwrap_err();
-        assert!(matches!(bad, E::InvalidIdentifier { .. }));
-        let f1 = "LocalAttachment--ExplicitFetchUsesSessionResourceGETAndPreservesBytesWithoutCredentials.json";
-        let img = dec(env_resp(&fixture_json(f1))).unwrap();
-        assert_eq!(img.file_extension, "png");
-        assert_eq!(img.data, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
-        let f2 = "LocalAttachment--SupportedMIMETypesHaveFixedSafeExtensions--mime-table.json";
-        let mime = fixture_json(f2);
+        let img = dec(env_resp(&fixture_json("LocalAttachment--ExplicitFetchUsesSessionResourceGETAndPreservesBytesWithoutCredentials.json"))).unwrap();
+        let mime = fixture_json(
+            "LocalAttachment--SupportedMIMETypesHaveFixedSafeExtensions--mime-table.json",
+        );
         let body = s(&mime["response_text"]).as_bytes();
         for c in mime["cases"].as_array().unwrap() {
-            let ct = s(&c["content_type"]);
-            let got = dec(resp(200, &[("Content-Type", ct)], body.to_vec())).unwrap();
-            assert_eq!(got.file_extension, s(&c["expected_extension"]));
+            assert_eq!(
+                dec(resp(
+                    200,
+                    &[("Content-Type", s(&c["content_type"]))],
+                    body.to_vec()
+                ))
+                .unwrap()
+                .file_extension,
+                s(&c["expected_extension"])
+            );
         }
-        let f3 = "LocalAttachment--UnsupportedActiveOrUnknownMIMEIsRejected.jsonl";
-        for env in fixture_lines(f3) {
-            assert!(matches!(
-                dec(env_resp(&env)),
-                Err(E::UnsupportedMedia { .. })
-            ));
+        for env in fixture_lines("LocalAttachment--UnsupportedActiveOrUnknownMIMEIsRejected.jsonl")
+        {
+            chk! { dec(env_resp(&env)) => Err(E::UnsupportedMedia { .. }); }
         }
         for name in [
             "LocalAttachment--AdvertisedContentLengthOverLimitIsRejected.json",
@@ -353,20 +354,19 @@ mod tests {
                 b,
             ))
         };
-        assert_eq!(cl("1", vec![b'A'; MAX_PREVIEW_BYTES + 1]), Err(E::TooLarge));
-        assert!(matches!(
-            cl("ten", Vec::new()),
-            Err(E::MalformedContentLength { .. })
-        ));
-        let f4 =
-            "LocalAttachment--RedirectsDifferentResponseOriginsAndHTTPFailuresAreExplicit.jsonl";
-        let errs: Vec<_> = fixture_lines(f4)
-            .iter()
-            .filter(|e| e.get("response_url").is_none())
-            .map(|e| dec(env_resp(e)).unwrap_err())
-            .collect();
-        let r302 = E::RedirectNotAllowed { status: 302 };
-        let (h404, h500) = (E::HttpStatus { status: 404 }, E::HttpStatus { status: 500 });
-        assert_eq!(errs, [r302, E::Unauthorized, E::Forbidden, h404, h500]);
+        let errs: Vec<_> = fixture_lines(
+            "LocalAttachment--RedirectsDifferentResponseOriginsAndHTTPFailuresAreExplicit.jsonl",
+        )
+        .iter()
+        .filter(|e| e.get("response_url").is_none())
+        .map(|e| dec(env_resp(e)).unwrap_err())
+        .collect();
+        chk! { preview_request(&local(), "../other", "f") => Err(E::InvalidIdentifier { .. }); cl("ten", Vec::new()) => Err(E::MalformedContentLength { .. }); }
+        eqs! {
+            (req.method.as_str(), req.headers.as_slice()) => ("GET", &[HttpHeader::new("Accept", "*/*")][..]);
+            (img.file_extension, img.data.as_slice()) => ("png", &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a][..]);
+            cl("1", vec![b'A'; MAX_PREVIEW_BYTES + 1]) => Err(E::TooLarge);
+            errs => [E::RedirectNotAllowed { status: 302 }, E::Unauthorized, E::Forbidden, E::HttpStatus { status: 404 }, E::HttpStatus { status: 500 }];
+        }
     }
 }

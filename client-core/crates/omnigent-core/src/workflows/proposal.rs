@@ -5,11 +5,13 @@ use crate::macros::{pub_enums, pub_structs};
 use crate::session_journal::{JournalEntry, PlanStep, current_plan};
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SourcePosition => "Where the description's source proposal sits in the planning chat's journal." {
-        Unknown => "The server hasn't placed it yet; no description is offered meanwhile.",
-        Elsewhere => "It came from another planning chat.",
-        At(#[cfg_attr(feature = "uniffi", uniffi(name = "position"))] i64) => "Its position.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SourcePosition { Unknown, Elsewhere, At(#[cfg_attr(feature = "uniffi", uniffi(name = "position"))] i64) }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum DescriptionEdit { Blank, KeepCurrent, UseProposed, Write(#[cfg_attr(feature = "uniffi", uniffi(name = "description"))] String) }
+}
+
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PlanProposal { pub entry_id: String, pub steps: Vec<PlanStep>, pub proposed_description: Option<String>, pub new_description: Option<String>, pub has_changes: bool }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct DescriptionWrite { pub description: String, pub expected_description: String, pub description_source: String }
 }
 
 /// The entry id to place with [`SourcePosition`], when the description has a source the read journal doesn't hold.
@@ -21,16 +23,6 @@ pub fn description_source_to_place(
 ) -> Option<String> {
     let source = workflow.description_source.as_ref()?;
     (!entries.iter().any(|entry| &entry.id == source)).then(|| source.clone())
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PlanProposal => "The planning chat's latest proposal for a workflow." {
-        pub entry_id: String => "The plan entry.",
-        pub steps: Vec<PlanStep> => "Its steps.",
-        pub proposed_description: Option<String> => "Its description, when it is newer than the one the workflow's description came from.",
-        pub new_description: Option<String> => "A different description that Save plan offers to apply; `None` keeps the current one.",
-        pub has_changes: bool => "Save plan changes the workflow.",
-    }
 }
 
 fn step_signature(steps: &[PlanStep]) -> Vec<(&str, &str, Option<&str>, &[String])> {
@@ -89,14 +81,6 @@ pub fn plan_proposal(
     })
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct DescriptionWrite => "A description written with a plan, applied only while the stored one is still `expected`." {
-        pub description: String => "The description to store.",
-        pub expected_description: String => "The description the page showed.",
-        pub description_source: String => "The proposal it was saved from or kept over.",
-    }
-}
-
 /// What Save plan writes: the proposal's steps and, with a proposed description, the one the user chose.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -116,15 +100,6 @@ pub fn plan_save_description(
         expected_description: workflow.workflow.description.clone(),
         description_source: proposal.entry_id.clone(),
     })
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum DescriptionEdit => "What Save does with an edited description." {
-        Blank => "It is blank; a workflow needs a description.",
-        KeepCurrent => "It is the current wording, unedited: keep it, and keep it for Save plan.",
-        UseProposed => "It is the proposal's wording, unedited: Save plan applies it.",
-        Write(#[cfg_attr(feature = "uniffi", uniffi(name = "description"))] String) => "Store this description.",
-    }
 }
 
 /// What saving `draft` does while the workflow says `current` and a proposal offers `proposed`.

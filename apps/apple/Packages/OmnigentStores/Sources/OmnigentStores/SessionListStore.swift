@@ -35,7 +35,13 @@ public import OmnigentCoreFFI
   public var searchText = "" { didSet { if searchText != oldValue { queryChanged() } } }
   /// Which sessions show. The list holds archived sessions only while they show, as the web's.
   public var filter: SessionFilter = .all {
-    didSet { if filter != oldValue { filterChanged(from: oldValue) } }
+    didSet {
+      guard filter != oldValue else { return }
+      if (filter == .archived) != (oldValue == .archived) {
+        core?.setSidebarShowsArchived(shown: filter == .archived)
+      }
+      queryChanged()
+    }
   }
   /// Counts the changes that can move a row in a list of the sessions.
   public private(set) var placementRevision = 0
@@ -74,7 +80,14 @@ public import OmnigentCoreFFI
   @ObservationIgnored var hostReads = SessionListHostReads()
   /// Sessions whose composer holds an unsent draft.
   public internal(set) var draftSessionIDs: Set<String> = [] {
-    didSet { if draftSessionIDs != oldValue { draftsChanged(from: oldValue) } }
+    didSet {
+      guard draftSessionIDs != oldValue else { return }
+      var changed = ChangedSessions()
+      let ids = draftSessionIDs.symmetricDifference(oldValue)
+      changed.marks = ids.map { \.[draftOf: $0] }
+      changed.notifying(self, registrar: _$observationRegistrar) {}
+      tellFollowers { $0.sessionDraftsChanged(self, ids: ids) }
+    }
   }
   private var serverSessions: [String: SessionSummary] = [:]
   private var expectations: [String: (status: SessionListStatus, token: UInt64)] = [:]
@@ -152,19 +165,19 @@ public import OmnigentCoreFFI
       refresh(Set(ids))
     }
   }
-  private func shownRow(_ sessionID: String) -> SessionSummary? {
-    guard var session = serverSessions[sessionID] else { return nil }
-    guard let expectation = expectations[sessionID] else { return session }
-    session.status = expectation.status
-    if expectation.status != .needsResponse { session.pendingRequests = 0 }
-    return session
-  }
   private func refresh(_ ids: Set<String>, resetting: Bool = false) {
     var (rows, removed, changed, moves): ([SessionSummary], [String], ChangedSessions, Bool) = (
       [], [], ChangedSessions(), false
     )
     for id in ids {
-      let (row, previous) = (shownRow(id), sessionsByID[id])
+      let row: SessionSummary? = serverSessions[id].map {
+        guard let expectation = expectations[id] else { return $0 }
+        var copy = $0
+        copy.status = expectation.status
+        if expectation.status != .needsResponse { copy.pendingRequests = 0 }
+        return copy
+      }
+      let previous = sessionsByID[id]
       guard row != previous else { continue }
       changed.record(id, from: previous, to: row)
       if row?.placement != previous?.placement { moves = true }
@@ -186,26 +199,23 @@ public import OmnigentCoreFFI
       }
       setAttention(change.attention)
     }
-    replace(rows, keptBy: change)
-    settle(change, moves: moves)
-  }
-  private func replace(_ rows: [SessionSummary], keptBy change: SessionIndexChange) {
     if change.visible == nil {
-      let shown = rows.compactMap { row in visiblePositions[row.id].map { ($0, row) } }
-      if !shown.isEmpty {
-        withMutation(keyPath: \.visible) {
-          for (position, row) in shown { _visible[position] = row }
-        }
+      replaceRows(rows, in: \.visible, into: &_visible) { visiblePositions[$0] }
+    }
+    if change.needsResponse == nil {
+      replaceRows(rows, in: \.needsResponse, into: &_needsResponse) { id in
+        needsResponse.firstIndex { $0.id == id }
       }
     }
-    guard change.needsResponse == nil else { return }
-    let needing = rows.compactMap { row in
-      needsResponse.firstIndex { $0.id == row.id }.map { ($0, row) }
-    }
-    guard !needing.isEmpty else { return }
-    withMutation(keyPath: \.needsResponse) {
-      for (position, row) in needing { _needsResponse[position] = row }
-    }
+    settle(change, moves: moves)
+  }
+  private func replaceRows(
+    _ rows: [SessionSummary], in keyPath: KeyPath<SessionListStore, [SessionSummary]>,
+    into storage: inout [SessionSummary], position: (String) -> Int?
+  ) {
+    let matches = rows.compactMap { row in position(row.id).map { ($0, row) } }
+    guard !matches.isEmpty else { return }
+    withMutation(keyPath: keyPath) { for (index, row) in matches { storage[index] = row } }
   }
   private func setAttention(_ changes: [SessionAttentionChange]) {
     guard !changes.isEmpty else { return }
@@ -221,19 +231,17 @@ public import OmnigentCoreFFI
       setIfChanged(on: self, \.hasSeveralVisible, to: visible.count > 1)
     }
     if let ids = change.needsResponse { needsResponse = ids.compactMap { sessionsByID[$0] } }
-    updateTotals(change.totals)
+    if change.totals != _attentionTotals {
+      let fields: [KeyPath<AttentionTotals, UInt32>] = [
+        \.sessionsNeedingYou, \.requests, \.working, \.failed, \.unread,
+      ]
+      let changed = fields.filter { _attentionTotals[keyPath: $0] != change.totals[keyPath: $0] }
+      for field in changed { _$observationRegistrar.willSet(self, keyPath: \.[total: field]) }
+      attentionTotals = change.totals
+      for field in changed { _$observationRegistrar.didSet(self, keyPath: \.[total: field]) }
+    }
     if change.visible != nil || moves { placementRevision += 1 }
     tellFollowers { $0.sessionListChanged(self) }
-  }
-  private func updateTotals(_ totals: AttentionTotals) {
-    guard totals != _attentionTotals else { return }
-    let fields: [KeyPath<AttentionTotals, UInt32>] = [
-      \.sessionsNeedingYou, \.requests, \.working, \.failed, \.unread,
-    ]
-    let changed = fields.filter { _attentionTotals[keyPath: $0] != totals[keyPath: $0] }
-    for field in changed { _$observationRegistrar.willSet(self, keyPath: \.[total: field]) }
-    attentionTotals = totals
-    for field in changed { _$observationRegistrar.didSet(self, keyPath: \.[total: field]) }
   }
   private func unreadChanged(from previous: Set<String>) {
     let change = index.setUnread(unreadIds: Array(unreadIDs))
@@ -242,13 +250,6 @@ public import OmnigentCoreFFI
     changed.marks = unreadIDs.symmetricDifference(previous).map { \.[unreadOf: $0] }
     changed.notifying(self, registrar: _$observationRegistrar) { setAttention(change.attention) }
     settle(change)
-  }
-  private func draftsChanged(from previous: Set<String>) {
-    var changed = ChangedSessions()
-    let ids = draftSessionIDs.symmetricDifference(previous)
-    changed.marks = ids.map { \.[draftOf: $0] }
-    changed.notifying(self, registrar: _$observationRegistrar) {}
-    tellFollowers { $0.sessionDraftsChanged(self, ids: ids) }
   }
   private func queryChanged() { settle(index.setQuery(text: searchText, filter: filter)) }
   func loaded() { (loadRevision, isLoaded, lastError) = (loadRevision &+ 1, true, nil) }
@@ -282,12 +283,6 @@ public import OmnigentCoreFFI
     if lastError?.isConnectivityProblem == true { lastError = nil }
     if projectsError?.isConnectivityProblem == true { projectsError = nil }
     if hostsError?.isConnectivityProblem == true { hostsError = nil }
-  }
-  private func filterChanged(from previous: SessionFilter) {
-    if (filter == .archived) != (previous == .archived) {
-      core?.setSidebarShowsArchived(shown: filter == .archived)
-    }
-    queryChanged()
   }
   /// Re-reads the hosts and where a session on each runs.
   @discardableResult public func loadHosts(serverURL: String) async -> [CreationHost] {
@@ -401,18 +396,15 @@ public import OmnigentCoreFFI
     { for id in membership { archivedByID[id] = rows[id]?.isArchived } }
     func notifying(_ list: SessionListStore, registrar: ObservationRegistrar, _ change: () -> Void)
     {
-      let summaryKeys: [KeyPath<SessionListStore, SessionSummary?>] =
-        summaries.map { \.[summaryOf: $0] } + withoutActivity.map { \.[withoutActivityOf: $0] }
-      let attentionKeys: [KeyPath<SessionListStore, SessionAttention?>] = attention.map {
-        \.[attentionOf: $0]
+      func emit<Value>(_ keys: [KeyPath<SessionListStore, Value>], _ body: () -> Void) {
+        for key in keys { registrar.willSet(list, keyPath: key) }
+        body()
+        for key in keys { registrar.didSet(list, keyPath: key) }
       }
-      for keyPath in summaryKeys { registrar.willSet(list, keyPath: keyPath) }
-      for keyPath in attentionKeys { registrar.willSet(list, keyPath: keyPath) }
-      for keyPath in marks { registrar.willSet(list, keyPath: keyPath) }
-      change()
-      for keyPath in summaryKeys { registrar.didSet(list, keyPath: keyPath) }
-      for keyPath in attentionKeys { registrar.didSet(list, keyPath: keyPath) }
-      for keyPath in marks { registrar.didSet(list, keyPath: keyPath) }
+      emit(summaries.map { \.[summaryOf: $0] } + withoutActivity.map { \.[withoutActivityOf: $0] })
+      {
+        emit(attention.map { \.[attentionOf: $0] }) { emit(marks, change) }
+      }
     }
   }
   /// Tells `follower` after each change.
@@ -797,12 +789,16 @@ extension SessionSummary {
     (summary.title, summary.status, summary.pendingRequests, summary.pendingMirrors) = (
       "", .idle, 0, []
     )
-    (summary.backgroundWorkRunning, summary.blockedOn, summary.failureMessage) = (false, nil, nil)
-    (summary.canStop, summary.goalObservation) = (false, nil)
-    summary.configuration?.hostOnline = nil
-    summary.configuration?.runnerOnline = nil
-    summary.configuration?.runnerBound = nil
-    summary.configuration?.hostResumable = nil
+    (summary.backgroundWorkRunning, summary.blockedOn, summary.failureMessage, summary.canStop) = (
+      false, nil, nil, false
+    )
+    summary.goalObservation = nil
+    if var config = summary.configuration {
+      (config.hostOnline, config.runnerOnline, config.runnerBound, config.hostResumable) = (
+        nil, nil, nil, nil
+      )
+      summary.configuration = config
+    }
     return summary
   }
   var goalScope: SessionGoalScope {

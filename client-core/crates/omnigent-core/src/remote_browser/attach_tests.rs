@@ -7,7 +7,7 @@ use super::*;
 use crate::client::test_support::json_str;
 use crate::realtime::test_support::FixedJitter;
 use crate::remote_browser::test_support::{fixture_bytes, fixture_json, message_text};
-use crate::testing::{asserts, chk as mchk, eqs, for_cases};
+use crate::testing::{asserts, chk as mchk, dbg_has as chk, dbg_has_all, eqs, for_cases};
 use AttachInput as In;
 use AttachMode as Mode;
 use AttachOutput as Out;
@@ -19,7 +19,6 @@ use TransportError as TE;
 use omnigent_protocol::remote_browser::{MouseButton, Quality, modifiers};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::fmt::Debug;
 struct Harness(RemoteBrowserAttach<FixedJitter>, u64);
 fn parse<T: DeserializeOwned>(raw: &str) -> T {
     serde_json::from_str(raw).unwrap()
@@ -124,12 +123,6 @@ impl Harness {
         self.run(In::TimerFired { token })
     }
 }
-fn chk(val: &impl Debug, wants: &str) {
-    let text = format!("{val:?}");
-    for want in wants.split('|') {
-        assert!(text.contains(want), "got {text}, missing {want}");
-    }
-}
 fn timer(outputs: &[Out], kind: TK) -> Option<(TimerToken, u64)> {
     outputs.iter().find_map(|o| match o {
         Out::ScheduleTimer { token, delay_ms } if token.kind == kind => Some((*token, *delay_ms)),
@@ -159,13 +152,13 @@ fn sent(outputs: &[Out]) -> Vec<Msg> {
         .map(|t| Msg::decode(t).unwrap())
         .collect()
 }
-fn ntc(outputs: &[Out], wants: &str) {
+fn ntc_of(outputs: &[Out]) -> &Out {
     let got: Vec<_> = outputs
         .iter()
         .filter(|o| matches!(o, Out::Notice(_)))
         .collect();
     assert_eq!(got.len(), 1, "got {got:?}");
-    chk(&got[0], wants);
+    got[0]
 }
 fn chrome_sent(outputs: &[Out]) -> Vec<Value> {
     text_sends(outputs).map(json_str).collect()
@@ -196,126 +189,100 @@ fn handshake_frames_and_malformed_recovery() {
     let mut h = Harness::new(Mode::Control, Some("host_1"));
     assert_eq!(h.run(In::SetVisible { visible: false }).len(), 0);
     let started = h.run(In::Start);
-    chk(&started[1], "slice_key: Some(\"host_1\")");
-    chk(
-        &sent(&h.open()),
-        "ClientHello { protocol: 1|mode: Control|visible: false|\"selection\"",
-    );
-    st(&h.host("hello"), "Attached { mode: Control }");
+    let open = sent(&h.open());
+    let hello = h.host("hello");
     for name in ["control_handoff", "viewport", "nav", "cursor", "text_input"] {
         assert!(h.host(name).contains(&Out::TabChanged), "{name}");
     }
-    ntc(&h.host("unknown_type"), "UnknownMessage");
-    ntc(&h.host("error"), "HostError");
-    chk(
-        &sent(&h.run(In::RequestKeyframe {
-            reason: KeyframeReason::Flush,
-        })),
-        "[KeyframeRequest { reason: Flush }]",
-    );
-    ntc(
-        &h.run(In::Resize(Viewport {
-            w: 10,
-            h: 10,
-            dpr: 1.0,
-        })),
-        "BadViewport",
-    );
     let idr = h.frame("h264_idr");
-    chk(&sent(&idr), "[Ack { seq: 1 }]");
-    chk(&idr[1], "stream_id: 7|keyframe: true|format_changed: true");
-    for_cases! { (name, want) in {
-        ("h264_delta", "keyframe: false");
-        ("h264_format_change_idr", "stream_id: 8|format_changed: true");
-        ("extended_header", "stream_id: 8");
-        ("jpeg_still", "Still { kind: Still|jpeg: [255, 216");
-        ("jpeg_thumbnail", "Still { kind: Thumbnail");
-    } { chk(&h.frame(name)[1], want); }}
-    ntc(&h.frame("unknown_kind"), "UnknownMediaKind { kind: 200 }");
-    chk(
-        &sent(&h.frame("invalid_header_len")),
-        "[Ack { seq: 9 }, KeyframeRequest { reason: Gap }]",
-    );
-    ntc(&h.frame("invalid_bad_magic"), "BadMagic");
-    ntc(&h.frame("h264_delta"), "AwaitingKeyframe { stream_id: 7 }");
+    dbg_has_all! {
+        started[1] => "slice_key: Some(\"host_1\")";
+        open => "ClientHello { protocol: 1|mode: Control|visible: false|\"selection\"";
+        state(&hello).unwrap() => "Attached { mode: Control }";
+        ntc_of(&h.host("unknown_type")) => "UnknownMessage";
+        ntc_of(&h.host("error")) => "HostError";
+        sent(&h.run(In::RequestKeyframe { reason: KeyframeReason::Flush })) => "[KeyframeRequest { reason: Flush }]";
+        ntc_of(&h.run(In::Resize(Viewport { w: 10, h: 10, dpr: 1.0 }))) => "BadViewport";
+        sent(&idr) => "[Ack { seq: 1 }]";
+        idr[1] => "stream_id: 7|keyframe: true|format_changed: true";
+        h.frame("h264_delta")[1] => "keyframe: false";
+        h.frame("h264_format_change_idr")[1] => "stream_id: 8|format_changed: true";
+        h.frame("extended_header")[1] => "stream_id: 8";
+        h.frame("jpeg_still")[1] => "Still { kind: Still|jpeg: [255, 216";
+        h.frame("jpeg_thumbnail")[1] => "Still { kind: Thumbnail";
+        ntc_of(&h.frame("unknown_kind")) => "UnknownMediaKind { kind: 200 }";
+        sent(&h.frame("invalid_header_len")) => "[Ack { seq: 9 }, KeyframeRequest { reason: Gap }]";
+        ntc_of(&h.frame("invalid_bad_magic")) => "BadMagic";
+        ntc_of(&h.frame("h264_delta")) => "AwaitingKeyframe { stream_id: 7 }";
+    }
 }
 
 #[test]
 fn control_coalescing_view_gating_and_v1_1_features() {
     let mut h = Harness::opened(Mode::Control);
     h.run(In::TakeControl);
-    chk(&sent(&h.host("hello")), "Control { op: Take }");
+    let took = sent(&h.host("hello"));
     h.host("control_user_this");
-    assert_eq!(
-        sent(&h.run(In::Mouse(mouse(MouseKind::Move, 1.0)))).len(),
-        1
-    );
+    let m1 = sent(&h.run(In::Mouse(mouse(MouseKind::Move, 1.0)))).len();
     h.1 += 4;
-    assert_eq!(
-        sent(&h.run(In::Mouse(mouse(MouseKind::Move, 2.0)))).len(),
-        0
-    );
+    let m2 = sent(&h.run(In::Mouse(mouse(MouseKind::Move, 2.0)))).len();
     h.1 += 2;
     h.run(In::Mouse(mouse(MouseKind::Move, 3.0)));
     let msgs = sent(&h.run(key(false)));
     mchk! { &msgs[0] => Msg::Mouse(e) if (e.x - 3.0).abs() < f64::EPSILON; &msgs[1] => Msg::Key(_); }
-    chk(
-        &sent(&h.run(In::DialogReply(parse(
-            r#"{"id":"d1","accept":true,"text":"ok"}"#,
-        )))),
-        "DialogReply|\"d1\"|accept: true",
-    );
-    ntc(
-        &h.run(In::Mouse(mouse(MouseKind::Move, f64::NAN))),
-        "InvalidInput",
-    );
+    let dlg = sent(&h.run(In::DialogReply(parse(
+        r#"{"id":"d1","accept":true,"text":"ok"}"#,
+    ))));
+    let bad_in = h.run(In::Mouse(mouse(MouseKind::Move, f64::NAN)));
     h.run(In::ReleaseControl);
     h.host("control_agent");
-    ntc(&h.run(key(false)), "NotInControl");
+    let not_ctrl = h.run(key(false));
     let mut view = Harness::opened(Mode::View);
     view.host("hello_view_handoff");
-    ntc(&view.run(In::TakeControl), "ReadOnly");
+    let ro_take = view.run(In::TakeControl);
     let mut v11 = Harness::opened(Mode::Control);
     v11.host("hello_v1_1");
-    assert_eq!(sent(&v11.mob()).len(), 0);
+    let pre_mob = sent(&v11.mob()).len();
     v11.run(In::TakeControl);
-    chk(
-        &sent(&v11.host("control_user_this")),
-        "Resize(|w: 390|h: 664|dpr: 3.0|Some(Control)|Some(Layout)",
-    );
+    let ctrl_res = sent(&v11.host("control_user_this"));
     let touch: TouchEvent = parse(r#"{"kind":"start","id":1,"x":10,"y":20,"modifiers":0}"#);
-    let (copy, paste) = (
-        EditCommand {
-            op: EditOp::Copy,
-            text: None,
-        },
-        EditCommand {
-            op: EditOp::Paste,
-            text: None,
-        },
-    );
-    chk(
-        &sent(&v11.run(In::Edit(copy.clone()))),
-        "[Edit(EditCommand { op: Copy",
-    );
+    let copy = EditCommand {
+        op: EditOp::Copy,
+        text: None,
+    };
+    let paste = EditCommand {
+        op: EditOp::Paste,
+        text: None,
+    };
+    let copy_sent = sent(&v11.run(In::Edit(copy.clone())));
     let touch_sent = sent(&v11.run(In::Touch(touch.clone())));
-    ntc(&v11.run(In::Edit(paste)), "BadPaste { bytes: 0 }");
-    chk(&v11.host("clipboard_v1_1"), "Clipboard { op: Copy");
+    let bad_paste = v11.run(In::Edit(paste));
+    let clip = v11.host("clipboard_v1_1");
     let mut v1 = Harness::holding();
-    chk(
-        &sent(&v1.mob()),
-        "Resize(|w: 390|h: 664|dpr: 3.0|scope: None|mobile: None",
-    );
-    ntc(&v1.run(In::Edit(copy)), "Unsupported");
-    ntc(&v1.run(In::Touch(touch.clone())), "Unsupported");
+    let v1_mob = sent(&v1.mob());
     let mut hello = fixture_json("messages/host_to_client/hello_v1_1.json");
     hello["features"] = json!(["viewport_scope"]);
     let mut sc = Harness::opened(Mode::Control);
     sc.text(hello.to_string());
     sc.run(In::TakeControl);
     sc.host("control_user_this");
-    ntc(&sc.mob(), "Unsupported");
+    dbg_has_all! {
+        took => "Control { op: Take }";
+        dlg => "DialogReply|\"d1\"|accept: true";
+        ntc_of(&bad_in) => "InvalidInput";
+        ntc_of(&not_ctrl) => "NotInControl";
+        ntc_of(&ro_take) => "ReadOnly";
+        ctrl_res => "Resize(|w: 390|h: 664|dpr: 3.0|Some(Control)|Some(Layout)";
+        copy_sent => "[Edit(EditCommand { op: Copy";
+        ntc_of(&bad_paste) => "BadPaste { bytes: 0 }";
+        clip => "Clipboard { op: Copy";
+        v1_mob => "Resize(|w: 390|h: 664|dpr: 3.0|scope: None|mobile: None";
+        ntc_of(&v1.run(In::Edit(copy))) => "Unsupported";
+        ntc_of(&v1.run(In::Touch(touch.clone()))) => "Unsupported";
+        ntc_of(&sc.mob()) => "Unsupported";
+    }
     eqs! {
+        (m1, m2, pre_mob) => (1, 0, 0);
         sent(&view.run(In::UpdateSettings(stats_cfg(Some(Quality::High))))) => [Msg::Settings(stats_cfg(None))];
         touch_sent => [Msg::Touch(touch)];
     }
@@ -326,17 +293,13 @@ fn reconnect_watchdog_close_codes_and_stop() {
     let mut h = Harness::holding();
     h.run(In::UpdateSettings(stats_cfg(None)));
     let lost = h.close(1006, "");
-    st(&lost, "Reconnecting|failures: 1");
     h.fire(&lost, TK::Reconnect);
     h.open();
     let base = message_text("host_to_client/hello").replace(
         r#""control":{"holder":null,"owner":"agent"}"#,
         r#""control":{"holder":null,"owner":"user","user_id":"user_1"}"#,
     );
-    chk(
-        &sent(&h.text(base)),
-        "Control { op: Take }|stats: Some(true)",
-    );
+    let re_sent = sent(&h.text(base));
     let mut bud = Harness::new(Mode::Control, None);
     bud.run(In::Start);
     bud.0.config.max_reconnects = 1;
@@ -349,34 +312,28 @@ fn reconnect_watchdog_close_codes_and_stop() {
     });
     bud.fire(&r1, TK::Reconnect);
     let a2 = bud.attempt();
-    st(
-        &bud.run(In::Ended {
-            attempt: a2,
-            end: SocketEnd::HandshakeRejected { status: 503 },
-        }),
-        "ReconnectBudgetExhausted|attempts: 1",
-    );
+    let exh = bud.run(In::Ended {
+        attempt: a2,
+        end: SocketEnd::HandshakeRejected { status: 503 },
+    });
     let mut rep = Harness::new(Mode::View, Some("host_1"));
     rep.run(In::Start);
     rep.open();
-    chk(&rep.close(4400, "wrong"), "slice_key: None");
+    let rep1 = rep.close(4400, "wrong");
     rep.open();
-    st(&rep.close(4400, "wrong"), "WrongReplica");
+    let rep2 = rep.close(4400, "wrong");
     let mut wd_h = Harness::new(Mode::Control, None);
     wd_h.run(In::Start);
     let opened = wd_h.open();
     wd_h.host("hello");
-    chk(
-        &sent(&wd_h.fire(&opened, TK::Ping)),
-        "[Ping { nonce: \"p1\" }]",
-    );
+    let ping = sent(&wd_h.fire(&opened, TK::Ping));
     let (wd, delay) = timer(&opened, TK::Watchdog).unwrap();
     wd_h.1 = 1_000 + delay - 5_000;
     wd_h.host("pong");
     wd_h.1 = 1_000 + delay;
     let (wd2, rem) = timer(&wd_h.run(In::TimerFired { token: wd }), TK::Watchdog).unwrap();
     wd_h.1 += rem;
-    st(&wd_h.run(In::TimerFired { token: wd2 }), "Stalled");
+    let stalled = wd_h.run(In::TimerFired { token: wd2 });
     let mut stop = Harness::holding();
     let old = stop.attempt();
     let (tok, _) = timer(&stop.close(1006, ""), TK::Reconnect).unwrap();
@@ -385,6 +342,15 @@ fn reconnect_watchdog_close_codes_and_stop() {
         message: SM::Text(message_text("host_to_client/nav")),
     });
     let stopped = stop.run(In::Stop);
+    dbg_has_all! {
+        state(&lost).unwrap() => "Reconnecting|failures: 1";
+        re_sent => "Control { op: Take }|stats: Some(true)";
+        state(&exh).unwrap() => "ReconnectBudgetExhausted|attempts: 1";
+        rep1 => "slice_key: None";
+        state(&rep2).unwrap() => "WrongReplica";
+        ping => "[Ping { nonce: \"p1\" }]";
+        state(&stalled).unwrap() => "Stalled";
+    }
     asserts! { stale_msg.is_empty(); stopped.contains(&Out::CancelTimer { token: tok }); }
     eqs! {
         state(&bud.run(In::Foreground)) => Some(&State::Connecting);
@@ -396,10 +362,6 @@ fn reconnect_watchdog_close_codes_and_stop() {
 fn close_codes_contract_and_chrome_viewer() {
     let mut ended = Harness::holding();
     ended.host("tab_closed");
-    chk(
-        &ended.close(4404, "tab").last(),
-        "TabEnded { reason: Some(Crashed) }",
-    );
     for_cases! { (code, reason, prefix) in {
         (1000, "", "Closed { reason: ServerClosed { code: 1000");
         (1008, "authentication required", "Failed { error: AuthenticationRequired");
@@ -411,13 +373,6 @@ fn close_codes_contract_and_chrome_viewer() {
         assert!(reached.starts_with(prefix), "{code}: {reached}");
     }}
     let mut mismatch = Harness::opened(Mode::Control);
-    st(
-        &mismatch.text(
-            message_text("host_to_client/hello").replace(r#""protocol":1"#, r#""protocol":2"#),
-        ),
-        "ProtocolUnsupported",
-    );
-    ntc(&Harness::holding().text("{"), "MalformedMessage");
     let mut v = Harness::chrome(false);
     let wd = v.0.watchdog_timer.unwrap();
     let frame = |seq: u64| {
@@ -427,7 +382,7 @@ fn close_codes_contract_and_chrome_viewer() {
         b.extend_from_slice(&[0xff, 0xd8, 0xff, 0xd9]);
         SM::Binary(b)
     };
-    chk(&v.recv(frame(3)), "ChromeFrame");
+    let f3 = v.recv(frame(3));
     let ack = chrome_sent(&v.recv(frame(2)));
     v.1 += v.0.config.silence_timeout_ms;
     let wd_out = v.run(In::TimerFired { token: wd });
@@ -436,7 +391,13 @@ fn close_codes_contract_and_chrome_viewer() {
     let press = chrome_sent(&v.run(In::Mouse(down))).pop().unwrap();
     let mut ro = Harness::chrome(true);
     let res = Harness::chrome(false).close(4404, "");
-    st(&res, "Failed");
+    dbg_has_all! {
+        ended.close(4404, "tab").last() => "TabEnded { reason: Some(Crashed) }";
+        state(&mismatch.text(message_text("host_to_client/hello").replace(r#""protocol":1"#, r#""protocol":2"#))).unwrap() => "ProtocolUnsupported";
+        ntc_of(&Harness::holding().text("{")) => "MalformedMessage";
+        f3 => "ChromeFrame";
+        state(&res).unwrap() => "Failed";
+    }
     asserts! { wd_out.is_empty(); chrome_sent(&ro.run(key(false))).is_empty(); !res.iter().any(|o| matches!(o, Out::TabEnded { .. })); }
     eqs! {
         ack => [json_str(r#"{"type":"frame_ack","seq":2}"#)];

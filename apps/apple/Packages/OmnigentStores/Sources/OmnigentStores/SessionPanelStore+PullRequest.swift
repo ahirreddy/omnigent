@@ -71,10 +71,7 @@ extension SessionPanelStore {
   }
   /// Re-reads the open PR's detail and patch.
   public func reloadDetail(refreshingFiles: Bool = true) async {
-    await readDetail(refreshingFiles: refreshingFiles)
-    resumePollingIfRested()
-  }
-  private func readDetail(refreshingFiles: Bool) async {
+    defer { resumePollingIfRested() }
     guard let url = openPullRequest else { return }
     detailGeneration += 1
     let (current, heldWrite) = (detailGeneration, writeToCheck(for: url))
@@ -92,9 +89,7 @@ extension SessionPanelStore {
     detailRefreshError = nil
     setIfChanged(on: self, \.detail, to: result)
     if let info = result.value {
-      reconcileWrite(heldWrite, url: url) {
-        writeHolds.reconcile($0, token: $1, url: url, with: info)
-      }
+      reconcileWrite(heldWrite, url: url) { $0.confirmed(by: info, url: url) }
     }
     guard let pullRequest = result.value?.pullRequest else { return }
     setLive(pullRequest, for: url)
@@ -102,14 +97,9 @@ extension SessionPanelStore {
     await loadStackIfNeeded()
     if refreshingFiles || pendingReview == .idle { await refreshPendingReview() }
     await queue
-    guard current == detailGeneration, openPullRequest == url else { return }
-    if refreshingFiles || files == .idle || filesHead != pullRequest.headSha {
-      await reloadFiles(url: url, pullRequest: pullRequest, generation: current)
-    }
-  }
-  private func reloadFiles(url: String, pullRequest: PullRequestDetail, generation current: Int)
-    async
-  {
+    guard current == detailGeneration, openPullRequest == url,
+      refreshingFiles || files == .idle || filesHead != pullRequest.headSha
+    else { return }
     if files.value == nil { files = .loading }
     if changes.value == nil { changes = .loading }
     let (base, head) = (pullRequest.baseSha, pullRequest.headSha)
@@ -158,13 +148,6 @@ extension SessionPanelStore {
     let checks = pullRequest.checksSupported ? pullRequest.checks : nil
     if liveChecks[url] != checks { liveChecks[url] = checks }
   }
-  private func updateOpenDetail(for url: String, _ mutate: (inout PullRequestDetail) -> Void) {
-    guard openPullRequest == url, var info = detail.value, var pullRequest = info.pullRequest
-    else { return }
-    mutate(&pullRequest)
-    info.pullRequest = pullRequest
-    detail = .loaded(info)
-  }
   /// Links the PR at `url` and shows it.
   @discardableResult public func linkPullRequest(_ url: String) async -> Bool {
     guard let info = await edit(.link, { try await $0.linkPullRequest(sessionId: $1, url: url) })
@@ -196,15 +179,12 @@ extension SessionPanelStore {
   }
   /// Adds or removes one label on the open PR.
   public func setLabel(_ name: String, added add: Bool) async {
-    guard let url = openPullRequest,
-      let labels = await edit(
-        .labels, evidence: .label(name: name, added: add),
-        {
-          try await $0.updatePullRequestLabels(
-            sessionId: $1, prUrl: url, add: add ? [name] : [], remove: add ? [] : [name])
-        })
-    else { return }
-    updateOpenDetail(for: url) { $0.labels = labels }
+    await editOpenDetail(.labels, evidence: .label(name: name, added: add)) {
+      try await $0.updatePullRequestLabels(
+        sessionId: $1, prUrl: $2, add: add ? [name] : [], remove: add ? [] : [name])
+    } apply: {
+      $0.labels = $1
+    }
   }
   /// Reads who a review of the open PR can be requested from, once per PR.
   public func loadReviewCandidates() async {
@@ -214,18 +194,15 @@ extension SessionPanelStore {
   }
   /// Requests a review from `reviewer`, or withdraws the pending request.
   public func setReviewer(_ reviewer: ReviewerTarget, requested request: Bool) async {
-    guard let url = openPullRequest,
-      let reviewers = await edit(
-        .reviewers,
-        evidence: .reviewer(
-          login: reviewer.login, team: reviewer.kind == .team, requested: request),
-        {
-          try await $0.updatePullRequestReviewers(
-            sessionId: $1, prUrl: url, add: request ? [reviewer] : [],
-            remove: request ? [] : [reviewer])
-        })
-    else { return }
-    updateOpenDetail(for: url) { $0.reviewers = reviewers }
+    await editOpenDetail(
+      .reviewers,
+      evidence: .reviewer(login: reviewer.login, team: reviewer.kind == .team, requested: request)
+    ) {
+      try await $0.updatePullRequestReviewers(
+        sessionId: $1, prUrl: $2, add: request ? [reviewer] : [], remove: request ? [] : [reviewer])
+    } apply: {
+      $0.reviewers = $1
+    }
   }
   /// Reads the merge methods the open PR's repository allows, once per PR.
   public func loadMergeOptions() async {
@@ -280,27 +257,38 @@ extension SessionPanelStore {
   }
   /// Posts a conversation comment on the open PR and shows it.
   @discardableResult public func postComment(_ body: String) async -> Bool {
-    guard let url = openPullRequest,
-      let comment = await edit(
-        .comment, evidence: .checkProvider,
-        { try await $0.postPullRequestComment(sessionId: $1, prUrl: url, body: body) })
-    else { return false }
-    updateOpenDetail(for: url) { $0.comments.append(comment) }
-    return true
+    await editOpenDetail(.comment, evidence: .checkProvider) {
+      try await $0.postPullRequestComment(sessionId: $1, prUrl: $2, body: body)
+    } apply: {
+      $0.comments.append($1)
+    }
   }
   /// Replaces the open PR's title and/or description; `nil` keeps one as it is.
   @discardableResult public func updateDetails(title: String?, body: String?) async -> Bool {
+    await editOpenDetail(
+      .details,
+      evidence: .details(
+        titleDigest: title.map(PullRequestWriteEvidence.digest),
+        bodyDigest: body.map(PullRequestWriteEvidence.digest))
+    ) {
+      try await $0.updatePullRequestDetails(sessionId: $1, prUrl: $2, title: title, body: body)
+    } apply: {
+      ($0.title, $0.body) = ($1.title, $1.body)
+    }
+  }
+  @discardableResult private func editOpenDetail<Value>(
+    _ kind: PullRequestEdit, evidence: PullRequestWriteEvidence,
+    _ operation: (ClientCore, String, String) async throws -> Value,
+    apply: (inout PullRequestDetail, Value) -> Void
+  ) async -> Bool {
     guard let url = openPullRequest,
-      let text = await edit(
-        .details,
-        evidence: .details(
-          titleDigest: title.map(PullRequestWriteEvidence.digest),
-          bodyDigest: body.map(PullRequestWriteEvidence.digest)),
-        {
-          try await $0.updatePullRequestDetails(sessionId: $1, prUrl: url, title: title, body: body)
-        })
+      let value = await edit(kind, evidence: evidence, { try await operation($0, $1, url) })
     else { return false }
-    updateOpenDetail(for: url) { ($0.title, $0.body) = (text.title, text.body) }
+    if openPullRequest == url, var info = detail.value, var pullRequest = info.pullRequest {
+      apply(&pullRequest, value)
+      info.pullRequest = pullRequest
+      detail = .loaded(info)
+    }
     return true
   }
   /// Uploads an image or video for the open PR's description.
@@ -403,28 +391,28 @@ extension SessionPanelStore {
     guard let url = openPullRequest, let key = patchKey else { return }
     if commitPatchKey == key, commitPatch.value != nil || commitPatch.isLoading { return }
     (commitPatchKey, commitPatch) = (key, .loading)
-    let result = await fetchCommitPatch(url: url)
+    let result: CreationLoad<PullRequestFiles>?
+    if case .commit(let sha) = changesMode {
+      result = await .fetchOptional {
+        try await core.pullRequestCommitDiff(sessionId: sessionID, prUrl: url, commitSha: sha).map {
+          try PullRequestFiles.parse($0)
+        }
+      }
+    } else if let since = sinceSha, let head = changes.value?.headSha {
+      result = await .fetch {
+        try PullRequestFiles.parse(
+          try await core.pullRequestCompareDiff(
+            sessionId: sessionID, prUrl: url, fromSha: since, headSha: head))
+      }
+    } else {
+      result = .idle
+    }
     guard openPullRequest == url, commitPatchKey == key else { return }
     if let result {
       commitPatch = result
     } else {
       (commitPatch, commitPatchKey) = (.idle, nil)
       commitsWereUnsupported(url)
-    }
-  }
-  private func fetchCommitPatch(url: String) async -> CreationLoad<PullRequestFiles>? {
-    if case .commit(let sha) = changesMode {
-      return await .fetchOptional {
-        try await core.pullRequestCommitDiff(sessionId: sessionID, prUrl: url, commitSha: sha).map {
-          try PullRequestFiles.parse($0)
-        }
-      }
-    }
-    guard let since = sinceSha, let head = changes.value?.headSha else { return .idle }
-    return await .fetch {
-      try PullRequestFiles.parse(
-        try await core.pullRequestCompareDiff(
-          sessionId: sessionID, prUrl: url, fromSha: since, headSha: head))
     }
   }
   private func commitsWereUnsupported(_ url: String) {
@@ -485,9 +473,12 @@ extension SessionPanelStore {
       \.queueLoad, scope: scope, current: \.queueScope, options: [.keepExisting, .keepOnError]
     ) { _ in try await core.pullRequestMergeQueue(sessionId: sessionID, prUrl: url) }
     guard let result else { return }
-    reconcileWrite(token, url: url) { key, token in
-      writeHolds.reconcile(key, token: token, with: result)
-      if !writeHolds.held(key) { dismissEditError() }
+    reconcileWrite(token, url: url, dismissOnClear: true) {
+      if case .queueMembership(let queued, let head) = $0 {
+        result.queued == queued && (head == nil || result.headSha == head)
+      } else {
+        false
+      }
     }
   }
   /// Changes queue membership once, scoped to the exact PR and head that the user confirmed.
@@ -577,8 +568,13 @@ extension SessionPanelStore {
     dismissEditError()
   }
   func writeToCheck(for url: String) -> UUID? { writeKey(url).flatMap(writeHolds.readToken) }
-  func reconcileWrite(_ token: UUID?, url: String, _ apply: (String, UUID) -> Void) {
-    if let token, let key = writeKey(url) { apply(key, token) }
+  func reconcileWrite(
+    _ token: UUID?, url: String, dismissOnClear: Bool = false,
+    if confirmed: (PullRequestWriteEvidence) -> Bool
+  ) {
+    guard let token, let key = writeKey(url) else { return }
+    writeHolds.reconcile(key, token: token, if: confirmed)
+    if dismissOnClear, !writeHolds.held(key) { dismissEditError() }
   }
 }
 /// The open commit and the commits beside it in the list.
@@ -699,10 +695,9 @@ nonisolated public struct PullRequestViewedState: Equatable, Sendable {
       $0.value.updatedAt > $1.value.updatedAt
     }.prefix(Self.maxEntries)
     guard
-      let data = try? JSONEncoder().encode(
-        Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) }))
+      defaults.encodeJSON(
+        Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) }), forKey: Self.storageKey)
     else { return }
-    defaults.set(data, forKey: Self.storageKey)
     version += 1
   }
 }
@@ -738,20 +733,16 @@ enum PullRequestWriteEvidence: Codable, Equatable {
     case .details(let title, let body):
       return (title == nil || title == Self.digest(pullRequest.title))
         && (body == nil || body == Self.digest(pullRequest.body ?? ""))
-    case .openState, .draftState, .merged, .autoMergeDisabled: return lifecycleMatches(pullRequest)
+    case .openState(let open):
+      return open ? pullRequest.status.isActive : pullRequest.status == .closed
+    case .draftState(let draft): return pullRequest.status == (draft ? .draft : .open)
+    case .merged: return pullRequest.status == .merged
+    case .autoMergeDisabled:
+      return pullRequest.reportsMergeState && pullRequest.autoMergeMethod == nil
     case .account(let login): return info.selectedAccount == login
     case .publication(let account, let change):
       return account == info.selectedAccount && change.confirmed(by: pullRequest)
     case .startedReview, .editedDraft, .deletedDraft, .queueMembership, .checkProvider: return false
-    }
-  }
-  private func lifecycleMatches(_ pullRequest: PullRequestDetail) -> Bool {
-    switch self {
-    case .openState(let open): open ? pullRequest.status.isActive : pullRequest.status == .closed
-    case .draftState(let draft): pullRequest.status == (draft ? .draft : .open)
-    case .merged: pullRequest.status == .merged
-    case .autoMergeDisabled: pullRequest.reportsMergeState && pullRequest.autoMergeMethod == nil
-    default: false
     }
   }
   func confirmed(by page: PendingReviewPage, account: String?) -> Bool {
@@ -809,25 +800,7 @@ enum PullRequestWriteEvidence: Codable, Equatable {
     if uncertain { revision += 1 } else { clear(key) }
   }
   func readToken(_ key: String) -> UUID? { canReview(key) ? read(key)?.token : nil }
-  func reconcile(_ key: String, token: UUID, url: String, with info: PullRequestInfo) {
-    reconcile(key, token: token) { $0.confirmed(by: info, url: url) }
-  }
-  func reconcile(_ key: String, token: UUID, with page: PendingReviewPage, account: String?) {
-    reconcile(key, token: token) { $0.confirmed(by: page, account: account) }
-  }
-  func reconcile(_ key: String, token: UUID, with queue: PullRequestMergeQueue) {
-    reconcile(key, token: token) {
-      guard case .queueMembership(let queued, let head) = $0 else { return false }
-      return queue.queued == queued && (head == nil || queue.headSha == head)
-    }
-  }
-  func reconcile(_ key: String, token: UUID, with page: ReviewThreadsPage, account: String?) {
-    reconcile(key, token: token) {
-      guard case .publication(let owner, let change) = $0 else { return false }
-      return owner == account && change.confirmed(by: page)
-    }
-  }
-  private func reconcile(
+  func reconcile(
     _ key: String, token: UUID, if confirmed: (PullRequestWriteEvidence) -> Bool
   ) {
     guard canReview(key), let record = read(key), record.token == token, confirmed(record.evidence)

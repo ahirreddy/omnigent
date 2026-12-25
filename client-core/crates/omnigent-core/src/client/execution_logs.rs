@@ -2,48 +2,41 @@
 
 use serde_json::Value;
 
-use super::json::{as_object, opt_bool, opt_str_non_empty, req_array};
-use super::requests::validate_identifier;
+use super::json::Obj;
+use super::requests::{cursor_query, session_path};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 use crate::macros::pub_structs;
 
-const PAGE_SIZE: &str = "50";
+const PAGE_SIZE: u32 = 50;
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "RawSessionItem"))] pub struct RawItem => "One item as the server stores it." {
-        pub id: Option<String> => "Its id, when it has one.",
-        pub compact: String => "The item on one line.",
-        pub pretty: String => "The item indented two spaces per level.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "RawSessionItem"))] pub struct RawItem => "One raw session item." {
+        pub id: Option<String>, pub compact: String, pub pretty: String,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "RawSessionItemsPage"))] pub struct RawItemsPage => "A page of items." {
-        pub items: Vec<RawItem> => "The items, oldest first.",
-        pub next: Option<String> => "Where the next page starts; `None` on the last page.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "RawSessionItemsPage"))] pub struct RawItemsPage => "Page of raw session items." {
+        pub items: Vec<RawItem>, pub next: Option<String>,
     }
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// A page of `session_id`'s items as raw JSON, oldest first, starting after `after`.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request; the read errors; [`SessionError::MalformedResponse`].
     pub async fn raw_session_items(
         &self,
         session_id: &str,
         after: Option<&str>,
     ) -> Result<RawItemsPage, SessionError> {
-        validate_identifier(session_id)?;
-        let path = format!("/v1/sessions/{session_id}/items");
-        let mut query = vec![("limit", PAGE_SIZE.to_owned()), ("order", "asc".to_owned())];
-        if let Some(after) = after {
-            query.push(("after", after.to_owned()));
-        }
+        let path = session_path(session_id, "/items")?;
+        let mut query = cursor_query(PAGE_SIZE, after);
+        query.push(("order", "asc".to_owned()));
         self.get_decoded(&path, &query, raw_items_page).await
     }
 }
 
 fn raw_items_page(value: &Value) -> Result<RawItemsPage, String> {
-    let object = as_object(value, "items")?;
-    let items = req_array(object, "data")?
+    let obj = Obj::of(value, "items")?;
+    let items = obj
+        .req_arr("data")?
         .iter()
         .map(|item| RawItem {
             id: item
@@ -56,12 +49,10 @@ fn raw_items_page(value: &Value) -> Result<RawItemsPage, String> {
         })
         .collect();
     // `has_more` says more exist; `last_id` is where they start.
-    let next = if opt_bool(object, "has_more")? == Some(true) {
-        opt_str_non_empty(object, "last_id")?
-    } else {
-        None
-    };
-    Ok(RawItemsPage { items, next })
+    Ok(RawItemsPage {
+        items,
+        next: obj.next_last_id()?,
+    })
 }
 
 #[cfg(test)]

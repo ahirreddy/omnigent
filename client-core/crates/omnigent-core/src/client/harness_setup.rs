@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use super::json::{as_object, opt_str};
+use super::json::Obj;
 use super::requests::{
     host_path, invalid_input, malformed, malformed_detail, rejected, rejection_message,
-    validate_identifier,
+    validate_identifier, validate_ids,
 };
 use super::{ClientCore, SessionError};
 use crate::harness_accounts::{
@@ -20,8 +20,6 @@ use crate::http::HttpTransport;
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The setup features, the server's harness setup steps and the hosts.
-    /// # Errors
-    /// The read errors and [`SessionError::MalformedResponse`].
     pub async fn harness_setup_catalog(&self) -> Result<HarnessSetupCatalog, SessionError> {
         dispatched!(self, {
             let info = self
@@ -43,8 +41,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Installs `harness` on `host_id`; returns the host's refreshed readiness.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request, and the write errors.
     pub async fn install_harness(
         &self,
         host_id: &str,
@@ -56,8 +52,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Writes a credential for `harness` on `host_id`; returns the host's refreshed readiness.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] and [`SessionError::InvalidInput`] before any request, and the write errors.
     pub async fn store_harness_credential(
         &self,
         host_id: &str,
@@ -71,8 +65,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The credentials `host_id` already has (non-secret descriptors), for adopting one.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request, the read errors and [`SessionError::MalformedResponse`].
     pub async fn detected_credentials(
         &self,
         host_id: &str,
@@ -83,8 +75,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Installs (or updates) `harness` on `host_id`, keeping the version and accounts the host reported.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request, and the write errors.
     pub async fn install_harness_reporting(
         &self,
         host_id: &str,
@@ -93,29 +83,28 @@ impl<T: HttpTransport> ClientCore<T> {
         let path = harness_path(host_id, harness, "install")?;
         self.write_acked("POST", &path, &json!({}), |value| {
             let harnesses = acknowledged_availability(value)?;
-            let object = as_object(value, &path)?;
-            let mut snapshot = HostSnapshot::from_object(object)?;
+            let obj = Obj::of(value, &path)?;
+            let mut snapshot = HostSnapshot::from_object(obj.0)?;
             snapshot.harnesses = Some(harnesses);
             Ok(InstallOutcome {
                 snapshot,
-                version: opt_str(object, "version")?,
+                version: obj.str("version")?,
             })
         })
         .await
     }
 
     /// Starts Codex's device-code sign-in on `host_id`; another one in progress is `Busy`.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::Rejected`] when the host cannot sign in from the app (`409 login_unsupported`); the write errors.
     pub async fn start_harness_login(
         &self,
         host_id: &str,
         harness: &str,
     ) -> Result<LoginStartOutcome, SessionError> {
         let path = login_path(host_id, harness, "login", None)?;
-        let result = self.write_json_or_conflict("POST", &path, &json!({})).await;
-        self.dispatch();
-        match result? {
+        match dispatch!(
+            self,
+            self.write_json_or_conflict("POST", &path, &json!({})).await
+        )? {
             Ok(value) => LoginStart::from_value(&value)
                 .map(LoginStartOutcome::Started)
                 .map_err(malformed(&path)),
@@ -132,8 +121,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// A device sign-in's status.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`], the read errors and `MalformedResponse`.
     pub async fn harness_login_status(
         &self,
         host_id: &str,
@@ -145,8 +132,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Cancels a device sign-in.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] and the write errors.
     pub async fn cancel_harness_login(
         &self,
         host_id: &str,
@@ -154,12 +139,10 @@ impl<T: HttpTransport> ClientCore<T> {
         login_id: &str,
     ) -> Result<(), SessionError> {
         let path = login_path(host_id, harness, "login", Some(login_id))?;
-        self.write_empty("DELETE", &path, None).await
+        self.delete(&path).await
     }
 
     /// Signs Codex or Claude out on `host_id`; returns the refreshed readiness and accounts.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request, and the write errors.
     pub async fn sign_out_harness(
         &self,
         host_id: &str,
@@ -167,14 +150,12 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<HostSnapshot, SessionError> {
         let path = login_path(host_id, harness, "logout", None)?;
         self.write_decoded("POST", &path, &json!({}), |value| {
-            as_object(value, &path).and_then(HostSnapshot::from_object)
+            Obj::of(value, &path).and_then(|obj| HostSnapshot::from_object(obj.0))
         })
         .await
     }
 
     /// Asks `host_id` to check its harnesses now.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`], the write errors and the read errors.
     pub async fn refresh_harnesses(&self, host_id: &str) -> Result<HostSnapshot, SessionError> {
         dispatched!(self, {
             let path = host_path(host_id, "/harnesses/refresh")?;
@@ -183,8 +164,8 @@ impl<T: HttpTransport> ClientCore<T> {
                 // 409 refresh_unsupported, another refusal, or a host too slow to answer (504).
                 Ok(Err(_))
                 | Err(SessionError::Rejected { .. } | SessionError::DeliveryUncertain { .. }) => {
-                    let host_path = format!("/v1/hosts/{host_id}");
-                    snapshot(&self.get_json(&host_path, &[]).await?, &host_path)
+                    let route = format!("/v1/hosts/{host_id}");
+                    snapshot(&self.get_json(&route, &[]).await?, &route)
                 }
                 Err(error) => Err(error),
             }
@@ -192,16 +173,12 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Asks `host_id` to probe its harness accounts once (throttled by the server), as Settings does when it shows the host; `None` from a server without the route.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] and the write errors.
     pub async fn refresh_harness_accounts(
         &self,
         host_id: &str,
     ) -> Result<Option<HostSnapshot>, SessionError> {
         let path = host_path(host_id, "/harnesses/accounts/refresh")?;
-        let result = self.write_json("POST", &path, &json!({})).await;
-        self.dispatch();
-        match result {
+        match dispatch!(self, self.write_json("POST", &path, &json!({})).await) {
             Ok(value) => snapshot(&value, &path).map(Some),
             Err(SessionError::Rejected {
                 status: 404 | 405, ..
@@ -211,8 +188,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// `harness`'s startup command on `host_id` (named `host_name`), or why the host does not report it: `404` (not reported) or `501` (an older host).
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`], the read errors and `MalformedResponse`.
     pub async fn harness_startup(
         &self,
         host_id: &str,
@@ -220,9 +195,7 @@ impl<T: HttpTransport> ClientCore<T> {
         host_name: &str,
     ) -> Result<StartupRead, SessionError> {
         let path = harness_path(host_id, harness, "startup")?;
-        let result = self.get_json(&path, &[]).await;
-        self.dispatch();
-        match result {
+        match dispatch!(self, self.get_json(&path, &[]).await) {
             Ok(value) => HarnessStartup::from_value(&value, harness, host_name)
                 .map(StartupRead::Loaded)
                 .map_err(malformed(&path)),
@@ -234,8 +207,7 @@ impl<T: HttpTransport> ClientCore<T> {
 }
 
 fn harness_path(host_id: &str, harness: &str, suffix: &str) -> Result<String, SessionError> {
-    validate_identifier(host_id)?;
-    validate_identifier(harness)?;
+    validate_ids(&[host_id, harness])?;
     Ok(format!("/v1/hosts/{host_id}/harnesses/{harness}/{suffix}"))
 }
 
@@ -256,8 +228,8 @@ fn login_path(
 }
 
 fn snapshot(value: &Value, path: &str) -> Result<HostSnapshot, SessionError> {
-    as_object(value, path)
-        .and_then(HostSnapshot::from_object)
+    Obj::of(value, path)
+        .and_then(|obj| HostSnapshot::from_object(obj.0))
         .map_err(malformed(path))
 }
 

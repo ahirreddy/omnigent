@@ -9,7 +9,6 @@ public import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 /// The composer's text, passed without triggering outer view re-renders while typing.
 public struct ComposerDraft {
   /// Reads the text.
@@ -17,33 +16,26 @@ public struct ComposerDraft {
   /// Replaces the text.
   public let set: @MainActor (String) -> Void
   private var makeBinding: (@MainActor () -> NativeValue<String>)?
-
   /// Creates a draft from its accessors.
   public init(get: @escaping @MainActor () -> String, set: @escaping @MainActor (String) -> Void) {
-    self.get = get
-    self.set = set
+    (self.get, self.set) = (get, set)
   }
-
   /// Creates a draft over a value binding.
   public init(_ binding: NativeValue<String>) {
     self.init(get: { binding.wrappedValue }, set: { binding.wrappedValue = $0 })
   }
-
   /// Creates a draft whose binding is produced lazily on render.
   public init(binding makeBinding: @escaping @MainActor () -> NativeValue<String>) {
     self.init(get: { makeBinding().wrappedValue }, set: { makeBinding().wrappedValue = $0 })
     self.makeBinding = makeBinding
   }
-
   static func editorText(_ text: String) -> String {
     var draft = text
     draft.makeContiguousUTF8()
     return draft
   }
-
   var binding: NativeValue<String> { makeBinding?() ?? NativeValue(get: get, set: set) }
 }
-
 struct ComposerDraftInput {
   @NativeValue var draft: String
   let source: ComposerTokenSource
@@ -58,10 +50,8 @@ struct ComposerDraftInput {
   let style: ComposerDraftStyle
   var expansion: NativeValue<Bool>?
   var pasteProviders: @MainActor ([NSItemProvider]) -> Void
-
   #if os(macOS)
     typealias Editor = MacComposerTextEditor
-
     func editor() -> Editor {
       pasted.pasteOwner = actions.extras.pasteTarget?.owner
       pasted.retainFiles(state.attachments.map(\.id))
@@ -72,14 +62,12 @@ struct ComposerDraftInput {
     }
   #else
     typealias Editor = TouchComposerTextEditor
-
     func editor() -> Editor {
       TouchComposerTextEditor(
         text: $draft, source: source, style: style, placeholder: prompts.full, minLines: minLines,
         maxLines: maxLines, focus: focus, shortcut: shortcut)
     }
   #endif
-
   private func shortcut(
     _ key: ShortcutKey, _ modifiers: ShortcutModifiers, _ atBoundary: Bool,
     _ undoManager: UndoManager?
@@ -97,19 +85,16 @@ struct ComposerDraftInput {
     }
   }
 }
-
 struct ComposerDraftStyle: Equatable {
   static let horizontalPadding: CGFloat = 5
   struct CLIColors: Equatable {
     let text: SRGB
     let placeholder: SRGB
   }
-
   let fontSize: CGFloat
   let leading: CGFloat
   let lineHeight: CGFloat
   var cli: CLIColors?
-
   var nativeFont: NativeFont {
     cli == nil
       ? .systemFont(ofSize: fontSize) : .monospacedSystemFont(ofSize: fontSize, weight: .regular)
@@ -125,35 +110,26 @@ struct ComposerDraftStyle: Equatable {
     [.font: nativeFont, .foregroundColor: placeholderColor, .paragraphStyle: paragraphStyle]
   }
 }
-
 final class ComposerEditing {
   var input: ComposerView
   var context: NativeViewContext
-  let pasted = ComposerPasteReferences()
-  let focus = ComposerEditorFocus()
-  let expanded = NativeValue.local(false)
-  let importing = NativeValue.local(false)
-  let pickingPhotos = NativeValue.local(false)
-  let attachmentError = NativeValue<String?>.local(nil)
+  let (pasted, focus) = (ComposerPasteReferences(), ComposerEditorFocus())
+  let (expanded, importing) = (NativeValue.local(false), NativeValue.local(false))
+  let (pickingPhotos, attachmentError) = (NativeValue.local(false), NativeValue<String?>.local(nil))
   let mode = NativeValue<ApprovalModeOption?>.local(nil)
-  let dismissed = NativeValue<String?>.local(nil)
-  let highlighted = NativeValue.local(0)
-  let recall = NativeValue.local(PromptRecall())
-  let warningsShown = NativeValue.local(false)
+  let (dismissed, highlighted) = (NativeValue<String?>.local(nil), NativeValue.local(0))
+  let (recall, warningsShown) = (NativeValue.local(PromptRecall()), NativeValue.local(false))
   let hovering = NativeValue.local(false)
   private let completionCache = ComposerCompletionCache()
   private var previousDraft: String?
-
   init(_ input: ComposerView, in context: NativeViewContext) {
     (self.input, self.context) = (input, context)
   }
-
   private var state: ComposerViewState { input.state }
   private var actions: ComposerActions { input.actions }
   private var draft: String { input.draft.value }
   var isEditable: Bool { state.isEditable && !state.isReadOnly && context.isEnabled }
   var canAttach: Bool { isEditable && state.acceptsAttachments && actions.addAttachments != nil }
-
   struct Edit: Equatable {
     let draft: String
     let expanded: Bool
@@ -167,7 +143,6 @@ final class ComposerEditing {
     let mode: ApprovalModeOption?
     let error: String?
   }
-
   func read() -> Edit {
     let text = draft
     return Edit(
@@ -178,7 +153,6 @@ final class ComposerEditing {
       shell: actions.extras.shellHint.map { $0(text) } ?? state.shellHint, mode: mode.value,
       error: attachmentError.value)
   }
-
   func sync(_ edit: Edit) {
     guard previousDraft != edit.draft else { return }
     previousDraft = edit.draft
@@ -187,19 +161,15 @@ final class ComposerEditing {
       recall.value = PromptRecall()
     }
   }
-
   func rules(_ edit: Edit) -> ComposerSendRules {
     ComposerSendRules(
       state: state.withShellHint(edit.shell), draft: edit.draft,
       canQueue: actions.extras.queueDraft != nil, layout: context.composerLayoutStyle)
   }
-
   private var completions: ComposerCompletions {
     .offered(draft: draft, dismissed: dismissed.value, state: state, cache: completionCache)
   }
-
   var keyboard: ComposerKeyboard { keyboard(rules: rules(read())) }
-
   func keyboard(rules: ComposerSendRules) -> ComposerKeyboard {
     ComposerKeyboard(
       state: state, actions: actions, rules: rules, completions: completions,
@@ -207,14 +177,12 @@ final class ComposerEditing {
       dismissedCompletionsDraft: dismissed, highlighted: highlighted, recall: recall,
       modeHUD: input.isCLI ? .constant(nil) : mode, perform: perform)
   }
-
   var suggestions: ComposerSuggestions {
     ComposerSuggestions(
       state: state, actions: actions, draft: draft, dismissedDraft: dismissed.value,
       completions: completions, highlighted: highlighted.value,
       attachFolder: { self.keyboard.attach($0) }, apply: { self.keyboard.apply($0) })
   }
-
   func controls(_ rules: ComposerSendRules) -> ComposerControlParts {
     ComposerControlParts(
       state: state, actions: actions, rules: rules, hasDraft: rules.hasContent,
@@ -223,7 +191,6 @@ final class ComposerEditing {
       loadProviders: load, perform: perform, pillDictate: dictate,
       showsSendChord: context.composerFillsWindow)
   }
-
   func editor(_ edit: Edit, rules: ComposerSendRules) -> ComposerDraftInput.Editor {
     let source = ComposerTokenSource(
       commands: state.slashCommands, isShell: edit.shell != nil,
@@ -238,7 +205,6 @@ final class ComposerEditing {
       pasteProviders: load
     ).editor()
   }
-
   private var typography: ComposerDraftStyle {
     if input.isCLI {
       let (size, palette) = (CLIFontSize(context), context.cliPalette)
@@ -251,16 +217,13 @@ final class ComposerEditing {
       leading: Theme.Typography.leading * context.bodyScale,
       lineHeight: Theme.Typography.editorLineHeight * context.bodyScale)
   }
-
   func perform(_ intent: ComposerSendIntent) {
     if actions.perform(intent, rules: rules(read())) { dismissed.value = nil }
   }
-
   func apply(_ result: AttachmentLoading.Result) {
     if !result.inputs.isEmpty { actions.addAttachments?(result.inputs) }
     if !result.failures.isEmpty { attachmentError.value = result.failures.joined(separator: "\n") }
   }
-
   private func load(_ providers: [NSItemProvider]) {
     guard canAttach else {
       attachmentError.value = AttachmentLoading.unavailable(state.availability.reason)
@@ -272,7 +235,6 @@ final class ComposerEditing {
       if let self, target?.owner == self.actions.extras.pasteTarget?.owner { self.apply(result) }
     }
   }
-
   func dictate() {
     guard isEditable else { return }
     #if os(iOS)
@@ -280,7 +242,9 @@ final class ComposerEditing {
       Task { [weak self] in
         if let problem = await SpeechDictation.shared.toggle(update: {
           binding.value = SpeechDictation.appending($0, to: base)
-        }) { self?.attachmentError.value = problem }
+        }) {
+          self?.attachmentError.value = problem
+        }
       }
     #else
       focus.binding.value = true
@@ -293,23 +257,19 @@ final class ComposerEditing {
       }
     #endif
   }
-
   var warnings: [String] {
-    var warnings: [String] = []
-    if let reason = state.availability.reason { warnings.append(reason) }
-    if let reason = state.context?.unavailableReason { warnings.append(reason) }
-    if let error = state.configuration?.errorMessage { warnings.append(error) }
-    if case .failed(let message) = state.delivery { warnings.append(message) }
-    for attachment in state.attachments {
-      if let message = attachment.state.failureMessage {
-        warnings.append("\(attachment.title): \(message)")
-      }
+    var list = [
+      state.availability.reason, state.context?.unavailableReason,
+      state.configuration?.errorMessage,
+    ].compactMap(\.self)
+    if case .failed(let message) = state.delivery { list.append(message) }
+    list += state.attachments.compactMap { item in
+      item.state.failureMessage.map { "\(item.title): \($0)" }
     }
-    if let error = attachmentError.value { warnings.append(error) }
-    return warnings
+    if let error = attachmentError.value { list.append(error) }
+    return list
   }
 }
-
 /// Inputs that determine draft token tinting.
 nonisolated public struct ComposerTokenSource: Hashable, Sendable {
   /// The `/` menu's commands and skills.
@@ -318,22 +278,18 @@ nonisolated public struct ComposerTokenSource: Hashable, Sendable {
   public var isShell: Bool
   /// Workspace paths tagged with `@`.
   public var mentions: [String]
-
   /// Creates a token source.
   public init(commands: [SlashCommand] = [], isShell: Bool = false, mentions: [String] = []) {
     (self.commands, self.isShell, self.mentions) = (commands, isShell, mentions)
   }
 }
-
 nonisolated struct ComposerTokens: Hashable, Sendable {
   enum Kind: Hashable, Sendable { case command, shell, mention }
   struct Token: Hashable, Sendable {
     var kind: Kind
     var range: Range<Int>
   }
-
   let tokens: [Token]
-
   init(draft: String, source: ComposerTokenSource) {
     var tokens: [Token] = []
     if source.isShell, let bang = draft.firstIndex(of: "!") {
@@ -350,21 +306,23 @@ nonisolated struct ComposerTokens: Hashable, Sendable {
       $0.range.lowerBound < $1.range.lowerBound
     }
   }
-
   static func command(in draft: String, commands: [SlashCommand]) -> Range<Int>? {
     guard !commands.isEmpty else { return nil }
     let content = draft.drop(while: \.isWhitespace)
     guard let initial = content.unicodeScalars.first else { return nil }
     if initial != "/", initial != "$", commands.allSatisfy({ $0.prefix == "/" || $0.prefix == "$" })
-    { return nil }
+    {
+      return nil
+    }
     let word = String(content.prefix { !$0.isWhitespace })
     let lowercasedWord = word.lowercased()
-    guard commands.contains(where: { $0.isSkill ? $0.id == word : $0.id.lowercased() == lowercasedWord })
+    guard
+      commands.contains(where: { $0.isSkill ? $0.id == word : $0.id.lowercased() == lowercasedWord }
+      )
     else { return nil }
     let leading = draft.distance(from: draft.startIndex, to: content.startIndex)
     return leading..<leading + word.count
   }
-
   static func mentions(in draft: String, paths: [String]) -> [Range<Int>] {
     let bytes = draft.utf8
     guard !paths.isEmpty, let first = bytes.firstIndex(of: UInt8(ascii: "@")),
@@ -375,9 +333,8 @@ nonisolated struct ComposerTokens: Hashable, Sendable {
     let lastIndex = String.Index(last, within: draft) ?? draft.endIndex
     let lower = firstIndex == draft.startIndex ? firstIndex : draft.index(before: firstIndex)
     let upper =
-      draft.index(
-        lastIndex, offsetBy: (tokens.first?.count ?? 0) + 1, limitedBy: draft.endIndex
-      ) ?? draft.endIndex
+      draft.index(lastIndex, offsetBy: (tokens.first?.count ?? 0) + 1, limitedBy: draft.endIndex)
+      ?? draft.endIndex
     let characters = Array(draft[lower..<upper])
     let starts = characters.indices.filter { index in
       characters[index].unicodeScalars.first == "@"
@@ -400,19 +357,15 @@ nonisolated struct ComposerTokens: Hashable, Sendable {
     }
     return ranges.sorted { $0.lowerBound < $1.lowerBound }
   }
-
   private static func endsToken(_ character: Character) -> Bool {
     character.isWhitespace || ".,;:!?)]}'\"".contains(character)
   }
 }
-
 struct ReplaceDraftPrompt {
   let isAsking: Bool
   let replace: (@MainActor () -> Void)?
   let keep: (@MainActor () -> Void)?
-
-  @discardableResult
-  func present(in context: NativeViewContext) -> Bool {
+  @discardableResult func present(in context: NativeViewContext) -> Bool {
     guard isAsking, let replace else { return false }
     return context.confirm(
       "Replace your draft?",
@@ -422,7 +375,6 @@ struct ReplaceDraftPrompt {
       onCancel: { keep?() }, action: replace)
   }
 }
-
 final class ComposerDraftMeasurement {
   private struct Bounds: Hashable {
     let width: CGFloat
@@ -430,11 +382,8 @@ final class ComposerDraftMeasurement {
   }
   private var framesetter: CTFramesetter?
   private var length = 0
-  private var previousFont: NativeFont?
-  private var leading: CGFloat = 0
-  private var previousDraft: String?
-  private var heights: [Bounds: CGFloat] = [:]
-
+  private var (previousFont, leading): (NativeFont?, CGFloat) = (nil, 0)
+  private var (previousDraft, heights): (String?, [Bounds: CGFloat]) = (nil, [:])
   func size(
     of draft: String, proposedWidth: CGFloat?, style: ComposerDraftStyle, minLines: Int,
     maxLines: Int
@@ -447,10 +396,9 @@ final class ComposerDraftMeasurement {
     return CGSize(
       width: width, height: min(limit, max(style.lineHeight * CGFloat(minLines), height)))
   }
-
-  func height(
-    of draft: String, width: CGFloat, limit: CGFloat, font: NativeFont, leading: CGFloat
-  ) -> CGFloat {
+  func height(of draft: String, width: CGFloat, limit: CGFloat, font: NativeFont, leading: CGFloat)
+    -> CGFloat
+  {
     if previousDraft != draft || previousFont != font || self.leading != leading {
       (previousDraft, previousFont, self.leading, framesetter) = (draft, font, leading, nil)
       heights.removeAll(keepingCapacity: true)
@@ -462,7 +410,6 @@ final class ComposerDraftMeasurement {
     heights[bounds] = result
     return result
   }
-
   private func measure(
     _ draft: String, width: CGFloat, limit: CGFloat, font: NativeFont, leading: CGFloat
   ) -> CGFloat {
@@ -483,19 +430,14 @@ final class ComposerDraftMeasurement {
     return fitted.length < length ? limit : min(limit, ceil(bounds.height))
   }
 }
-
 final class ComposerTextStyler {
-  private var lastStyle: ComposerDraftStyle?
-  private var lastSource: ComposerTokenSource?
-  private var lastAccent: NativeColor?
-  private var lastText: String?
+  private var (lastStyle, lastSource): (ComposerDraftStyle?, ComposerTokenSource?) = (nil, nil)
+  private var (lastAccent, lastText): (NativeColor?, String?) = (nil, nil)
   private var hadTokens = false
   private(set) var baseColor: NativeColor?
-
   func invalidateText() { lastText = nil }
   func invalidateAll() { (lastStyle, lastText) = (nil, nil) }
   func typographyChanged(for style: ComposerDraftStyle) -> Bool { lastStyle != style }
-
   func apply(
     draft: String, style: ComposerDraftStyle, source: ComposerTokenSource, accent: NativeColor,
     storage: NSMutableAttributedString,
@@ -516,7 +458,6 @@ final class ComposerTextStyler {
     (hadTokens, lastSource, lastAccent, lastText) = (!tokens.isEmpty, source, accent, draft)
   }
 }
-
 enum ComposerTextTint {
   static func apply(
     _ tokens: [ComposerTokens.Token], to storage: NSMutableAttributedString, accent: NativeColor,
@@ -537,7 +478,6 @@ enum ComposerTextTint {
     }
     color(storage, NSRange(cursor..<draft.endIndex, in: draft), base, nil)
   }
-
   private static func color(
     _ storage: NSMutableAttributedString, _ range: NSRange, _ foreground: NativeColor,
     _ background: NativeColor?

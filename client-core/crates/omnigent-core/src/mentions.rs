@@ -27,10 +27,7 @@ pub fn mention_preamble(harness: Option<&str>, paths: &[String]) -> String {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RecalledMessage => "A sent message as Edit and resend puts it back in the composer." {
-        pub mentions: Vec<String> => "The paths its leading marker lines tagged, to show as `@` chips again.",
-        pub text: String => "The text after them.",
-    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RecalledMessage { pub mentions: Vec<String>, pub text: String }
 }
 
 /// `text`, a sent message, back as the composer takes it to edit (the web's `recallFileMentions`).
@@ -75,20 +72,20 @@ fn marker_path(line: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::eqs;
 
     #[test]
     fn mention_preamble_and_recall_round_trip() {
         let paths = ["src/main.rs".to_owned(), "docs/".to_owned()];
-        assert_eq!(
-            mention_preamble(Some("claude-native"), &paths),
-            "[Attached: src/main.rs]\n[Attached: docs/]\n\n"
-        );
-        assert_eq!(
-            mention_preamble(Some("native-codex"), &paths[..1]),
-            "[Attached file: src/main.rs]\n\n"
-        );
-        assert_eq!(mention_preamble(None, &[]), "");
         let body = "Explain [Attached: x] here\nand there";
+        eqs! {
+            mention_preamble(Some("claude-native"), &paths) => "[Attached: src/main.rs]\n[Attached: docs/]\n\n";
+            mention_preamble(Some("native-codex"), &paths[..1]) => "[Attached file: src/main.rs]\n\n";
+            mention_preamble(None, &[]) => "";
+            recall_sent_message("Just text\n[Attached: a.rs]") => RecalledMessage { mentions: Vec::new(), text: "Just text\n[Attached: a.rs]".into() };
+            recall_sent_message("[Attached: a.rs]") => RecalledMessage { mentions: vec!["a.rs".into()], text: String::new() };
+            recall_sent_message("[Attached: ]\nhi").mentions => Vec::<String>::new();
+        }
         for h in ["claude-native", "codex-native"] {
             let sent = format!("{}{body}", mention_preamble(Some(h), &paths));
             assert_eq!(
@@ -100,23 +97,5 @@ mod tests {
                 "{h}"
             );
         }
-        assert_eq!(
-            recall_sent_message("Just text\n[Attached: a.rs]"),
-            RecalledMessage {
-                mentions: Vec::new(),
-                text: "Just text\n[Attached: a.rs]".into()
-            }
-        );
-        assert_eq!(
-            recall_sent_message("[Attached: a.rs]"),
-            RecalledMessage {
-                mentions: vec!["a.rs".into()],
-                text: String::new()
-            }
-        );
-        assert_eq!(
-            recall_sent_message("[Attached: ]\nhi").mentions,
-            Vec::<String>::new()
-        );
     }
 }

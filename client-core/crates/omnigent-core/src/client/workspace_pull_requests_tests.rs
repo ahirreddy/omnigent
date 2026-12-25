@@ -1,18 +1,15 @@
 //! The session's feature- and capability-gated pull request route.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::pending_pull_request_review::{Change as Pending, Event};
 use super::pull_request_detail::decode_comment;
 use super::pull_request_edits::MergeMethod as M;
 use super::pull_request_lifecycle::Change as Life;
 use super::pull_request_publication::Change as Pub;
 use super::pull_requests::PullRequestStatus;
-use super::test_support::{Reply, RouteTransport, connected, core_ok, json_str, run};
+use super::test_support::prelude::*;
 use super::workspace_comparison_tests::frame;
-use super::{ClientCore, SessionError as E};
 use crate::http::HttpHeader;
-use crate::testing::{asserts, chk, eqs};
-use serde_json::{Value, json};
+use SessionError as E;
 type Core = ClientCore<RouteTransport>;
 const PREFIX: &str =
     "/v1/sessions/conv_a/workspace/omnigent.api.workspace.v1alpha1.WorkspaceService/";
@@ -57,7 +54,7 @@ fn stream(mime: &str, end: &Value) -> Reply {
 
 #[test]
 fn pr_image_streaming_and_host_gating() {
-    let c = connected(RouteTransport::local());
+    let c = core_local();
     let t = c.transport();
     let pr = "https://github.com/o/r/pull/7/files?view=unified#discussion";
     let read = |p: &str, img: &str| run(c.read_pull_request_image("conv_a", p, img));

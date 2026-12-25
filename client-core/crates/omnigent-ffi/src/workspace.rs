@@ -80,6 +80,7 @@ ffi_records! {
 }
 
 pub(crate) fn workspace_error(error: core::WorkspaceError) -> CoreError {
+    use WorkspaceErrorKind as K;
     use core::WorkspaceError as E;
     use omnigent_core::SessionError as S;
     let kind = match &error {
@@ -87,25 +88,23 @@ pub(crate) fn workspace_error(error: core::WorkspaceError) -> CoreError {
         | E::InvalidIdentifier { .. }
         | E::InvalidQuery { .. }
         | E::Rejected { .. }
-        | E::Session(S::InvalidIdentifier { .. }) => WorkspaceErrorKind::InvalidInput,
+        | E::Session(S::InvalidIdentifier { .. }) => K::InvalidInput,
         E::Session(S::NotConnected | S::Unauthorized { .. } | S::Transport(_) | S::Cancelled) => {
-            WorkspaceErrorKind::NotConnected
+            K::NotConnected
         }
-        E::Session(S::Forbidden) | E::Forbidden { .. } | E::PathUnreachable { .. } => {
-            WorkspaceErrorKind::Forbidden
-        }
+        E::Session(S::Forbidden) | E::Forbidden { .. } | E::PathUnreachable { .. } => K::Forbidden,
         E::Session(S::SessionNotFound { .. })
         | E::Unavailable { .. }
-        | E::ChangesUnavailable { .. } => WorkspaceErrorKind::Unavailable,
-        E::NotFound { .. } => WorkspaceErrorKind::NotFound,
-        E::NotChanged { .. } => WorkspaceErrorKind::NotChanged,
-        E::ContentSearchDisabled => WorkspaceErrorKind::SearchDisabled,
-        E::SearchFailed { .. } => WorkspaceErrorKind::SearchFailed,
-        E::RunnerOffline { .. } => WorkspaceErrorKind::RunnerOffline,
+        | E::ChangesUnavailable { .. } => K::Unavailable,
+        E::NotFound { .. } => K::NotFound,
+        E::NotChanged { .. } => K::NotChanged,
+        E::ContentSearchDisabled => K::SearchDisabled,
+        E::SearchFailed { .. } => K::SearchFailed,
+        E::RunnerOffline { .. } => K::RunnerOffline,
         E::Session(_)
         | E::Server { .. }
         | E::UnexpectedKind { .. }
-        | E::MalformedResponse { .. } => WorkspaceErrorKind::Server,
+        | E::MalformedResponse { .. } => K::Server,
     };
     CoreError::Workspace {
         kind,
@@ -117,31 +116,30 @@ pub(crate) fn workspace_error(error: core::WorkspaceError) -> CoreError {
 fn comparison_error(error: omnigent_core::SessionError) -> CoreError {
     workspace_error(error.into())
 }
-
 fn path_error(error: core::PathError) -> CoreError {
     workspace_error(core::WorkspaceError::InvalidPath(error))
 }
 
-fn data_table(table: &core::DataTable) -> WorkspaceDataTable {
+fn data_table(t: &core::DataTable) -> WorkspaceDataTable {
     WorkspaceDataTable {
-        columns: table
+        columns: t
             .header
             .iter()
-            .zip(&table.column_types)
+            .zip(&t.column_types)
             .enumerate()
-            .map(|(i, (name, column_type))| WorkspaceDataColumn {
+            .map(|(i, (name, &column_type))| WorkspaceDataColumn {
                 name: name.clone(),
-                column_type: *column_type,
-                ranks: table.column_ranks(i),
+                column_type,
+                ranks: t.column_ranks(i),
             })
             .collect(),
-        rows: table.rows.clone(),
-        total_rows: u64_of(table.total_rows),
-        total_columns: u64_of(table.total_columns),
-        encoding: table.encoding.clone(),
-        description: table.description.clone(),
-        text_cut: table.text_cut,
-        truncated: table.truncated,
+        rows: t.rows.clone(),
+        total_rows: u64_of(t.total_rows),
+        total_columns: u64_of(t.total_columns),
+        encoding: t.encoding.clone(),
+        description: t.description.clone(),
+        text_cut: t.text_cut,
+        truncated: t.truncated,
     }
 }
 
@@ -153,47 +151,42 @@ fn changes(list: &core::ChangesList) -> WorkspaceChanges {
     }
 }
 
-impl From<core::FileDiff> for FileDiff {
-    fn from(diff: core::FileDiff) -> Self {
-        let (stats, split_rows, display_path, is_identical) = (
-            diff.stats(),
-            diff.side_by_side(),
-            diff.display_path().to_owned(),
-            diff.is_identical(),
-        );
-        map_struct!(diff => Self {
-            same: [change, old_path, new_path, binary, approximate, too_large],
-            vars: [display_path, is_identical, split_rows],
-            set: {
-                added: stats.added, removed: stats.removed,
-                hunks: diff.hunks.into_iter().map(|hunk| {
-                    let header = hunk.header();
-                    map_struct!(hunk => DiffHunk {
-                        same: [old_start, old_count, new_start, new_count, section, lines],
-                        vars: [header],
-                    })
-                }).collect(),
-            },
-        })
-    }
+struct_from! {
+    core::FileDiff => FileDiff {
+        same: [change, old_path, new_path, binary, approximate, too_large],
+        pre(d): {
+            added: d.stats().added, removed: d.stats().removed, split_rows: d.side_by_side(),
+            display_path: d.display_path().to_owned(), is_identical: d.is_identical(),
+        },
+        set(d): {
+            hunks: d.hunks.into_iter().map(|h| {
+                let header = h.header();
+                map_struct!(h => DiffHunk {
+                    same: [old_start, old_count, new_start, new_count, section, lines],
+                    vars: [header],
+                })
+            }).collect(),
+        },
+    };
+    core::WorkspaceEnvironment => WorkspaceEnvironment {
+        same: [id, name, role, environment_type, root, home, unconfined],
+        pre(env): { is_primary: env.is_primary() },
+    };
+    core::ContentSearchResult => ContentSearchResult {
+        same: [truncated, warning], pre(r): { files: r.files() },
+    };
 }
-
-struct_from!(core::WorkspaceEnvironment => WorkspaceEnvironment {
-    same: [id, name, role, environment_type, root, home, unconfined],
-    pre(env): { is_primary: env.is_primary() },
-});
 impl From<core::ChangesList> for WorkspaceChanges {
     fn from(list: core::ChangesList) -> Self {
         changes(&list)
     }
 }
-struct_from!(core::ContentSearchResult => ContentSearchResult {
-    same: [truncated, warning], pre(r): { files: r.files() },
-});
-enum_from!(core::FileSave => WorkspaceSave {
-    S::Saved(written) => Self::Saved { created: written.created },
-    S::Conflict { latest } => Self::Conflict { latest },
-});
+enum_from! {
+    core::FileSave => WorkspaceSave {
+        S::Saved(written) => Self::Saved { created: written.created },
+        S::Conflict { latest } => Self::Conflict { latest },
+    };
+}
 
 fn take_lzo_len(input: &mut &[u8]) -> Option<usize> {
     let (bytes, rest) = input.split_first_chunk::<4>()?;
@@ -275,7 +268,7 @@ impl WorkspaceBrowseLocation {
     }
 }
 
-export_impl!(WorkspaceBrowseLocation {
+export_impl! { WorkspaceBrowseLocation {
     fn display_path() -> String => |this| this.path.to_string();
     async fn list(after: Option<String>, limit: Option<u32>) -> Result<WorkspaceDirectoryPage, CoreError> => |this| {
         let mut query = core::DirectoryQuery::first_page(this.path.clone());
@@ -329,18 +322,18 @@ export_impl!(WorkspaceBrowseLocation {
         if let Some(limit) = limit { search.limit = limit; }
         this.sessions()?.search_workspace_paths(&this.session_id, &this.environment_id, search).await.map_err(workspace_error)
     };
-});
+} }
 
 #[derive(Debug, uniffi::Object)]
 pub struct WorkspaceComparisonListing {
     snapshot: ComparisonSnapshot,
 }
 
-export_impl!(WorkspaceComparisonListing {
+export_impl! { WorkspaceComparisonListing {
     fn changed_files() -> WorkspaceChanges => |this| changes(&this.snapshot.changes);
     fn comparison_title() -> String => |this| this.snapshot.title.clone();
     const fn working_copy_head() -> bool => |this| this.snapshot.working_copy;
-});
+} }
 
 session_methods! {
     fwd workspace_file_link(session_id: String = r, path: String = r) -> Option<WorkspaceFileLink>;

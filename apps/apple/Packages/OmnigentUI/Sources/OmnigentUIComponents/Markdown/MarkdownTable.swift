@@ -18,7 +18,6 @@ extension MarkdownAlignment {
     }
   }
 }
-
 extension MarkdownTable {
   var allRows: [[AttributedString]] { [header] + rows }
   func alignment(at column: Int) -> MarkdownAlignment {
@@ -28,35 +27,31 @@ extension MarkdownTable {
     Array(repeating: MessageTableColumns.minimum, count: rows.map(\.count).max() ?? 0)
   }
 }
-
 extension NSAttributedString {
   func alignedParagraph(to alignment: NSTextAlignment) -> NSMutableAttributedString {
     let paragraph = NSMutableParagraphStyle()
     (paragraph.alignment, paragraph.lineBreakMode) = (alignment, .byWordWrapping)
     let result = NSMutableAttributedString(attributedString: self)
-    result.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: result.length))
+    result.addAttribute(
+      .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: result.length))
     return result
   }
 }
-
 extension MessageTableColumns {
   static func naturalGridWidth(for widths: [CGFloat]) -> CGFloat {
     totalWidth(for: widths) + 2 * MessageTextMetrics.large
   }
 }
-
 extension ControlSizeLimit {
   func resolvedWidth(fallback: CGFloat) -> CGFloat {
     width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? fallback
   }
 }
-
 #if os(macOS)
   struct MacMarkdownTable: NativeControlConfiguration {
     let table: MarkdownTable
     var measurement: Measurement?
     final class Measurement { fileprivate var cells: Cells? }
-
     static func supports(_ table: MarkdownTable) -> Bool {
       table.allRows.allSatisfy { row in
         row.allSatisfy { text in
@@ -67,7 +62,6 @@ extension ControlSizeLimit {
         }
       }
     }
-
     typealias Coordinator = Void
     typealias Control = Scroll
     func makeControl(context: Context) -> Scroll { Scroll(measurement: measurement) }
@@ -80,7 +74,6 @@ extension ControlSizeLimit {
     }
     func measure(_ proposal: ControlSizeLimit, control scroll: Scroll, context: Context) -> CGSize?
     { scroll.size(fitting: proposal.width) }
-
     final class Scroll: InnerScrollView {
       let cells: Cells
       fileprivate weak var measurement: Measurement?
@@ -89,7 +82,6 @@ extension ControlSizeLimit {
       override var scrollerStyle: NSScroller.Style {
         didSet { if oldValue != scrollerStyle { scrollerStyleChanged?() } }
       }
-
       init(measurement: Measurement?) {
         self.measurement = measurement
         cells = measurement?.cells ?? Cells()
@@ -100,7 +92,6 @@ extension ControlSizeLimit {
         )
       }
       @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if isAttachedToWindow { wasInWindow = true }
@@ -114,7 +105,8 @@ extension ControlSizeLimit {
         cells.fit(minimumWidth: contentView.bounds.width)
       }
       func size(fitting proposedWidth: CGFloat?) -> CGSize {
-        let width = ControlSizeLimit(width: proposedWidth).resolvedWidth(fallback: cells.naturalWidth)
+        let width = ControlSizeLimit(width: proposedWidth).resolvedWidth(
+          fallback: cells.naturalWidth)
         cells.fit(minimumWidth: width)
         let ideal = cells.frame.size
         let bar =
@@ -123,7 +115,6 @@ extension ControlSizeLimit {
         return CGSize(width: width, height: ideal.height + bar)
       }
     }
-
     final class Cells: NSView, MacMarkdownLinkOwner {
       var openURL: ((URL) -> Void)?
       private var table: MarkdownTable?
@@ -143,7 +134,6 @@ extension ControlSizeLimit {
       }
       var naturalWidth: CGFloat { MessageTableColumns.naturalGridWidth(for: naturalWidths) }
       override var isFlipped: Bool { true }
-
       func installPinnedHeader(_ header: NSView) {
         mountFields()
         addSubview(header)
@@ -151,7 +141,6 @@ extension ControlSizeLimit {
           if let field = entry.field { header.addSubview(field) }
         }
       }
-
       func show(_ table: MarkdownTable, style: MessageTextStyle, deferFields: Bool = false) {
         if self.table == nil, deferFields { canDrawSubviewsIntoLayer = true }
         if !deferFields { mountFields() }
@@ -160,7 +149,9 @@ extension ControlSizeLimit {
         (self.table, self.style, headerFill, border) = (
           table, style, style.tableColors.header, style.tableColors.border
         )
-        let (builder, rows) = (MessageTextBuilder(palette: MessageTextPalette(style)), table.allRows)
+        let (builder, rows) = (
+          MessageTextBuilder(palette: MessageTextPalette(style)), table.allRows
+        )
         var (widths, index) = (MarkdownTable.initialWidths(for: rows), 0)
         deferred.removeAll(keepingCapacity: true)
         for (rowIndex, row) in rows.enumerated() {
@@ -184,7 +175,6 @@ extension ControlSizeLimit {
         (naturalWidths, laidOutWidth) = (widths, nil)
         fit(minimumWidth: enclosingScrollView?.contentView.bounds.width ?? 0)
       }
-
       func fit(minimumWidth: CGFloat) {
         let width = max(naturalWidth, minimumWidth)
         guard laidOutWidth != width, let table, let style else { return }
@@ -192,7 +182,7 @@ extension ControlSizeLimit {
         let widths = MessageTableColumns.fittedWidths(
           naturalWidths, filling: width - 2 * MessageTextMetrics.large)
         let (rows, padding, lineHeight) = (
-          table.allRows, MarkdownTableView.rowPadding, style.ramp.bodyLineHeight.rounded(.up)
+          table.allRows, MessageTextMetrics.tableRowPadding, style.ramp.bodyLineHeight.rounded(.up)
         )
         var (next, rowTop) = (0, CGFloat(0))
         rules.removeAll(keepingCapacity: true)
@@ -221,7 +211,6 @@ extension ControlSizeLimit {
         setFrameSize(NSSize(width: width, height: rowTop))
         needsDisplay = true
       }
-
       func mountFields() {
         if canDrawSubviewsIntoLayer { canDrawSubviewsIntoLayer = false }
         guard !deferred.isEmpty else { return }
@@ -229,7 +218,6 @@ extension ControlSizeLimit {
         deferred.removeAll(keepingCapacity: true)
         needsDisplay = true
       }
-
       override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         guard let entry = deferred.first(where: { $0.frame.contains(point) }) else {
@@ -239,7 +227,6 @@ extension ControlSizeLimit {
         mountFields()
         entry.field?.mouseDown(with: event)
       }
-
       override func draw(_ dirtyRect: NSRect) {
         headerFill.setFill()
         NSRect(x: 0, y: 0, width: bounds.width, height: headerHeight).intersection(dirtyRect).fill()
@@ -248,12 +235,10 @@ extension ControlSizeLimit {
         for entry in deferred where dirtyRect.intersects(entry.frame) { entry.draw(in: self) }
       }
     }
-
     final class Field: MacMarkdownLinkField {
       // Match cell drawing while scrolling; layer updates brighten translucent text.
       override var wantsUpdateLayer: Bool { false }
     }
-
     final class Entry {
       private static let prototype: Field = {
         let field = Field(wrappingLabelWithString: "")
@@ -267,14 +252,12 @@ extension ControlSizeLimit {
       private var naturalWidth: CGFloat = 0
       private var measuredWidth: CGFloat?
       private(set) var measuredHeight: CGFloat = 0
-
       init() {
         guard let cell = Self.prototype.cell?.copy() as? NSTextFieldCell else {
           preconditionFailure("A wrapping label needs a text cell")
         }
         text = cell
       }
-
       func mount(in owner: Cells) {
         guard field == nil else { return }
         let label = Field(frame: frame)
@@ -282,7 +265,6 @@ extension ControlSizeLimit {
         owner.addSubview(label)
       }
       func draw(in owner: Cells) { text.draw(withFrame: frame, in: owner) }
-
       func format(
         _ value: AttributedString, header: Bool, alignment column: MarkdownAlignment,
         builder: MessageTextBuilder, restyle: Bool
@@ -310,7 +292,6 @@ extension ControlSizeLimit {
         )
         return naturalWidth
       }
-
       func height(for width: CGFloat) -> CGFloat {
         if measuredWidth != width {
           measuredHeight = text.cellSize(
@@ -322,7 +303,6 @@ extension ControlSizeLimit {
       }
     }
   }
-
   final class MacExpandedMarkdownTable: NSPanel {
     init(table: MarkdownTable, values: NativeViewContext, owner: NSWindow) {
       let size = owner.contentLayoutRect.size
@@ -356,10 +336,8 @@ extension ControlSizeLimit {
           done: done), done
       )
     }
-
     @objc private func closeTable() { sheetParent?.endSheet(self) }
     override func cancelOperation(_ sender: Any?) { closeTable() }
-
     private final class Layout: NativeLayoutView {
       let grid: ExpandedScroll
       let controls: MessageTableControlsView
@@ -382,11 +360,9 @@ extension ControlSizeLimit {
           height: max(0, rect.height - top - margin))
       }
     }
-
     private final class ExpandedScroll: NSScrollView {
       let cells = MacMarkdownTable.Cells()
       let header = Header()
-
       init(table: MarkdownTable, style: MessageTextStyle, values: NativeViewContext) {
         super.init(frame: .zero)
         (
@@ -400,7 +376,6 @@ extension ControlSizeLimit {
         documentView = cells
       }
       @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
       override func layout() {
         super.layout()
         cells.fit(minimumWidth: contentView.bounds.width)
@@ -417,7 +392,6 @@ extension ControlSizeLimit {
         if header.frame != rect { header.frame = rect }
       }
     }
-
     private final class Header: NSView {
       var colors: MessageTableColors?
       override var isFlipped: Bool { true }
@@ -440,13 +414,11 @@ extension ControlSizeLimit {
       field.textContainerInset, field.textContainer.lineFragmentPadding
     ) = (false, false, true, .clear, .zero, 0)
   }
-
   struct MobileMarkdownTable: NativeControlConfiguration {
     private static let maximumCells = 200
     let table: MarkdownTable
     let columns: [CGFloat]
     let hasLinks: Bool
-
     init?(_ table: MarkdownTable, environment: NativeViewContext) {
       let (ramp, count) = (environment.typeRamp, table.header.count)
       guard environment.layoutDirection == .leftToRight, count > 0,
@@ -475,7 +447,6 @@ extension ControlSizeLimit {
       }
       (self.table, columns, hasLinks) = (table, widths, containsLinks)
     }
-
     private static func supports(_ value: AttributedString) -> Bool {
       var supported = AttributeContainer()
       if let url = value.link {
@@ -488,7 +459,6 @@ extension ControlSizeLimit {
       }
       return value.runs.allSatisfy { $0.attributes == supported }
     }
-
     typealias Coordinator = Void
     typealias Control = Scroll
     func makeControl(context: Context) -> Scroll { Scroll() }
@@ -500,12 +470,10 @@ extension ControlSizeLimit {
     func measure(_ proposal: ControlSizeLimit, control view: Scroll, context: Context) -> CGSize? {
       CGSize(width: proposal.resolvedWidth(fallback: view.naturalWidth), height: view.gridHeight)
     }
-
     class SelectionScroll: UIScrollView, UIGestureRecognizerDelegate {
       private weak var activeCell: Cell?
       private var linkTap: UITapGestureRecognizer?
       final var openURL: (@MainActor (URL) -> Void)?
-
       override init(frame: CGRect) {
         super.init(frame: frame)
         let press = UILongPressGestureRecognizer(target: self, action: #selector(selectWord(_:)))
@@ -517,7 +485,6 @@ extension ControlSizeLimit {
         ) = (.never, false, true, false)
       }
       @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
       final func updateLinkGesture(enabled: Bool) {
         if enabled && linkTap == nil {
           let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
@@ -529,27 +496,23 @@ extension ControlSizeLimit {
           self.linkTap = nil
         }
       }
-
       private func linkCell(at point: CGPoint) -> Cell? {
         guard let cell = hitTest(point, with: nil) as? Cell,
           cell.containsLink(at: convert(point, to: cell))
         else { return nil }
         return cell
       }
-
       @discardableResult
       func openLink(at point: CGPoint) -> Bool { linkCell(at: point)?.openLink() ?? false }
       @objc private func tapped(_ gesture: UITapGestureRecognizer) {
         openLink(at: gesture.location(in: self))
       }
-
       override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
         if gesture === linkTap { return linkCell(at: gesture.location(in: self)) != nil }
         return gesture is UILongPressGestureRecognizer
           ? hitTest(gesture.location(in: self), with: nil) is Cell
           : super.gestureRecognizerShouldBegin(gesture)
       }
-
       func gestureRecognizer(
         _ gesture: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer
       ) -> Bool {
@@ -558,20 +521,17 @@ extension ControlSizeLimit {
         else { return false }
         return ancestor.interactions.contains { $0 is UIContextMenuInteraction }
       }
-
       @objc private func selectWord(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began,
           let cell = hitTest(gesture.location(in: self), with: nil) as? Cell
         else { return }
         cell.selectWord(at: gesture.location(in: cell))
       }
-
       func selecting(_ cell: Cell) {
         if activeCell !== cell { activeCell?.endSelection() }
         activeCell = cell
       }
     }
-
     final class Scroll: SelectionScroll {
       private let header = CALayer()
       private let rules = CAShapeLayer()
@@ -585,7 +545,6 @@ extension ControlSizeLimit {
       fileprivate var gridHeight: CGFloat {
         max(0, CGFloat((table?.rows.count ?? -1) + 1) * stride - 1)
       }
-
       init() {
         super.init(frame: .zero)
         layer.insertSublayer(header, at: 0)
@@ -593,7 +552,6 @@ extension ControlSizeLimit {
         (rules.fillColor, rules.lineWidth) = (nil, 1)
       }
       @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
       fileprivate func show(_ value: MobileMarkdownTable, style: MessageTextStyle) {
         let (previous, styleChanged) = (table, self.style != style)
         guard previous != value.table || styleChanged else { return }
@@ -625,7 +583,8 @@ extension ControlSizeLimit {
         }
         let scale = max(1, style.scale)
         let nextStride =
-          ceil(style.ramp.bodyLineHeight * scale) / scale + 2 * MarkdownTableView.rowPadding + 1
+          ceil(style.ramp.bodyLineHeight * scale) / scale + 2 * MessageTextMetrics.tableRowPadding
+          + 1
         if columns != value.columns || rows.count != oldRows.count || stride != nextStride {
           (columns, stride, laidOutWidth) = (value.columns, nextStride, nil)
           setNeedsLayout()
@@ -639,7 +598,6 @@ extension ControlSizeLimit {
           }
         }
       }
-
       override func layoutSubviews() {
         super.layoutSubviews()
         let width = max(naturalWidth, bounds.width)
@@ -676,7 +634,6 @@ extension ControlSizeLimit {
         if contentOffset.x != clamped { contentOffset.x = clamped }
       }
     }
-
     final class Cell: UILabel {
       private var selection: MessageTextSelectionView?
       private var link: URL?
@@ -684,7 +641,6 @@ extension ControlSizeLimit {
       weak var scroll: SelectionScroll?
       override var canBecomeFocused: Bool { true }
       override var canBecomeFirstResponder: Bool { true }
-
       override init(frame: CGRect) {
         super.init(frame: frame)
         (isUserInteractionEnabled, isAccessibilityElement, accessibilityRespondsToUserInteraction) =
@@ -696,13 +652,12 @@ extension ControlSizeLimit {
         ]
       }
       @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
       private func applyAccessibility(label: String, heading: Bool) {
         (accessibilityLabel, accessibilityTraits) = (
-          label, (link == nil ? UIAccessibilityTraits.staticText : .link).union(heading ? .header : [])
+          label,
+          (link == nil ? UIAccessibilityTraits.staticText : .link).union(heading ? .header : [])
         )
       }
-
       func show(
         _ value: AttributedString, heading: Bool, alignment: MarkdownAlignment,
         style: MessageTextStyle
@@ -729,14 +684,12 @@ extension ControlSizeLimit {
         applyAccessibility(label: title, heading: heading)
         if let selection { configure(selection, replacingLink: wasLinked) }
       }
-
       func showRichText(_ text: NSAttributedString, link: URL?, heading: Bool) {
         (self.link, numberOfLines) = (link, 0)
         if richText != text { (richText, attributedText) = (text, text) }
         applyAccessibility(label: text.string, heading: heading)
         if let selection { configure(selection) }
       }
-
       private var textFrame: CGRect {
         if richText != nil { return bounds }
         let height = ceil(font.lineHeight)
@@ -744,7 +697,6 @@ extension ControlSizeLimit {
           x: MessageTextMetrics.large, y: (bounds.height - height) / 2,
           width: max(0, bounds.width - MessageTableColumns.spacing), height: height)
       }
-
       func containsLink(at point: CGPoint) -> Bool {
         link != nil && textRect(forBounds: textFrame, limitedToNumberOfLines: 1).contains(point)
       }
@@ -753,12 +705,13 @@ extension ControlSizeLimit {
         action(link)
         return true
       }
-      override func drawText(in rect: CGRect) { if selection == nil { super.drawText(in: textFrame) } }
+      override func drawText(in rect: CGRect) {
+        if selection == nil { super.drawText(in: textFrame) }
+      }
       override func layoutSubviews() {
         super.layoutSubviews()
         selection?.frame = textFrame
       }
-
       func selectWord(at point: CGPoint) {
         let field = selectable()
         field.layoutIfNeeded()
@@ -771,7 +724,6 @@ extension ControlSizeLimit {
         if menu.view == nil { field.addInteraction(menu) }
         menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: location))
       }
-
       override func accessibilityActivate() -> Bool { openLink() || selectForAccessibility() }
       private func selectForAccessibility() -> Bool {
         let selected = selectText()
@@ -780,7 +732,6 @@ extension ControlSizeLimit {
         }
         return selected
       }
-
       override var keyCommands: [UIKeyCommand] {
         guard selection?.isFirstResponder == true else {
           return [
@@ -792,7 +743,6 @@ extension ControlSizeLimit {
         all.wantsPriorityOverSystemBehavior = true
         return [all]
       }
-
       override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if presses.contains(where: {
           $0.type == .select || $0.key?.keyCode == .keyboardReturnOrEnter
@@ -802,7 +752,6 @@ extension ControlSizeLimit {
           super.pressesEnded(presses, with: event)
         }
       }
-
       @objc private func activateFromKeyboard() { if !openLink() { _ = selectText() } }
       @objc private func selectFromKeyboard() { _ = selectText() }
       private func selectText() -> Bool {
@@ -811,7 +760,6 @@ extension ControlSizeLimit {
         field.selectAll(nil)
         return true
       }
-
       private func selectable() -> MessageTextSelectionView {
         if let selection { return selection }
         scroll?.selecting(self)
@@ -825,7 +773,6 @@ extension ControlSizeLimit {
         setNeedsDisplay()
         return field
       }
-
       private func configure(_ field: UITextView, replacingLink: Bool = false) {
         if richText != nil || link != nil || replacingLink {
           let displayed = richText ?? attributedText ?? NSAttributedString(string: text ?? "")
@@ -845,7 +792,6 @@ extension ControlSizeLimit {
           text, accessibilityTraits.subtracting(.link).union(.staticText)
         )
       }
-
       func endSelection() {
         guard let field = selection else { return }
         field.resigned = nil
@@ -856,7 +802,6 @@ extension ControlSizeLimit {
       }
     }
   }
-
   final class MobileRichTable: MobileMarkdownTable.SelectionScroll, NativeMeasuring,
     UITextViewDelegate
   {
@@ -865,7 +810,6 @@ extension ControlSizeLimit {
       let naturalSize: CGSize
       let wholeLink: URL?
       let needsTextView: Bool
-
       init(_ text: NSMutableAttributedString) {
         (self.text, naturalSize) = (text, text.size())
         let links = MessageTextDocument.links(in: text)
@@ -880,7 +824,6 @@ extension ControlSizeLimit {
         }
       }
     }
-
     private var rows: [[Value]] = []
     private var naturalWidths: [CGFloat] = []
     private var context: NativeViewContext
@@ -894,7 +837,6 @@ extension ControlSizeLimit {
     private var measuredSize = CGSize.zero
     private var visibleRows: [Int: UIView] = [:]
     private var recycled: [UIView] = []
-
     init(table: MarkdownTable, context: NativeViewContext, expanded: Bool) {
       (self.context, self.expanded, colors) = (
         context, expanded, MessageTableColors(environment: context)
@@ -904,7 +846,6 @@ extension ControlSizeLimit {
       update(table: table, context: context)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
     func update(table: MarkdownTable, context: NativeViewContext) {
       let (style, enabledChanged) = (
         MessageTextStyle(environment: context, code: MessageCodeFont()),
@@ -944,16 +885,14 @@ extension ControlSizeLimit {
       }
       setNeedsLayout()
     }
-
     private static func makeField() -> UITextView {
       let field = UITextView()
       configureSelectableTableTextView(field)
       field.linkTextAttributes = [:]
       return field
     }
-
     func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-      let (margin, padding) = (MessageTextMetrics.large, MarkdownTableView.rowPadding)
+      let (margin, padding) = (MessageTextMetrics.large, MessageTextMetrics.tableRowPadding)
       let width = max(MessageTableColumns.naturalGridWidth(for: naturalWidths), limit.width ?? 0)
       if measuredWidth != width {
         measuredWidth = width
@@ -978,7 +917,6 @@ extension ControlSizeLimit {
       }
       return CGSize(width: limit.width ?? width, height: measuredSize.height)
     }
-
     private func fieldHeight(_ value: Value, width: CGFloat) -> CGFloat {
       if !value.needsTextView, value.naturalSize.width <= width {
         return ceil(value.naturalSize.height)
@@ -987,7 +925,6 @@ extension ControlSizeLimit {
       return ceil(
         measuringField.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
     }
-
     override func layoutSubviews() {
       super.layoutSubviews()
       _ = preferredSize(in: .init(width: bounds.width))
@@ -1010,7 +947,6 @@ extension ControlSizeLimit {
       }
       if let header = visibleRows[0] { bringSubviewToFront(header) }
     }
-
     private func mount(_ index: Int) -> UIView {
       let view = recycled.popLast() ?? UIView()
       configure(view, at: index)
@@ -1018,7 +954,6 @@ extension ControlSizeLimit {
       addSubview(view)
       return view
     }
-
     private func configure(_ view: UIView, at index: Int) {
       let (values, previous) = (rows[index], view.subviews)
       for child in previous.dropFirst(values.count) { child.removeFromSuperview() }
@@ -1045,7 +980,6 @@ extension ControlSizeLimit {
       }
       view.backgroundColor = index == 0 ? colors.header : colors.grid
     }
-
     func textView(
       _ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction
     ) -> UIAction? {
@@ -1053,35 +987,33 @@ extension ControlSizeLimit {
       return UIAction { [weak self] _ in self?.context.openURL(url) }
     }
   }
-
   final class ExpandedTableController: UIViewController {
     private let table: MarkdownTable
     private let context: NativeViewContext
     private var grid: MobileRichTable?
-
     init(table: MarkdownTable, context: NativeViewContext) {
       (self.table, self.context) = (table, context)
       super.init(nibName: nil, bundle: nil)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
     override func loadView() {
       let root = UIView()
-      let grid = MobileRichTable(table: table.linking(in: context), context: context, expanded: true)
+      let grid = MobileRichTable(
+        table: table.linking(in: context), context: context, expanded: true)
       (self.grid, root.backgroundColor) = (grid, grid.backgroundColor)
       root.addSubview(grid)
       let actions = MarkdownTableControls(table: table, isExpanded: .constant(true))
       let toolbar = actions.makeView(in: context)
       toolbar.frame.size = actions.size
       let done = UIBarButtonItem(
-        systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
+        systemItem: .done,
+        primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
       done.accessibilityIdentifier = "markdown.table.done"
       (
         navigationItem.title, navigationItem.leftBarButtonItem, navigationItem.rightBarButtonItem,
         view
       ) = ("Expanded table", UIBarButtonItem(customView: toolbar), done, root)
     }
-
     override func viewDidLayoutSubviews() {
       super.viewDidLayoutSubviews()
       grid?.frame = view.safeAreaLayoutGuide.layoutFrame

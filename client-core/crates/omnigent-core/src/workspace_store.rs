@@ -17,15 +17,8 @@ pub const WORKSPACE_VERSION: u64 = 1;
 pub const INTERRUPTED_REPLY_NOTE: &str = "Sample reply interrupted when the app closed.";
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq)] pub struct WorkspaceSession => "One saved session." {
-        pub revision: u64 => "Bumped by every change.",
-        pub snapshot: SessionSnapshot => "The session as the demo server serves it, items and pending decisions included.",
-    }
-    #[derive(Debug, Clone, PartialEq)] pub struct Workspace => "The saved workspace." {
-        pub version: u64 => "The format version; only [`WORKSPACE_VERSION`] loads.",
-        pub sessions: Vec<WorkspaceSession> => "Sessions, in list order.",
-        pub drafts: BTreeMap<String, String> => "Composer drafts by session id, exactly as typed.",
-    }
+    #[derive(Debug, Clone, PartialEq)] pub struct WorkspaceSession { pub revision: u64, pub snapshot: SessionSnapshot }
+    #[derive(Debug, Clone, PartialEq)] pub struct Workspace { pub version: u64, pub sessions: Vec<WorkspaceSession>, pub drafts: BTreeMap<String, String> }
 }
 
 impl Workspace {
@@ -81,12 +74,12 @@ pub(crate) fn append_text(item: &mut omnigent_protocol::ConversationItem, note: 
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum WorkspaceError => "Why a workspace could not be read or written." {
-        #[error("the saved workspace is corrupt: {message}")] Corrupt { message: String => "What was wrong." } => "The stored bytes are not a workspace.",
-        #[error("the saved workspace has version {version}, which this build cannot read")] UnsupportedVersion { version: u64 => "The stored version." } => "The workspace was written by a newer build.",
-        #[error("the saved workspace lists session {id} twice")] DuplicateSession { id: String => "The repeated id." } => "Two sessions share an id.",
-        #[error("could not encode the workspace: {message}")] Encode { message: String => "Encoder detail." } => "The workspace could not be encoded.",
-        #[error("workspace storage failed: {message}")] Storage { message: String => "Host detail." } => "The host storage failed.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum WorkspaceError {
+        #[error("the saved workspace is corrupt: {message}")] Corrupt { message: String },
+        #[error("the saved workspace has version {version}, which this build cannot read")] UnsupportedVersion { version: u64 },
+        #[error("the saved workspace lists session {id} twice")] DuplicateSession { id: String },
+        #[error("could not encode the workspace: {message}")] Encode { message: String },
+        #[error("workspace storage failed: {message}")] Storage { message: String },
     }
 }
 
@@ -240,6 +233,7 @@ impl<S: WorkspaceStorage> WorkspaceStore<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{chk, eqs};
     use futures::executor::block_on;
     use serde_json::json;
     use std::cell::RefCell;
@@ -262,12 +256,8 @@ mod tests {
     fn running_session() -> WorkspaceSession {
         let snapshot = omnigent_protocol::FromWire::from_value(json!({
             "id": "running", "status": "running", "created_at": 1, "title": "Demo",
-            "items": [{
-                "id": "reply", "type": "message", "role": "assistant", "status": "in_progress",
-                "content": [{"type": "output_text", "text": "Partial"}]
-            }]
-        }))
-        .unwrap();
+            "items": [{"id": "reply", "type": "message", "role": "assistant", "status": "in_progress", "content": [{"type": "output_text", "text": "Partial"}]}]
+        })).unwrap();
         WorkspaceSession {
             revision: 8,
             snapshot,
@@ -281,66 +271,53 @@ mod tests {
     }
 
     #[test]
-    fn recovery_interrupted_replies_and_non_messages() {
-        let raw = json!({"id": "i1", "type": "reasoning", "summary": []});
-        let mut item: omnigent_protocol::ConversationItem = serde_json::from_value(raw).unwrap();
+    fn recovery_store_corrupt_future_duplicate_and_encode() {
+        let mut item: omnigent_protocol::ConversationItem =
+            serde_json::from_value(json!({"id": "i1", "type": "reasoning", "summary": []}))
+                .unwrap();
         let before = item.clone();
         append_text(&mut item, "stopped");
-        assert_eq!(item, before);
-        let drafts = BTreeMap::from([("running".into(), "Next question".into())]);
-        let rec = Workspace::new(vec![running_session()], drafts).recovering_interrupted_replies();
+        let rec = Workspace::new(
+            vec![running_session()],
+            BTreeMap::from([("running".into(), "Next question".into())]),
+        )
+        .recovering_interrupted_replies();
         let s = &rec.sessions[0];
-        assert_eq!((s.revision, &s.snapshot.status), (9, &SessionStatus::Idle));
-        assert_eq!(
-            text_of(s),
-            "Partial\n\nSample reply interrupted when the app closed."
-        );
-        assert!(!is_streaming(&s.snapshot.items[0]) && rec.drafts["running"] == "Next question");
-        assert_eq!(rec.clone().recovering_interrupted_replies(), rec);
         let mut empty = running_session();
         if let ItemData::Message(m) = &mut empty.snapshot.items[0].data {
             m.content.clear();
         }
         let rec_empty =
             Workspace::new(vec![empty], BTreeMap::new()).recovering_interrupted_replies();
-        assert_eq!(text_of(&rec_empty.sessions[0]), INTERRUPTED_REPLY_NOTE);
-    }
-
-    #[test]
-    fn store_missing_corrupt_future_duplicate_and_encode() {
         let store = WorkspaceStore::new(MemoryFile::default());
         assert_eq!(block_on(store.load()), Ok(None));
         *store.storage().bytes.borrow_mut() = Some(b"not-json".to_vec());
-        assert!(matches!(
-            block_on(store.load()),
-            Err(WorkspaceError::Corrupt { .. })
-        ));
-        assert_eq!(
-            store.storage().bytes.borrow().as_deref(),
-            Some(&b"not-json"[..])
-        );
-        assert_eq!(*store.storage().writes.borrow(), 0);
+        chk! { block_on(store.load()) => Err(WorkspaceError::Corrupt { .. }); }
+        eqs! {
+            item => before; (s.revision, &s.snapshot.status) => (9, &SessionStatus::Idle);
+            text_of(s) => "Partial\n\nSample reply interrupted when the app closed.";
+            (!is_streaming(&s.snapshot.items[0]), rec.drafts["running"].as_str()) => (true, "Next question");
+            rec.clone().recovering_interrupted_replies() => rec;
+            text_of(&rec_empty.sessions[0]) => INTERRUPTED_REPLY_NOTE;
+            (store.storage().bytes.borrow().as_deref(), *store.storage().writes.borrow()) => (Some(&b"not-json"[..]), 0);
+        }
         let mut future = Workspace::new(Vec::new(), BTreeMap::new());
         future.version = 999;
         block_on(store.save(&future)).unwrap();
         let saved = store.storage().bytes.borrow().clone();
-        assert_eq!(
-            block_on(store.load()),
-            Err(WorkspaceError::UnsupportedVersion { version: 999 })
-        );
-        assert_eq!(*store.storage().bytes.borrow(), saved);
+        let err = serde_json::from_str::<Value>("{").unwrap_err();
+        eqs! {
+            block_on(store.load()) => Err(WorkspaceError::UnsupportedVersion { version: 999 });
+            *store.storage().bytes.borrow() => saved;
+            encode_error(&err) => WorkspaceError::Encode { message: err.to_string() };
+        }
         let demo = crate::demo::sample_workspace().unwrap().sessions[0].clone();
         block_on(store.save(&Workspace::new(vec![demo.clone(), demo], BTreeMap::new()))).unwrap();
-        let dup = WorkspaceError::DuplicateSession {
-            id: "demo-design".into(),
-        };
-        assert_eq!(block_on(store.load()), Err(dup));
-        let err = serde_json::from_str::<Value>("{").unwrap_err();
         assert_eq!(
-            encode_error(&err),
-            WorkspaceError::Encode {
-                message: err.to_string()
-            }
+            block_on(store.load()),
+            Err(WorkspaceError::DuplicateSession {
+                id: "demo-design".into()
+            })
         );
     }
 }

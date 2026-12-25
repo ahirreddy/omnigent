@@ -277,18 +277,27 @@ impl Engine {
         );
     }
     pub(crate) fn emit_sessions_upsert(&self, sessions: &[core::sessions::SessionSummary]) {
-        self.emit(CoreEvent::SessionListChanged {
-            change: SessionListChange::Upsert {
-                sessions: sessions.iter().cloned().map(Into::into).collect(),
-            },
-        });
+        self.emit_sessions(sessions, false);
     }
     pub(crate) fn emit_sessions_reset(&self, sessions: &[core::sessions::SessionSummary]) {
-        self.emit(CoreEvent::SessionListChanged {
-            change: SessionListChange::Reset {
-                sessions: sessions.iter().cloned().map(Into::into).collect(),
-            },
-        });
+        self.emit_sessions(sessions, true);
+    }
+    fn emit_sessions(&self, sessions: &[core::sessions::SessionSummary], reset: bool) {
+        let sessions = crate::macros::map_vec(sessions.to_vec());
+        let change = if reset {
+            SessionListChange::Reset { sessions }
+        } else {
+            SessionListChange::Upsert { sessions }
+        };
+        self.emit(CoreEvent::SessionListChanged { change });
+    }
+    pub(crate) fn failed_sign_in(state: &ConnectionState) -> Option<CoreError> {
+        match state {
+            ConnectionState::Failed { error } if error.requires_sign_in() => {
+                Some(CoreError::from(error.clone()))
+            }
+            _ => None,
+        }
     }
     pub(crate) fn spawn_msg<F>(&self, work: impl FnOnce(Arc<Sessions>) -> F)
     where
@@ -444,7 +453,7 @@ impl Engine {
         if self.is_demo() {
             for id in self.open_ids() {
                 self.request_hydration(&id);
-                self.demo_link(&id, ConnectionState::Live);
+                self.emit_session_link(&id, ConnectionState::Live);
             }
             return;
         }
@@ -481,7 +490,7 @@ impl Engine {
         for id in self.open_ids() {
             self.stream_input(&id, StreamInput::Stop);
             if demo_was_live {
-                self.demo_link(&id, ConnectionState::Stopped);
+                self.emit_session_link(&id, ConnectionState::Stopped);
             }
             if let Some(driver) = self.drivers.get_mut(&id) {
                 driver.sync.close_stream();
@@ -681,12 +690,7 @@ impl Engine {
             }
             UpdatesOutput::StateChanged { state } => {
                 self.sessions.updates_link_changed(&state);
-                let sign_in = match &state {
-                    ConnectionState::Failed { error } if error.requires_sign_in() => {
-                        Some(CoreError::from(error.clone()))
-                    }
-                    _ => None,
-                };
+                let sign_in = Self::failed_sign_in(&state);
                 self.emit(CoreEvent::UpdatesLinkChanged {
                     state: state.into(),
                 });

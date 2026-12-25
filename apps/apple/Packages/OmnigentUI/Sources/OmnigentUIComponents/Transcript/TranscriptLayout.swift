@@ -21,7 +21,6 @@ nonisolated struct ToolEntry: Hashable, Sendable, Identifiable {
   }
   var isFailure: Bool { call?.activity?.isFailure == true || result?.activity?.isFailure == true }
 }
-
 nonisolated enum TranscriptItem: Hashable, Sendable, Identifiable {
   case message(Row)
   case tools(id: String, entries: [ToolEntry])
@@ -44,7 +43,6 @@ nonisolated enum TranscriptItem: Hashable, Sendable, Identifiable {
     }
   }
 }
-
 nonisolated enum TranscriptLayout {
   static let toolKinds: Set<ActivityKind> = [.toolCall, .toolResult, .nativeTool]
   static func items(for rows: [Row]) -> [TranscriptItem] {
@@ -100,7 +98,6 @@ nonisolated enum TranscriptLayout {
     return (results, paired)
   }
 }
-
 nonisolated enum JournalWrite {
   static let marked: Set<String> = ["sys_journal_write_status", "sys_journal_write_plan"]
   static func repeatsMarker(_ entry: ToolEntry) -> Bool {
@@ -124,9 +121,8 @@ nonisolated enum JournalWrite {
   }
   static func reportsError(_ output: String) -> Bool {
     let text = output.trimmingCharacters(in: .whitespacesAndNewlines)
-    if text.first == "{", let data = text.data(using: .utf8),
-      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    {
+    let object = text.first == "{" ? ToolTitle.object(text) : [:]
+    if !object.isEmpty {
       if let error = object["error"] as? String { return !error.isEmpty }
       if object["error"] is [String: Any] { return true }
       return object["error"] as? Bool == true || object["isError"] as? Bool == true
@@ -136,14 +132,12 @@ nonisolated enum JournalWrite {
     return text.lowercased().firstMatch(of: errorLead) != nil
   }
 }
-
 nonisolated enum DiffLineKind: Hashable, Sendable {
   case added
   case removed
   case context
   case header
 }
-
 nonisolated struct DiffSummary: Hashable, Sendable {
   struct Line: Hashable, Sendable {
     let kind: DiffLineKind
@@ -207,7 +201,6 @@ nonisolated struct DiffSummary: Hashable, Sendable {
     return nil
   }
 }
-
 nonisolated enum TurnSegment: Hashable, Sendable, Identifiable {
   case item(TranscriptItem)
   case worked(id: String, responseID: String?, items: [TranscriptItem], isLive: Bool)
@@ -218,7 +211,6 @@ nonisolated enum TurnSegment: Hashable, Sendable, Identifiable {
     }
   }
 }
-
 nonisolated enum TurnLayout {
   static func segments(_ items: [TranscriptItem], isRunning: Bool, closesLastTurn: Bool = false)
     -> [TurnSegment]
@@ -242,7 +234,6 @@ nonisolated enum TurnLayout {
     flush(isLast: !closesLastTurn)
     return result
   }
-
   private enum Piece {
     case visible(TranscriptItem)
     case work([TranscriptItem])
@@ -347,7 +338,6 @@ nonisolated enum TurnLayout {
     return "\(secs)s"
   }
 }
-
 nonisolated enum ToolRunSummary {
   enum Category: CaseIterable {
     case shell
@@ -424,7 +414,6 @@ nonisolated enum ToolRunSummary {
     }
   }
 }
-
 extension TranscriptItem {
   nonisolated var isUserMessage: Bool {
     if case .message(let row) = self { return row.role == .user }
@@ -492,7 +481,6 @@ extension TranscriptItem {
     }
   }
 }
-
 extension TurnLayout {
   static func workDurations(
     _ segments: [TurnSegment], byResponse: [String: TimeInterval], timestamps: [String: Date]
@@ -535,7 +523,6 @@ extension TurnLayout {
     if !turn.contains(where: \.isStreaming) { finish(at: stamp(last)) }
   }
 }
-
 extension TurnSegment {
   fileprivate var taskMarkerRow: Row? {
     guard case .item(.activity(let row)) = self, row.activity?.kind == .taskMarker else {
@@ -544,7 +531,6 @@ extension TurnSegment {
     return row
   }
 }
-
 nonisolated struct TranscriptSends: Equatable {
   var sessionID: String
   var count: Int
@@ -556,7 +542,6 @@ nonisolated struct TranscriptSends: Equatable {
     sessionID == previous.sessionID && count > previous.count
   }
 }
-
 @MainActor enum AssistiveClientNotice {
   private(set) static var isWritten = false
   static func write(usesTable: Bool = false) {
@@ -575,7 +560,6 @@ nonisolated struct TranscriptSends: Equatable {
   private let liveRows: LiveTranscriptRows?
   private let actions: ConversationActions
   private let scrollToLatestRequest: Int
-
   /// Creates a transcript view for `state`.
   public init(
     state: ConversationViewState, actions: ConversationActions = ConversationActions(),
@@ -591,14 +575,12 @@ nonisolated struct TranscriptSends: Equatable {
     (self.state, self.liveRows, self.actions) = (state, liveRows, actions)
     self.scrollToLatestRequest = scrollToLatestRequest
   }
-
   /// Creates the native scrolling surface and its row controller.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let view = TableTranscriptView(frame: .zero)
     update(view, in: context)
     return view
   }
-
   /// Updates a mounted transcript without replacing its scroll view.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     guard let view = view as? TableTranscriptView else { return }
@@ -607,7 +589,6 @@ nonisolated struct TranscriptSends: Equatable {
       scrollToLatestRequest: scrollToLatestRequest, in: context)
   }
 }
-
 @MainActor final class TranscriptEnvironmentRelay {
   private let relay = FocusedActionsRelay<ConversationActions>()
   private var openLink: (@MainActor (URL) -> Void)?
@@ -617,8 +598,7 @@ nonisolated struct TranscriptSends: Equatable {
   }
   func context(in base: NativeViewContext) -> NativeViewContext {
     var context = base
-    context.conversationActions = actions
-    context.openURL = openURL
+    (context.conversationActions, context.openURL) = (actions, openURL)
     context[TranscriptActionSource.self] = TranscriptActionSource(
       owner: ObjectIdentifier(self), generation: publications)
     return context
@@ -631,7 +611,6 @@ nonisolated struct TranscriptSends: Equatable {
     return self.actions
   }
 }
-
 struct TranscriptActionSource: NativeContextKey, Equatable {
   static let defaultValue: Self? = nil
   let owner: ObjectIdentifier

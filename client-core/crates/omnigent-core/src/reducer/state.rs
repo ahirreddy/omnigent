@@ -23,54 +23,27 @@ pub const LIVE_PREFIX: &str = "live:";
 pub const EVENT_PREFIX: &str = "event:";
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum RowRole => "Who a row belongs to." {
-        User => "The person using the app.",
-        Assistant => "The agent's reply text.",
-        Tool => "Tool, lifecycle and other activity rows.",
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum RowRole { User, Assistant, Tool }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ActivityKind {
+        ToolCall, ToolResult, NativeTool, Reasoning, Compaction, Command, Terminal, Routing, Resource, Error, Unknown,
+        Retry, File, Policy, ClientTask, Browser, Sidechat, SystemNotice, SubagentMarker, TaskMarker, AnsweredDecision
     }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AttachmentKind { Image, File, Audio, Video }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TurnStatus { #[default] Idle, Running, NeedsResponse }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ReportedValue { #[default] NotReported, HarnessDefault, Value { value: String } }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ChangedFiles { Loading, Loaded { entries: Vec<ChangedFile> }, Failed { message: String } }
 }
 
-impl RowRole {
-    /// A stable lowercase name.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::User => "user",
-            Self::Assistant => "assistant",
-            Self::Tool => "tool",
-        }
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ActivityKind => "What an activity row shows." {
-        ToolCall => "A function call.",
-        ToolResult => "A function call result, streamed or committed.",
-        NativeTool => "A provider-native tool call (web search, code interpreter, MCP, ...).",
-        Reasoning => "A public reasoning summary.",
-        Compaction => "Context compaction.",
-        Command => "A slash command or skill receipt.",
-        Terminal => "A shell-mode terminal command or its output.",
-        Routing => "A model routing decision.",
-        Resource => "A session resource receipt.",
-        Error => "A failure.",
-        Unknown => "Content or an event this client does not know, shown through safe display text.",
-        Retry => "A retried model or tool call.",
-        File => "A generated file.",
-        Policy => "A policy denial.",
-        ClientTask => "A client-side task the server cancelled.",
-        Browser => "A desktop browser action (display only on mobile).",
-        Sidechat => "A side question and its answer (`session.btw_sidechat`).",
-        SystemNotice => "A runtime `[System: …]` notice the server stored as a user message: a task, timer or terminal event, or a Claude task notification.",
-        SubagentMarker => "A sub-agent's start or end (`session.subagent.delegated` and `.returned`).",
-        TaskMarker => "A task's start or end, or a plan change (`session.journal.task` and `.plan`).",
-        AnsweredDecision => "A read-only question or plan verdict reconstructed from history.",
-    }
+enum_table! {
+    impl RowRole;
+    /// Stable lowercase name.
+    #[must_use] pub const fn as_str;
+    { User => "user", Assistant => "assistant", Tool => "tool" }
 }
 
 enum_table! {
     impl ActivityKind;
-    /// A stable camel-case name (the `NativeLab` raw value).
+    /// Stable camelCase name.
     #[must_use] pub const fn as_str;
     {
         ToolCall => "toolCall", ToolResult => "toolResult", NativeTool => "nativeTool",
@@ -83,8 +56,22 @@ enum_table! {
     }
 }
 
+enum_table! {
+    impl AttachmentKind;
+    /// Stable lowercase name.
+    #[must_use] pub const fn as_str;
+    { Image => "image", File => "file", Audio => "audio", Video => "video" }
+}
+
+enum_table! {
+    impl TurnStatus;
+    /// Stable camelCase name.
+    #[must_use] pub const fn as_str;
+    { Idle => "idle", Running => "running", NeedsResponse => "needsResponse" }
+}
+
 impl ActivityKind {
-    /// A muted marker in the chat (a notice, a sub-agent's or a task's start or end): it reports what happened and is never itself a failure.
+    /// Whether this row is a muted runtime marker (never a failure).
     #[must_use]
     pub const fn is_marker(self) -> bool {
         matches!(
@@ -95,12 +82,43 @@ impl ActivityKind {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct DetailSection => "One titled block of detail text inside an activity or a session section." {
-        pub id: String => "Stable id within its parent.",
-        pub title: String => "Heading.",
-        pub text: String => "Sanitised, bounded text.",
-        pub is_code: bool => "Render monospaced.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct DetailSection { pub id: String, pub title: String, pub text: String, pub is_code: bool }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct Attachment {
+        pub id: String, pub kind: AttachmentKind, pub title: String, pub reference: Option<String>, pub mime_type: Option<String>, pub is_embedded: bool,
     }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct Activity { pub kind: ActivityKind, pub title: String, pub summary: String, pub status: Option<String>, pub details: Vec<DetailSection> }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct Row {
+        pub id: String, pub role: RowRole, pub text: String, pub is_streaming: bool, pub activity: Option<Activity>, pub attachments: Vec<Attachment>,
+        pub call_id: Option<String>, pub response_id: Option<String>, pub interrupted: bool, pub startup_delivery: Option<omnigent_protocol::sessions::StartupDelivery>,
+        pub author: Option<String>, pub agent: Option<String>, pub created_at: Option<i64>, pub origin_session_id: Option<String>, pub question_replies: Vec<QuestionReply>,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct SessionSettings {
+        pub agent_id: Option<String>, pub harness: Option<String>, pub wrapper: Option<String>, pub model_override: ReportedValue, pub base_model: Option<String>,
+        pub has_model_report: bool, pub reasoning_effort: ReportedValue, pub reported_reasoning_effort: Option<ReportedValue>, pub model_options: Vec<NativeModelOption>,
+        pub host_id: Option<String>, pub host_online: Option<bool>, pub runner_online: Option<bool>, pub runner_bound: Option<bool>, pub host_resumable: Option<bool>,
+        pub parent_id: Option<String>, pub side_chat_source_id: Option<String>, pub is_side_chat: bool, pub closed: bool, pub routing_mode: Option<String>,
+        pub side_chat_allowed: Option<bool>, pub sandbox_profile: Option<SandboxProfileName>,
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct WorkspaceFileAccess { pub editor: bool, pub shared: bool }
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct SessionHeader {
+        pub goal_observation: Option<omnigent_protocol::goal::SessionGoalObservation>, pub id: String, pub title: String, pub status: TurnStatus,
+        pub read_only: bool, pub archived: bool, pub workspace_file_access: Option<WorkspaceFileAccess>, pub permission_level: Option<i64>,
+        pub failure_message: Option<String>, pub settings: Option<SessionSettings>, pub sandbox_launch: Option<SandboxLaunch>, pub metadata_revision: Option<u64>,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct Decision { pub id: String, pub target_session_id: String, pub request: ElicitationRequest, pub answered: bool }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ChangedFile { pub path: String, pub status: String }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct QuickAnswer { pub question: String, pub answer: String, pub truncated: bool }
+    #[derive(Debug, Clone, PartialEq, Default)] pub struct SessionEventState {
+        pub status: Option<String>, pub background_task_count: Option<u64>, pub background_tasks: Option<Vec<BackgroundTaskInfo>>,
+        pub collaboration_mode: Option<String>, pub permission_mode: Option<String>, pub approval_mode: Option<String>,
+        pub context_tokens: Option<u64>, pub context_window: Option<u64>, pub total_cost_usd: Option<f64>,
+        pub usage_by_model: Option<BTreeMap<String, ModelUsage>>, pub cost_hidden: Option<bool>, pub todos: Option<Vec<Todo>>,
+        pub viewers: Option<Vec<PresenceViewer>>, pub mcp_startup: Option<BTreeMap<String, McpServerStartup>>, pub terminal_pending: Option<bool>,
+        pub sandbox: Option<SandboxStatus>, pub sandbox_settled: Option<bool>, pub resources: Option<BTreeMap<String, Map<String, Value>>>,
+        pub terminal_activity: Option<BTreeSet<String>>, pub children: Option<BTreeMap<String, Map<String, Value>>>,
+        pub changed_files: Option<BTreeMap<String, ChangedFiles>>, pub superseded_by: Option<String>, pub quick_answer: Option<QuickAnswer>,
+    }
+    #[derive(Debug, Clone, PartialEq, Default)] pub struct ConversationSnapshot { pub revision: u64, pub header: SessionHeader, pub rows: Vec<Row>, pub decisions: Vec<Decision>, pub event_state: SessionEventState }
 }
 
 impl DetailSection {
@@ -116,40 +134,6 @@ impl DetailSection {
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AttachmentKind => "What an attachment holds." {
-        Image => "An image.",
-        File => "Any other file.",
-        Audio => "Audio.",
-        Video => "Video.",
-    }
-}
-
-enum_table! {
-    impl AttachmentKind;
-    /// A stable lowercase name.
-    #[must_use] pub const fn as_str;
-    { Image => "image", File => "file", Audio => "audio", Video => "video" }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct Attachment => "A display-only attachment descriptor. Views must not fetch `reference` automatically." {
-        pub id: String => "Stable id within the row.",
-        pub kind: AttachmentKind => "What it holds.",
-        pub title: String => "File name or a generic label.",
-        pub reference: Option<String> => "A session file id or a non-embedded URL.",
-        pub mime_type: Option<String> => "Media type, when sent.",
-        pub is_embedded: bool => "The bytes were inline and have been dropped.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct Activity => "The typed presentation of a non-text row." {
-        pub kind: ActivityKind => "What the row shows.",
-        pub title: String => "Headline, for example `Using fixture-model` or `Terminal output`.",
-        pub summary: String => "One bounded line or paragraph.",
-        pub status: Option<String> => "Status as reported or derived, for example `in_progress`, `completed` or `failed`.",
-        pub details: Vec<DetailSection> => "Detail blocks.",
-    }
-}
-
 impl Activity {
     /// True for errors and failed, error or denied statuses.
     #[must_use]
@@ -158,15 +142,13 @@ impl Activity {
             || (!self.kind.is_marker() && self.status_is(&["failed", "error", "denied"]))
     }
 
-    /// True for routine bookkeeping that belongs in an activity drawer rather than the transcript: resource receipts and finished client tasks.
+    /// True for routine bookkeeping that belongs in an activity drawer rather than the transcript.
     #[must_use]
     pub fn is_routine_lifecycle(&self) -> bool {
-        if self.is_failure() {
-            return false;
-        }
-        self.kind == ActivityKind::Resource
-            || (self.kind == ActivityKind::ClientTask
-                && self.status_is(&["cancelled", "canceled", "completed"]))
+        !self.is_failure()
+            && (self.kind == ActivityKind::Resource
+                || (self.kind == ActivityKind::ClientTask
+                    && self.status_is(&["cancelled", "canceled", "completed"])))
     }
 
     fn status_is(&self, values: &[&str]) -> bool {
@@ -179,28 +161,8 @@ impl Activity {
     pub fn detail(&self, id: &str) -> Option<&str> {
         self.details
             .iter()
-            .find(|detail| detail.id == id)
-            .map(|detail| detail.text.as_str())
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct Row => "One transcript or activity row, keyed by a stable id." {
-        pub id: String => "Stable id (see above).",
-        pub role: RowRole => "Who the row belongs to.",
-        pub text: String => "The plain text of the row.",
-        pub is_streaming: bool => "The row is still receiving deltas.",
-        pub activity: Option<Activity> => "The typed presentation of a non-text row.",
-        pub attachments: Vec<Attachment> => "Attachment descriptors.",
-        pub call_id: Option<String> => "The tool call the row belongs to.",
-        pub response_id: Option<String> => "The response (turn) the row belongs to.",
-        pub interrupted: bool => "The reply was cut off by a stop or interrupt.",
-        pub startup_delivery: Option<omnigent_protocol::sessions::StartupDelivery> => "The disposition of a startup input which has no transcript item.",
-        pub author: Option<String> => "The human author.",
-        pub agent: Option<String> => "The agent that wrote it.",
-        pub created_at: Option<i64> => "When the server wrote the item, in Unix seconds; live previews have none.",
-        pub origin_session_id: Option<String> => "The session that sent a user message with `sys_session_message`; its sender line is not in `text`.",
-        pub question_replies: Vec<QuestionReply> => "A user message that is only a reply to Codex async questions: each answered question, in order.",
+            .find(|d| d.id == id)
+            .map(|d| d.text.as_str())
     }
 }
 
@@ -227,13 +189,13 @@ impl Row {
         }
     }
 
-    /// True for a live preview or an event row: rows a persisted item may replace.
+    /// True for a live preview or an event row that a persisted item may replace.
     #[must_use]
     pub fn is_ephemeral(&self) -> bool {
         self.id.starts_with(LIVE_PREFIX) || self.id.starts_with(EVENT_PREFIX)
     }
 
-    /// True for a routine lifecycle row with no attachments: it belongs in the activity drawer.
+    /// True for a routine lifecycle row with no attachments.
     #[must_use]
     pub fn is_activity_only(&self) -> bool {
         self.role == RowRole::Tool
@@ -247,41 +209,13 @@ impl Row {
     /// The kind of the row's activity.
     #[must_use]
     pub fn activity_kind(&self) -> Option<ActivityKind> {
-        self.activity.as_ref().map(|activity| activity.kind)
+        self.activity.as_ref().map(|a| a.kind)
     }
 
-    /// True for a sub-agent's handed-back report, shown as its answer: the only agent text that belongs to a tool call.
+    /// True for a sub-agent's handed-back report shown as an assistant answer.
     #[must_use]
     pub fn is_handback_report(&self) -> bool {
         self.role == RowRole::Assistant && self.activity.is_none() && self.call_id.is_some()
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TurnStatus => "The session's turn status as the conversation view shows it." {
-        #[default] Idle => "Nothing is running.",
-        Running => "A turn or background work is in progress.",
-        NeedsResponse => "A decision is pending.",
-    }
-}
-
-impl TurnStatus {
-    /// A stable camel-case name.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::Running => "running",
-            Self::NeedsResponse => "needsResponse",
-        }
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ReportedValue => "A configuration value that distinguishes \"not reported\" from an explicit harness default." {
-        #[default] NotReported => "The server has not said.",
-        HarnessDefault => "The server reported `null`: the harness default applies.",
-        Value { value: String => "The value as sent." } => "The server reported a value (unknown values are kept verbatim).",
     }
 }
 
@@ -293,7 +227,7 @@ impl ReportedValue {
         match field {
             Field::Absent => None,
             Field::Null => Some(Self::NotReported),
-            Field::Present(observation) => Some(match &observation.value {
+            Field::Present(obs) => Some(match &obs.value {
                 Field::Absent => Self::NotReported,
                 Field::Null => Self::HarnessDefault,
                 Field::Present(value) => Self::Value {
@@ -325,32 +259,6 @@ impl ReportedValue {
     }
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct SessionSettings => "The session's harness, model and execution settings, as last reported." {
-        pub agent_id: Option<String> => "The agent.",
-        pub harness: Option<String> => "The harness, for example `codex-native`.",
-        pub wrapper: Option<String> => "The `omnigent.wrapper` label.",
-        pub model_override: ReportedValue => "The requested model override (`model_override`).",
-        pub base_model: Option<String> => "The running model, including older servers’ legacy `llm_model` value.",
-        pub has_model_report: bool => "A terminal report takes precedence over a legacy snapshot’s inferred default.",
-        pub reasoning_effort: ReportedValue => "The reasoning effort (`reasoning_effort`, `session.reasoning_effort`).",
-        pub reported_reasoning_effort: Option<ReportedValue> => "The bound harness observation, absent on older servers.",
-        pub model_options: Vec<NativeModelOption> => "Native model-picker rows.",
-        pub host_id: Option<String> => "The bound host.",
-        pub host_online: Option<bool> => "The host is online.",
-        pub runner_online: Option<bool> => "The runner is online.",
-        pub runner_bound: Option<bool> => "A runner is bound.",
-        pub host_resumable: Option<bool> => "A managed host can be woken.",
-        pub parent_id: Option<String> => "The parent session of a child.",
-        pub side_chat_source_id: Option<String> => "The session a side chat was forked from (its labels); `None` for other sessions.",
-        pub is_side_chat: bool => "A side chat by its labels, Codex's `/side` fork included (which names no source).",
-        pub closed: bool => "The session takes no more messages (`omnigent.closed`): a closed sub-agent, or a side chat that has ended.",
-        pub routing_mode: Option<String> => "`cost_control_mode_override` (for example `on` for smart routing).",
-        pub side_chat_allowed: Option<bool> => "Whether the viewer may start side chats here (`side_chat_allowed`); `None` until a read says.",
-        pub sandbox_profile: Option<SandboxProfileName> => "The profile the session's sandbox launched with (`sandbox_profile`).",
-    }
-}
-
 impl SessionSettings {
     pub(crate) fn observe_model(&mut self, model: &omnigent_protocol::Field<String>) {
         if model.is_reported() {
@@ -360,36 +268,15 @@ impl SessionSettings {
     }
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct WorkspaceFileAccess => "Workspace permission from the session detail, independent of its presence in the sidebar." {
-        pub editor: bool => "The viewer can edit, or the server runs in single-user mode.",
-        pub shared: bool => "The session explicitly shares files with read-only viewers.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SessionHeader => "Session metadata shown with the conversation." {
-        pub goal_observation: Option<omnigent_protocol::goal::SessionGoalObservation> => "Latest goal observed in a list row, snapshot or live event.",
-        pub id: String => "The session id.",
-        pub title: String => "Title.",
-        pub status: TurnStatus => "Turn status.",
-        pub read_only: bool => "The caller cannot write to the session.",
-        pub archived: bool => "Archived.",
-        pub workspace_file_access: Option<WorkspaceFileAccess> => "Workspace permission once a session detail has loaded.",
-        pub permission_level: Option<i64> => "The caller's permission level.",
-        pub failure_message: Option<String> => "A readable failure of the last turn.",
-        pub settings: Option<SessionSettings> => "Harness, model and execution settings, once reported.",
-        pub sandbox_launch: Option<SandboxLaunch> => "The sandbox launch as last reported, a finished one included.",
-        pub metadata_revision: Option<u64> => "The metadata ledger's stamp; newer stamps win (see `reconcile::MetadataLedger`).",
-    }
-}
-
 impl SessionHeader {
     pub(crate) fn merge_goal(
         &mut self,
         incoming: Option<&omnigent_protocol::goal::SessionGoalObservation>,
     ) -> bool {
-        let settings = self.settings.as_ref();
+        let s = self.settings.as_ref();
         let next = crate::config::session::newest_scoped_goal(
-            settings.and_then(|s| s.harness.as_deref()),
-            settings.and_then(|s| s.wrapper.as_deref()),
+            s.and_then(|s| s.harness.as_deref()),
+            s.and_then(|s| s.wrapper.as_deref()),
             self.goal_observation.as_ref(),
             incoming,
         );
@@ -406,26 +293,8 @@ impl SessionHeader {
         Self {
             id: id.into(),
             title: title.into(),
-            status: TurnStatus::Idle,
-            read_only: false,
-            archived: false,
-            permission_level: None,
-            workspace_file_access: None,
-            failure_message: None,
-            settings: None,
-            sandbox_launch: None,
-            goal_observation: None,
-            metadata_revision: None,
+            ..Self::default()
         }
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct Decision => "A decision request (elicitation) attached to the conversation. A pending one is never hidden." {
-        pub id: String => "The elicitation id.",
-        pub target_session_id: String => "The session to resolve on (a child's id for a mirrored card).",
-        pub request: ElicitationRequest => "The request as sent.",
-        pub answered: bool => "The user answered it locally; the server has not confirmed yet.",
     }
 }
 
@@ -442,51 +311,6 @@ impl Decision {
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ChangedFiles => "The state of one environment's changed-files list." {
-        Loading => "Invalidated; the host is refetching it.",
-        Loaded { entries: Vec<ChangedFile> => "`(path, status)` pairs in server order." } => "Loaded entries.",
-        Failed { message: String => "A readable message." } => "The fetch failed.",
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ChangedFile => "One changed file." {
-        pub path: String => "The path.",
-        pub status: String => "The status, for example `modified`.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct QuickAnswer => "A `/btw` side question and its answer, shown over the composer until dismissed and never in the transcript." {
-        pub question: String => "The question.",
-        pub answer: String => "The answer.",
-        pub truncated: bool => "The terminal cut the answer short.",
-    }
-    #[derive(Debug, Clone, PartialEq, Default)] pub struct SessionEventState => "Typed, sparse session metadata reported outside the transcript." {
-        pub status: Option<String> => "The last lifecycle status label, for example `running`, `waiting`, `completed`.",
-        pub background_task_count: Option<u64> => "Running background shells.",
-        pub background_tasks: Option<Vec<BackgroundTaskInfo>> => "What each running background shell is, reported with the count.",
-        pub collaboration_mode: Option<String> => "Codex collaboration mode.",
-        pub permission_mode: Option<String> => "Permission mode.",
-        pub approval_mode: Option<String> => "Codex approval mode.",
-        pub context_tokens: Option<u64> => "Tokens in context.",
-        pub context_window: Option<u64> => "Context window.",
-        pub total_cost_usd: Option<f64> => "Cumulative cost.",
-        pub usage_by_model: Option<BTreeMap<String, ModelUsage>> => "Usage per model.",
-        pub cost_hidden: Option<bool> => "The operator hides costs: merging this drops any cost known before.",
-        pub todos: Option<Vec<Todo>> => "The native plan.",
-        pub viewers: Option<Vec<PresenceViewer>> => "Current viewers.",
-        pub mcp_startup: Option<BTreeMap<String, McpServerStartup>> => "MCP server startup states.",
-        pub terminal_pending: Option<bool> => "A terminal is being auto-created.",
-        pub sandbox: Option<SandboxStatus> => "Managed sandbox launch progress.",
-        pub sandbox_settled: Option<bool> => "A session read said no launch is in flight (`sandbox_status: null`): merging it makes a launch that a missed `ready` event left behind ready.",
-        pub resources: Option<BTreeMap<String, Map<String, Value>>> => "Live session resources by id.",
-        pub terminal_activity: Option<BTreeSet<String>> => "Terminals that produced output.",
-        pub children: Option<BTreeMap<String, Map<String, Value>>> => "Child sessions by id: the merged fields the stream reported.",
-        pub changed_files: Option<BTreeMap<String, ChangedFiles>> => "Changed files by environment.",
-        pub superseded_by: Option<String> => "The session the conversation continues in.",
-        pub quick_answer: Option<QuickAnswer> => "The latest `/btw` answer (`session.btw_sidechat`).",
-    }
-}
-
 fn take_newer<T: Clone>(target: &mut Option<T>, newer: Option<&T>) {
     if let Some(value) = newer {
         *target = Some(value.clone());
@@ -494,7 +318,7 @@ fn take_newer<T: Clone>(target: &mut Option<T>, newer: Option<&T>) {
 }
 
 impl SessionEventState {
-    /// Drops the session's cost and each model's, keeping the tokens, as the web does when the operator hides costs.
+    /// Drops the session's cost and each model's, keeping tokens.
     pub fn hide_costs(&mut self) {
         self.total_cost_usd = None;
         if let Some(models) = &mut self.usage_by_model {
@@ -509,22 +333,11 @@ impl SessionEventState {
         macro_rules! take {
             ($($field:ident),+ $(,)?) => { $(take_newer(&mut self.$field, newer.$field.as_ref());)+ };
         }
-        take!(
-            status,
-            background_task_count,
-            background_tasks,
-            collaboration_mode,
-            permission_mode,
-            approval_mode,
-            context_tokens,
-            context_window,
-            total_cost_usd,
-            usage_by_model,
-        );
+        take! { status, background_task_count, background_tasks, collaboration_mode, permission_mode, approval_mode, context_tokens, context_window, total_cost_usd, usage_by_model }
         if newer.cost_hidden == Some(true) {
             self.hide_costs();
         }
-        take!(todos, viewers, mcp_startup, terminal_pending);
+        take! { todos, viewers, mcp_startup, terminal_pending }
         if newer.sandbox_settled == Some(true)
             && let Some(sandbox) = &mut self.sandbox
         {
@@ -532,15 +345,7 @@ impl SessionEventState {
             sandbox.error = None;
             sandbox.details = None;
         }
-        take!(
-            sandbox,
-            resources,
-            terminal_activity,
-            children,
-            changed_files,
-            superseded_by,
-            quick_answer
-        );
+        take! { sandbox, resources, terminal_activity, children, changed_files, superseded_by, quick_answer }
     }
 }
 
@@ -566,26 +371,13 @@ pub(super) fn update_record<T>(
     }
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq)] pub struct ConversationSnapshot => "The whole presentable state of one conversation." {
-        pub revision: u64 => "Increases with every published change.",
-        pub header: SessionHeader => "Session metadata.",
-        pub rows: Vec<Row> => "Rows in chronological order. Ids are unique.",
-        pub decisions: Vec<Decision> => "Decision requests, pending or locally answered.",
-        pub event_state: SessionEventState => "Sparse session metadata.",
-    }
-}
-
 impl ConversationSnapshot {
     /// An empty conversation.
     #[must_use]
     pub fn new(header: SessionHeader) -> Self {
         Self {
-            revision: 0,
             header,
-            rows: Vec::new(),
-            decisions: Vec::new(),
-            event_state: SessionEventState::default(),
+            ..Self::default()
         }
     }
 
@@ -597,7 +389,7 @@ impl ConversationSnapshot {
 
     /// Decisions the user has not answered.
     pub fn pending_decisions(&self) -> impl Iterator<Item = &Decision> {
-        self.decisions.iter().filter(|decision| !decision.answered)
+        self.decisions.iter().filter(|d| !d.answered)
     }
 
     /// True when any decision is pending.
@@ -608,17 +400,17 @@ impl ConversationSnapshot {
 
     /// Rows that belong in the transcript.
     pub fn transcript_rows(&self) -> impl Iterator<Item = &Row> {
-        self.rows.iter().filter(|row| !row.is_activity_only())
+        self.rows.iter().filter(|r| !r.is_activity_only())
     }
 
     /// Routine lifecycle rows that belong in the activity drawer.
     pub fn lifecycle_rows(&self) -> impl Iterator<Item = &Row> {
-        self.rows.iter().filter(|row| row.is_activity_only())
+        self.rows.iter().filter(|r| r.is_activity_only())
     }
 
     /// The row with `id`.
     #[must_use]
     pub fn row(&self, id: &str) -> Option<&Row> {
-        self.rows.iter().find(|row| row.id == id)
+        self.rows.iter().find(|r| r.id == id)
     }
 }

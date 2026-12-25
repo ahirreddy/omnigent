@@ -65,8 +65,19 @@ public import OmnigentCoreFFI
     isRefreshing = isPreview
     defer { if loadID == id { (loadID, isRefreshing) = (nil, false) } }
     do {
-      let loaded = try await fetchCanvasSessions(
-        viewerID: viewerID, preview: preview, id: id, withProgress: wantsProgress)
+      let loaded: [SessionSummary] =
+        if wantsProgress {
+          try await core.canvasSessionsWithProgress(
+            viewerId: viewerID,
+            listener: CanvasPageRelay { [weak self] rows in
+              Task { @MainActor [weak self] in
+                guard let self, loadID == id, rows.count > partialCount else { return }
+                (partialCount, isPreview, isRefreshing) = (rows.count, true, true)
+                sessions = .loaded(rows.appendingUnseen(preview, by: \.id))
+                relayout(projects: projects, viewerID: viewerID)
+              }
+            })
+        } else { try await core.canvasSessions(viewerId: viewerID) }
       guard loadID == id, !Task.isCancelled else { return }
       let wasPreview = isPreview
       isPreview = false
@@ -83,23 +94,6 @@ public import OmnigentCoreFFI
         refreshError = coreError(error)
       }
     }
-  }
-  private func fetchCanvasSessions(
-    viewerID: String?, preview: [SessionSummary], id: UUID, withProgress: Bool
-  ) async throws -> [SessionSummary] {
-    guard withProgress else { return try await core.canvasSessions(viewerId: viewerID) }
-    let listener = CanvasPageRelay { [weak self] rows in
-      Task { @MainActor in self?.showPartial(rows, id: id, preview: preview, viewerID: viewerID) }
-    }
-    return try await core.canvasSessionsWithProgress(viewerId: viewerID, listener: listener)
-  }
-  private func showPartial(
-    _ rows: [SessionSummary], id: UUID, preview: [SessionSummary], viewerID: String?
-  ) {
-    guard loadID == id, rows.count > partialCount else { return }
-    (partialCount, isPreview, isRefreshing) = (rows.count, true, true)
-    sessions = .loaded(rows.appendingUnseen(preview, by: \.id))
-    relayout(projects: projects, viewerID: viewerID)
   }
   /// Shows `board`, remembered for the next visit.
   public func select(board: String) {

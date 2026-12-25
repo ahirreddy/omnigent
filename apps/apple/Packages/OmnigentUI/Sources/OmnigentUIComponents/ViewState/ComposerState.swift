@@ -404,8 +404,7 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   }
   /// Formatted effort label (e.g. `"Low"`, `"xHigh"`).
   public static func effortLabel(_ effort: String) -> String {
-    ["xhigh", "x-high", "extra_high"].contains(effort.lowercased())
-      ? "xHigh" : effort.sentenceCased
+    ["xhigh", "x-high", "extra_high"].contains(effort.lowercased()) ? "xHigh" : effort.sentenceCased
   }
 }
 /// Immediate action performed when the user submits the composer.
@@ -467,9 +466,7 @@ nonisolated public enum ComposerAttachmentInput: Hashable, Sendable {
 /// One host entry in the Host chip menu.
 nonisolated public struct ComposerHost: Hashable, Sendable, Identifiable {
   /// Whether the host is a cloud sandbox or user machine.
-  public enum Kind: Hashable, Sendable {
-    case cloud, machine
-  }
+  public enum Kind: Hashable, Sendable { case cloud, machine }
   /// Host id.
   public var id: String
   /// Display name.
@@ -540,9 +537,7 @@ struct PromptRecall: Equatable {
   }
 }
 /// Whether the composer sends to an existing session or starts a new one.
-nonisolated public enum ComposerPurpose: Hashable, Sendable {
-  case session, start
-}
+nonisolated public enum ComposerPurpose: Hashable, Sendable { case session, start }
 /// Risk level for an approval mode, ordered safest to most permissive.
 public typealias ApprovalRisk = OmnigentCoreFFI.ApprovalRisk
 /// One approval mode offered by a harness.
@@ -967,8 +962,7 @@ nonisolated public struct HarnessQueuedPrompt: Hashable, Sendable, Identifiable 
   }
 }
 /// Action starting a pending harness prompt without re-sending its text.
-@MainActor
-public struct PendingSubmission {
+@MainActor public struct PendingSubmission {
   private let startsAll: Bool
   /// Whether the harness can accept this request now.
   public let isEnabled: Bool

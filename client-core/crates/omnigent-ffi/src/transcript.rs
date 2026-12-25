@@ -110,92 +110,90 @@ ffi_enums! {
     pub enum StartedSideChat { Created { side_chat: CreatedSideChat }, AwaitingFork }
 }
 
-struct_from!(core::Activity => Activity {
-    same: [kind, title, summary, status, details],
-    pre(a): { is_failure: a.is_failure(), recovery: a.recovery() },
-});
-struct_from!(core::Row => Row {
-    same: [
-        id, role, text, is_streaming, attachments, call_id, response_id, interrupted,
-        author, agent, created_at, origin_session_id, startup_delivery, question_replies,
-    ],
-    opt_into: [activity],
-    pre(r): { is_ephemeral: r.is_ephemeral(), is_activity_only: r.is_activity_only() },
-});
-enum_from!(core::RowOp => RowOp {
-    S::Insert { index, row } => Self::Insert { index, row: row.into() },
-    S::Update { index, row } => Self::Update { index, row: row.into() },
-    S::Remove { id } => Self::Remove { id },
-});
-struct_from!(omnigent_protocol::sessions::NativeModelOption => ModelOption {
-    same: [id, model, display_name, default_reasoning_effort],
-    set(o): {
-        supported_reasoning_efforts: o.supported_reasoning_efforts.into_iter().map(|e| e.reasoning_effort).collect(),
-        is_default: o.is_default.unwrap_or(false),
-        hidden: o.hidden.unwrap_or(false),
-    },
-});
-struct_from!(core::SessionSettings => SessionSettings {
-    same: [
-        agent_id, harness, wrapper, model_override, base_model, reasoning_effort,
-        reported_reasoning_effort, host_id, host_online, runner_online, runner_bound,
-        host_resumable, parent_id, side_chat_source_id, routing_mode, side_chat_allowed,
-        sandbox_profile, is_side_chat, closed,
-    ],
-    vec_into: [model_options],
-});
-struct_from!(core::SessionHeader => SessionHeader {
-    same: [id, title, status, read_only, archived, permission_level, failure_message, sandbox_launch],
-    opt_into: [goal_observation, settings],
-    set(h): {
-        workspace_files_allowed: h.workspace_file_access.map(|a| a.editor || a.shared),
-        is_placeholder: h.metadata_revision.is_none(),
-    },
-});
+struct_from! {
+    core::Activity => Activity {
+        same: [kind, title, summary, status, details],
+        pre(a): { is_failure: a.is_failure(), recovery: a.recovery() },
+    };
+    core::Row => Row {
+        same: [
+            id, role, text, is_streaming, attachments, call_id, response_id, interrupted,
+            author, agent, created_at, origin_session_id, startup_delivery, question_replies,
+        ],
+        opt_into: [activity],
+        pre(r): { is_ephemeral: r.is_ephemeral(), is_activity_only: r.is_activity_only() },
+    };
+    omnigent_protocol::sessions::NativeModelOption => ModelOption {
+        same: [id, model, display_name, default_reasoning_effort],
+        set(o): {
+            supported_reasoning_efforts: o.supported_reasoning_efforts.into_iter().map(|e| e.reasoning_effort).collect(),
+            is_default: o.is_default.unwrap_or(false),
+            hidden: o.hidden.unwrap_or(false),
+        },
+    };
+    core::SessionSettings => SessionSettings {
+        same: [
+            agent_id, harness, wrapper, model_override, base_model, reasoning_effort,
+            reported_reasoning_effort, host_id, host_online, runner_online, runner_bound,
+            host_resumable, parent_id, side_chat_source_id, routing_mode, side_chat_allowed,
+            sandbox_profile, is_side_chat, closed,
+        ],
+        vec_into: [model_options],
+    };
+    core::SessionHeader => SessionHeader {
+        same: [id, title, status, read_only, archived, permission_level, failure_message, sandbox_launch],
+        opt_into: [goal_observation, settings],
+        set(h): {
+            workspace_files_allowed: h.workspace_file_access.map(|a| a.editor || a.shared),
+            is_placeholder: h.metadata_revision.is_none(),
+        },
+    };
+    tools::SideChatStart => SideChatStart { same: [draft], into: [delivery] };
+    tools::CreatedSideChat => CreatedSideChat { same: [session_id], into: [first_message] };
+    tools::SessionGoalObservation => SessionGoalObservation { same: [source, reported_at], opt_into: [goal] };
+    &SessionGoalObservation => tools::SessionGoalObservation {
+        same: [reported_at], clone: [source],
+        set(v): {
+            goal: v.goal.as_ref().map(|g| tools::SessionGoal {
+                objective: g.objective.clone(), status: g.status.clone(),
+                token_budget: g.token_budget, tokens_used: g.tokens_used,
+                time_used_seconds: g.time_used_seconds,
+            }),
+        },
+    };
+    tools::SessionGoal => SessionGoal {
+        same: [objective, status, token_budget, tokens_used, time_used_seconds],
+        pre(g): { can_pause: g.can_pause(), can_resume: g.can_resume() },
+    };
+}
+
+enum_from! {
+    core::RowOp => RowOp {
+        S::Insert { index, row } => Self::Insert { index, row: row.into() },
+        S::Update { index, row } => Self::Update { index, row: row.into() },
+        S::Remove { id } => Self::Remove { id },
+    };
+    tools::SideChatDelivery => SideChatDelivery {
+        S::ForkThenSend => Self::ForkThenSend,
+        S::SendToParent { .. } => Self::SendToParent,
+    };
+    tools::StartedSideChat => StartedSideChat {
+        unit: [AwaitingFork],
+        S::Created(created) => Self::Created { side_chat: created.into() },
+    };
+}
 
 impl TranscriptChange {
     pub(crate) fn from_changes(changes: &core::ChangeSet) -> Option<Self> {
-        if changes.rows.is_empty() && changes.header.is_none() && changes.sections.is_none() {
-            return None;
-        }
-        Some(Self {
-            rows: changes.rows.iter().cloned().map(Into::into).collect(),
-            header: changes.header.clone().map(Into::into),
-            sections: changes.sections.clone(),
-        })
+        (!changes.rows.is_empty() || changes.header.is_some() || changes.sections.is_some()).then(
+            || Self {
+                rows: changes.rows.iter().cloned().map(Into::into).collect(),
+                header: changes.header.clone().map(Into::into),
+                sections: changes.sections.clone(),
+            },
+        )
     }
 }
-
-enum_from!(tools::SideChatDelivery => SideChatDelivery {
-    S::ForkThenSend => Self::ForkThenSend,
-    S::SendToParent { .. } => Self::SendToParent,
-});
-struct_from!(tools::SideChatStart => SideChatStart { same: [draft], into: [delivery] });
-struct_from!(tools::CreatedSideChat => CreatedSideChat { same: [session_id], into: [first_message] });
-enum_from!(tools::StartedSideChat => StartedSideChat {
-    unit: [AwaitingFork],
-    S::Created(created) => Self::Created { side_chat: created.into() },
-});
-struct_from!(tools::SessionGoalObservation => SessionGoalObservation {
-    same: [source, reported_at], opt_into: [goal],
-});
-struct_from!(&SessionGoalObservation => tools::SessionGoalObservation {
-    same: [reported_at],
-    clone: [source],
-    set(v): {
-        goal: v.goal.as_ref().map(|g| tools::SessionGoal {
-            objective: g.objective.clone(),
-            status: g.status.clone(),
-            token_budget: g.token_budget,
-            tokens_used: g.tokens_used,
-            time_used_seconds: g.time_used_seconds,
-        }),
-    },
-});
-struct_from!(tools::SessionGoal => SessionGoal {
-    same: [objective, status, token_budget, tokens_used, time_used_seconds],
-    pre(g): { can_pause: g.can_pause(), can_resume: g.can_resume() },
-});
 
 fn task_row(row: view::TaskRow) -> TaskRow {
     let (state_label, action_title) = (
@@ -212,8 +210,7 @@ fn task_row(row: view::TaskRow) -> TaskRow {
             history: row.history.into_iter().map(|entry| {
                 let label = entry.status.label().to_owned();
                 map_struct!(entry => TaskHistoryEntry {
-                    same: [id, status, text, created_at, restarted],
-                    vars: [label],
+                    same: [id, status, text, created_at, restarted], vars: [label],
                 })
             }).collect(),
         },
@@ -285,8 +282,7 @@ session_methods! {
     fwd session_journal_since(session_id: String = r, after_id: String = r) -> Option<Vec<JournalEntry>>;
     fwd list_side_chats(session_id: String = r) -> Vec<String>;
     async fn start_side_chat(session_id: String, harness: Option<String>, text: String, model_override: Option<String>, reasoning_effort: Option<String>) -> StartedSideChat => into |s| async move {
-        let cfg = tools::SideChatConfig { model_override, reasoning_effort };
-        s.start_side_chat(&session_id, harness.as_deref(), &text, &cfg).await
+        s.start_side_chat(&session_id, harness.as_deref(), &text, &tools::SideChatConfig { model_override, reasoning_effort }).await
     };
     fwd set_plan_mode(session_id: String = r, on: bool) -> bool;
     fwd refresh_session_goal(session_id: String = r, strict: bool) -> Option<SessionGoal> => opt;

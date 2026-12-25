@@ -100,10 +100,8 @@
     let width = limit.width.map { max(0, $0 - insets.horizontal) }
     let height = limit.height.map { max(0, $0 - insets.vertical) }
     let available = (vertical ? height : width).flatMap { $0.isFinite ? $0 : nil }
-    var lengths = [CGFloat](repeating: 0, count: children.count)
-    var breadths = lengths
-    var occupied = CGFloat(max(0, children.count - 1)) * spacing
-    var (shares, widest) = (CGFloat(0), CGFloat(0))
+    var (lengths, breadths) = ([CGFloat](repeating: 0, count: children.count), [CGFloat](repeating: 0, count: children.count))
+    var (occupied, shares, widest) = (CGFloat(max(0, children.count - 1)) * spacing, CGFloat(0), CGFloat(0))
     for (index, item) in children.enumerated() {
       if item.share > 0 && item.fixed == nil && available != nil {
         shares += item.share
@@ -112,28 +110,26 @@
       let measured = item.view.contentSizeThatFits(width: vertical ? width : item.fixed)
       let length = item.fixed ?? (vertical ? measured.height : measured.width)
       let breadth = vertical ? measured.width : measured.height
-      (lengths[index], breadths[index]) = (length, breadth)
-      widest = max(widest, breadth)
-      occupied += length
+      (lengths[index], breadths[index], widest, occupied) = (length, breadth, max(widest, breadth), occupied + length)
     }
     if shares > 0, let available {
       let free = max(0, available - occupied)
       for (index, item) in children.enumerated() where item.share > 0 && item.fixed == nil {
         let budget = free * item.share / shares
-        let length: CGFloat
-        if item.hugs {
-          let natural = item.view.contentSizeThatFits(
-            width: vertical ? width : nil, height: vertical ? nil : height)
-          length = min(budget, vertical ? natural.height : natural.width)
-        } else {
-          length = budget
-        }
+        let length: CGFloat =
+          if item.hugs {
+            min(
+              budget,
+              vertical
+                ? item.view.contentSizeThatFits(width: width, height: nil).height
+                : item.view.contentSizeThatFits(width: nil, height: height).width)
+          } else {
+            budget
+          }
         let measured = item.view.contentSizeThatFits(
           width: vertical ? width : length, height: vertical ? length : nil)
         let breadth = vertical ? measured.width : measured.height
-        (lengths[index], breadths[index]) = (length, breadth)
-        widest = max(widest, breadth)
-        occupied += length
+        (lengths[index], breadths[index], widest, occupied) = (length, breadth, max(widest, breadth), occupied + length)
       }
     }
     if let rect { place(children, lengths: lengths, breadths: breadths, rect: rect) }
@@ -142,9 +138,8 @@
       height: (vertical ? occupied : widest) + insets.vertical)
   }
   private func place(_ children: [Item], lengths: [CGFloat], breadths: [CGFloat], rect: CGRect) {
-    let rtl = isLayoutRightToLeft
+    let (rtl, vertical) = (isLayoutRightToLeft, axis == .vertical)
     let area = insets.inset(rect, rtl: rtl)
-    let vertical = axis == .vertical
     let span = vertical ? area.width : area.height
     var cursor: CGFloat = 0
     for index in children.indices {
@@ -155,8 +150,7 @@
         case .center: floor((span - breadth) / 2)
         case .end: span - breadth
         }
-      let leading = vertical ? offset : cursor
-      let width = vertical ? breadth : lengths[index]
+      let (leading, width) = (vertical ? offset : cursor, vertical ? breadth : lengths[index])
       children[index].view.place(
         in: CGRect(
           x: rtl ? area.maxX - leading - width : area.minX + leading,

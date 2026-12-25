@@ -8,14 +8,26 @@ use crate::macros::{enum_table, pub_enums, pub_structs};
 use crate::session_environment::sandbox_label;
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "SandboxLaunchStage"))] pub enum LaunchStage => "A stage of a sandbox launch." {
-        Provisioning => "Creating the sandbox.",
-        ActionRequired => "Creating the sandbox, which waits on the user.",
-        Cloning => "Cloning the repository workspace.",
-        Starting => "Starting the host inside the sandbox.",
-        Connecting => "Launching the agent's runner on that host.",
-        Ready => "The launch succeeded: the sandbox's host and runner now speak for it.",
-        Failed => "The launch failed.",
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "SandboxLaunchStage"))] pub enum LaunchStage { Provisioning, ActionRequired, Cloning, Starting, Connecting, Ready, Failed }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SandboxPhase { Launching, ActionRequired, Failed, Running, Waking, AgentAsleep, Asleep, Offline, Unknown }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SandboxOperation { Wake, Stop }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SandboxOperationOutcome { Started, AlreadyRunning, Stopped }
+}
+
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxLaunch { pub stage: LaunchStage, pub provider: Option<String>, pub details: Option<String>, pub error: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxProfileName { pub provider: String, pub name: String }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxSignals {
+        pub launch: Option<SandboxLaunch>, pub profile: Option<SandboxProfileName>, pub host_sandbox: Option<String>, pub host_id: Option<String>,
+        pub host_online: Option<bool>, pub runner_online: Option<bool>, pub host_resumable: Option<bool>, pub turn_active: bool, pub can_edit: bool, pub is_owner: bool,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxOperationState {
+        pub operation: SandboxOperation, pub title: String, pub help: String, pub unavailable_reason: Option<String>, pub is_destructive: bool,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxState {
+        pub phase: SandboxPhase, pub stage: Option<LaunchStage>, pub title: String, pub profile: Option<String>, pub summary: String,
+        pub hint: Option<String>, pub details: Option<String>, pub error: Option<String>, pub host_online: Option<bool>, pub runner_online: Option<bool>,
+        pub operations: Vec<SandboxOperationState>,
     }
 }
 
@@ -56,15 +68,6 @@ impl LaunchStage {
     #[must_use]
     pub const fn is_in_progress(self) -> bool {
         !matches!(self, Self::Failed | Self::ActionRequired | Self::Ready)
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxLaunch => "A sandbox launch as the server last reported it." {
-        pub stage: LaunchStage => "The stage.",
-        pub provider: Option<String> => "The provider being launched, for example `modal`.",
-        pub details: Option<String> => "What the user must do, when the stage is [`LaunchStage::ActionRequired`].",
-        pub error: Option<String> => "Why it failed, when the stage is [`LaunchStage::Failed`].",
     }
 }
 
@@ -115,13 +118,6 @@ impl SandboxLaunch {
     }
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxProfileName => "The profile a sandbox launched with, as the session names it (`sandbox_profile`)." {
-        pub provider: String => "The profile's provider.",
-        pub name: String => "Its display name.",
-    }
-}
-
 impl SandboxProfileName {
     /// The session's profile; `None` when it reports none or one without a name.
     #[must_use]
@@ -137,67 +133,6 @@ impl SandboxProfileName {
             provider: text("provider")?,
             name: text("name")?,
         })
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxSignals => "What a session reports about its sandbox." {
-        pub launch: Option<SandboxLaunch> => "The launch as last reported, a finished one included.",
-        pub profile: Option<SandboxProfileName> => "The profile it launched with.",
-        pub host_sandbox: Option<String> => "The bound host's sandbox name in the host list (\"Modal Sandbox\"); `None` for a machine.",
-        pub host_id: Option<String> => "The bound host.",
-        pub host_online: Option<bool> => "The host tunnel is up; `None` until reported.",
-        pub runner_online: Option<bool> => "The runner is connected; `None` until reported.",
-        pub host_resumable: Option<bool> => "The server can resume the stopped sandbox in place.",
-        pub turn_active: bool => "A turn is running or waiting to start.",
-        pub can_edit: bool => "The viewer may send to the session.",
-        pub is_owner: bool => "The viewer owns the session.",
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SandboxPhase => "Where a sandbox is in its life." {
-        Launching => "A launch is under way.",
-        ActionRequired => "A launch waits on the user.",
-        Failed => "The launch failed.",
-        Running => "The agent's runner is connected.",
-        Waking => "A turn is bringing the sandbox or its agent back.",
-        AgentAsleep => "The sandbox is up and its agent is not; the next message starts it.",
-        Asleep => "The sandbox is stopped and the server resumes it on the next message.",
-        Offline => "The sandbox is gone; the server can only launch a new one.",
-        Unknown => "The server has not said.",
-    }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SandboxOperation => "Something a client can ask of a sandbox session." {
-        Wake => "Wake the sandbox, or relaunch it, and start its agent (`retry_session`).",
-        Stop => "End the agent's process (`stop_session`); the sandbox sleeps on its own when idle.",
-    }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SandboxOperationOutcome => "What the server did with an operation it took." {
-        Started => "It is bringing the sandbox and its agent back.",
-        AlreadyRunning => "Nothing needed waking: the agent's runner was already connected.",
-        Stopped => "It ended the agent's process, or found none running.",
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxOperationState => "One operation as a button: its title and why it does not apply now." {
-        pub operation: SandboxOperation => "The operation.",
-        pub title: String => "The button's title in the current phase.",
-        pub help: String => "What it does.",
-        pub unavailable_reason: Option<String> => "Why it cannot run now; `None` when it can.",
-        pub is_destructive: bool => "It ends running work, so it is confirmed while a turn runs.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SandboxState => "A session's sandbox, ready to show." {
-        pub phase: SandboxPhase => "Where it is in its life.",
-        pub stage: Option<LaunchStage> => "The launch stage, until the launch is ready.",
-        pub title: String => "The provider's name, for example \"Modal Sandbox\"; \"Sandbox\" when unknown.",
-        pub profile: Option<String> => "The profile it launched with.",
-        pub summary: String => "The state in words.",
-        pub hint: Option<String> => "What happens next without the user, for a sandbox at rest.",
-        pub details: Option<String> => "What the user must do, while the launch waits on them.",
-        pub error: Option<String> => "Why the launch failed.",
-        pub host_online: Option<bool> => "The host tunnel is up; `None` until reported.",
-        pub runner_online: Option<bool> => "The runner is connected; `None` until reported.",
-        pub operations: Vec<SandboxOperationState> => "The supported operations, each with why it does not apply now.",
     }
 }
 

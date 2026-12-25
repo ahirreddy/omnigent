@@ -8,42 +8,27 @@ public import OmnigentPlatform
 #endif
 /// Displays a workspace file in preview, source, edit, media, spreadsheet, or binary fallback mode.
 public struct FileViewerView: WorkspaceScreen {
-  static let viewModeKey = "workspace.fileViewMode"
-  static let showsCommentsKey = "workspace.showsComments"
-  let file: WorkspaceFile
-  let line: UInt64?
-  let source: any WorkspaceDataSource
-  let actions: WorkspaceActions
-  let editor: FileEditor?
-  let review: FileReviewContext?
-  let linkedCommentID: String?
-  var browser: WorkspaceBrowserModel?
-  var defaults = UserDefaults.standard
+  static let viewModeKey = "workspace.fileViewMode", showsCommentsKey = "workspace.showsComments"
+  let file: WorkspaceFile, line: UInt64?, source: any WorkspaceDataSource, actions: WorkspaceActions
+  let editor: FileEditor?, review: FileReviewContext?, linkedCommentID: String?
+  var browser: WorkspaceBrowserModel?, defaults = UserDefaults.standard
   /// Creates a file viewer screen.
-  public init(file: WorkspaceFile, line: UInt64? = nil, source: any WorkspaceDataSource,
-    actions: WorkspaceActions = .none, editor: FileEditor? = nil,
-    review: FileReviewContext? = nil, linkedCommentID: String? = nil) {
-    (self.file, self.line, self.source, self.actions, self.editor, self.review, self.linkedCommentID) =
-      (file, line, source, actions, editor, review, linkedCommentID)
+  public init(file: WorkspaceFile, line: UInt64? = nil, source: any WorkspaceDataSource, actions: WorkspaceActions = .none,
+    editor: FileEditor? = nil, review: FileReviewContext? = nil, linkedCommentID: String? = nil) {
+    (self.file, self.line, self.source, self.actions, self.editor, self.review, self.linkedCommentID) = (file, line, source, actions, editor, review, linkedCommentID)
   }
   /// Creates the native file viewer.
   public func makeView() -> NativeView { makeBoundView(FileViewerPane(defaults: defaults)) }
   /// Updates an existing file viewer in place.
-  public func update(_ view: NativeView, context: NativeViewContext?) {
-    updateBoundView(view, as: FileViewerPane.self, context: context) { $0.show(self) }
-  }
+  public func update(_ view: NativeView, context: NativeViewContext?) { updateBoundView(view, as: FileViewerPane.self, context: context) { $0.show(self) } }
   var modes: [FileViewMode] {
     if !routing.modes.isEmpty { return routing.modes }
     var modes: [FileViewMode] = previewKind == nil ? [] : [.preview]
-    if case .text = file.preview { modes.append(.source) } else if previewKind == .dataTable {
-      modes.append(.source)
-    }
+    if case .text = file.preview { modes.append(.source) } else if previewKind == .dataTable { modes.append(.source) }
     if editor != nil, actions.canEdit { modes.append(.edit) }
     return modes
   }
-  var routing: WorkspaceMarkdownFileRouting {
-    WorkspaceMarkdownFileRouting(file: file, editor: actions.canEdit ? editor : nil)
-  }
+  var routing: WorkspaceMarkdownFileRouting { WorkspaceMarkdownFileRouting(file: file, editor: actions.canEdit ? editor : nil) }
   var previewKind: FilePreviewKind? {
     let kind = FilePreviewKind.of(path: file.path)
     if kind == .dataTable, file.dataTable != nil { return kind }
@@ -61,20 +46,15 @@ public struct FileViewerView: WorkspaceScreen {
     return editor.isDirty ? editor.text : text.text
   }
   func notice(showsTable: Bool) -> String? {
+    let server = "The server returned the first \(file.byteCount.formatted(.byteCount(style: .file)))."
     switch file.preview {
     case .text(let text):
       let clipped = text.clipped && !showsTable
       guard text.serverTruncated || clipped else { return nil }
-      return clipped
-        ? "Showing the first \(text.lineCount.formatted()) lines. Open the file to see all of it."
-        : serverNotice
-    case .binary where showsTable && file.dataTable?.truncated == true: return serverNotice
+      return clipped ? "Showing the first \(text.lineCount.formatted()) lines. Open the file to see all of it." : server
+    case .binary where showsTable && file.dataTable?.truncated == true: return server
     default: return nil
     }
-  }
-  var downloadFile: (() -> Void)? { actions.download.map { download in { download(file.path) } } }
-  var serverNotice: String {
-    "The server returned the first \(file.byteCount.formatted(.byteCount(style: .file)))."
   }
   var details: String {
     var parts: [String] = []
@@ -89,35 +69,23 @@ public struct FileViewerView: WorkspaceScreen {
     case .video: return "Video"
     case .binary: break
     }
-    parts.append(file.byteCount.formatted(.byteCount(style: .file)))
-    return parts.joined(separator: "  ")
+    return (parts + [file.byteCount.formatted(.byteCount(style: .file))]).joined(separator: "  ")
   }
 }
-final class FileViewerPane: WorkspaceSurface {
-  private let mode: StoredPreference<FileViewMode>
-  private let comments: StoredPreference<Bool>
-  private let header = FileHeader(frame: .zero)
-  private let notice = WorkspaceNotice(frame: .zero)
-  private let divider = WorkspaceRule()
-  private let commentDivider = WorkspaceRule()
-  private var content: NativeView?
-  private var contentType: ObjectIdentifier?
-  private var commentPanel: NativeView?
-  private var selectedID: String?
-  private var showsLinkedComment = false
-  private var dismissedLine: UInt64?
-  private var largeFileMode: FileViewMode?
-  private var model: FileViewerView?
-  private var hasNotice = false
-  private var shownMode: FileViewMode = .preview
+private final class FileViewerPane: WorkspaceSurface {
+  private let mode: StoredPreference<FileViewMode>, comments: StoredPreference<Bool>
+  private let header = FileHeader(frame: .zero), notice = WorkspaceNotice(frame: .zero)
+  private let divider = WorkspaceRule(), commentDivider = WorkspaceRule()
+  private var content: NativeView?, contentType: ObjectIdentifier?, commentPanel: NativeView?, selectedID: String?
+  private var dismissedLine: UInt64?, largeFileMode: FileViewMode?, model: FileViewerView?
+  private var showsLinkedComment = false, hasNotice = false, shownMode: FileViewMode = .preview
   private var commentsVisible: Bool { showsLinkedComment || comments.value }
   init(defaults: UserDefaults) {
     mode = StoredPreference(FileViewerView.viewModeKey, default: .preview, store: defaults)
     comments = StoredPreference(FileViewerView.showsCommentsKey, default: false, store: defaults)
     super.init(frame: .zero)
     addSubviews([header, divider])
-    header.choose = { [weak self] in self?.request($0) }
-    header.toggle = { [weak self] in if let self { setComments(!commentsVisible) } }
+    (header.choose, header.toggle) = ({ [weak self] in self?.request($0) }, { [weak self] in if let self { setComments(!commentsVisible) } })
     identify("workspace.viewer")
   }
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
@@ -131,14 +99,10 @@ final class FileViewerPane: WorkspaceSurface {
       dismissedLine = nil
       if next.line != nil, next.routing.usesSourceEditor { largeFileMode = .edit }
     }
-    if changed || model?.linkedCommentID != next.linkedCommentID {
-      (selectedID, showsLinkedComment) = (next.linkedCommentID, next.linkedCommentID != nil)
-    }
+    if changed || model?.linkedCommentID != next.linkedCommentID { (selectedID, showsLinkedComment) = (next.linkedCommentID, next.linkedCommentID != nil) }
     (model, shownMode) = (next, resolveMode(next))
-    let table = next.previewKind == .dataTable && shownMode == .preview
-    header.show(
-      next, mode: shownMode, commentsVisible: commentsVisible, table: table, context: context)
-    let warning = next.notice(showsTable: table)
+    let table = next.previewKind == .dataTable && shownMode == .preview, warning = next.notice(showsTable: table)
+    header.show(next, mode: shownMode, commentsVisible: commentsVisible, table: table, context: context)
     hasNotice = warning != nil
     display(notice, when: hasNotice)
     if let warning { notice.show(warning, symbol: "scissors") }
@@ -156,23 +120,25 @@ final class FileViewerPane: WorkspaceSurface {
   }
   private func request(_ choice: FileViewMode) {
     guard choice != shownMode, let model else { return }
-    if shownMode == .edit, let editor = model.editor, editor.isDirty {
-      header.resetMode(shownMode)
-      askToSave("Save changes before switching views?") { [weak self] answer in
-        guard let self, self.model?.editor === editor else { return }
-        switch answer {
-        case .save:
-          Task {
-            await editor.save()
-            if !editor.isDirty { self.select(choice) }
-          }
-        case .discard:
-          editor.revert()
-          self.select(choice)
-        case .cancel: break
+    guard shownMode == .edit, let editor = model.editor, editor.isDirty else {
+      select(choice)
+      return
+    }
+    header.resetMode(shownMode)
+    askToSave("Save changes before switching views?") { [weak self] answer in
+      guard let self, self.model?.editor === editor else { return }
+      switch answer {
+      case .save:
+        Task {
+          await editor.save()
+          if !editor.isDirty { self.select(choice) }
         }
+      case .discard:
+        editor.revert()
+        self.select(choice)
+      case .cancel: break
       }
-    } else { select(choice) }
+    }
   }
   private func select(_ choice: FileViewMode) {
     guard let model else { return }
@@ -184,23 +150,16 @@ final class FileViewerPane: WorkspaceSurface {
     let file = next.file
     switch file.preview {
     case .text(let text): showText(text, next)
-    case .binary where table:
-      install(FilePreviewView(kind: .dataTable, text: "", table: file.dataTable))
-    case .image(let format, let data):
-      install(ImagePreview(format: format, data: data, byteCount: file.byteCount))
+    case .binary where table: install(FilePreviewView(kind: .dataTable, text: "", table: file.dataTable))
+    case .image(let format, let data): install(ImagePreview(format: format, data: data, byteCount: file.byteCount))
     case .pdf(let data, let truncated):
-      install(PDFPreviewView(data: data, truncated: truncated, path: file.path, review: next.review,
-          selectedCommentID: selection, comment: { [weak self] in self?.compose($0) }))
-    case .model(let format, let data, let truncated):
-      install(ModelPreviewView(format: format, data: data, truncated: truncated))
+      install(PDFPreviewView(data: data, truncated: truncated, path: file.path, review: next.review, selectedCommentID: selection, comment: { [weak self] in self?.compose($0) }))
+    case .model(let format, let data, let truncated): install(ModelPreviewView(format: format, data: data, truncated: truncated))
     case .spreadsheet(_, let preview):
-      install(SpreadsheetView(preview: preview, download: next.downloadFile))
+      install(SpreadsheetView(preview: preview, download: next.actions.download.map { download in { download(file.path) } }))
     case .video:
-      let card = WorkspaceVideoView(
-        path: file.path, source: next.source, download: next.actions.download)
-      let container = (contentType == ObjectIdentifier(WorkspaceVideoView.self)
-          ? content as? NativeScrollPane : nil)
-        ?? NativeScrollPane(content: VideoCard(frame: .zero), centersShortContent: true)
+      let card = WorkspaceVideoView(path: file.path, source: next.source, download: next.actions.download)
+      let container = (contentType == ObjectIdentifier(WorkspaceVideoView.self) ? content as? NativeScrollPane : nil) ?? NativeScrollPane(content: VideoCard(frame: .zero), centersShortContent: true)
       (container.insets, container.centersShortContent) = (ContentInsets(16), true)
       container.use(context)
       card.update(container.content, context: context)
@@ -208,44 +167,36 @@ final class FileViewerPane: WorkspaceSurface {
     case .binary(let reason):
       let status = content as? WorkspaceStatus ?? WorkspaceStatus(frame: .zero)
       status.use(context)
-      status.show("No Preview", symbol: "doc.questionmark",
-        detail: "\(reason.explanation) \(file.byteCount.formatted(.byteCount(style: .file))).")
+      status.show("No Preview", symbol: "doc.questionmark", detail: "\(reason.explanation) \(file.byteCount.formatted(.byteCount(style: .file))).")
       replace(with: status, type: WorkspaceStatus.self)
     }
   }
   private func showText(_ text: TextPreview, _ next: FileViewerView) {
     let comment: (FileTextSpan) -> Void = { [weak self] in self?.compose($0) }
-    let show: (String) -> Void = { [weak self] identifier in
-      self?.selectedID = identifier
+    let show: (String) -> Void = { [weak self] in
+      self?.selectedID = $0
       self?.setComments(true)
     }
     if let editor = next.editor, shownMode == .edit, next.actions.canEdit {
       install(FileEditorView(editor: editor, language: text.skipHighlighting ? nil : text.language,
-          isMarkdown: next.previewKind == .markdown && !next.routing.usesSourceEditor,
-          review: next.review, citedLine: next.line != dismissedLine ? next.line : nil,
-          focusedComment: next.review?.comments.first { $0.id == selectedID }, comment: comment))
+        isMarkdown: next.previewKind == .markdown && !next.routing.usesSourceEditor, review: next.review,
+        citedLine: next.line != dismissedLine ? next.line : nil, focusedComment: next.review?.comments.first { $0.id == selectedID }, comment: comment))
     } else if let kind = next.previewKind, shownMode == .preview {
-      let htmlReview: HTMLPreviewReview? = if kind == .html, let review = next.review {
-          HTMLPreviewReview(path: next.file.path, review: review, source: next.source,
-            isDirty: next.editor?.isDirty == true, selectedCommentID: selection,
-            comment: comment, show: show)
-        } else { nil }
-      install(FilePreviewView(
-          kind: kind, text: next.editedText(text), table: next.shownTable, htmlReview: htmlReview))
+      let htmlReview: HTMLPreviewReview? = kind == .html ? next.review.map {
+        HTMLPreviewReview(path: next.file.path, review: $0, source: next.source, isDirty: next.editor?.isDirty == true, selectedCommentID: selection, comment: comment, show: show)
+      } : nil
+      install(FilePreviewView(kind: kind, text: next.editedText(text), table: next.shownTable, htmlReview: htmlReview))
     } else if next.editor?.isDirty == true {
       var edited = text
       edited.text = next.editedText(text)
       install(CodeTextView(preview: edited, markedLine: next.line))
     } else {
-      install(CodeTextView(
-          preview: text, markedLine: next.line, path: next.file.path, review: next.review,
-          selectedCommentID: selectedID, comment: comment, showComment: show))
+      install(CodeTextView(preview: text, markedLine: next.line, path: next.file.path, review: next.review, selectedCommentID: selectedID, comment: comment, showComment: show))
     }
   }
   private func install<Page: WorkspaceScreen>(_ page: Page) {
-    if let content, contentType == ObjectIdentifier(Page.self) {
-      page.update(content, context: context)
-    } else { replace(with: page.makeView(in: context), type: Page.self) }
+    if let content, contentType == ObjectIdentifier(Page.self) { page.update(content, context: context) }
+    else { replace(with: page.makeView(in: context), type: Page.self) }
   }
   private func replace(with child: NativeView, type: Any.Type) {
     contentType = ObjectIdentifier(type)
@@ -257,10 +208,10 @@ final class FileViewerPane: WorkspaceSurface {
   }
   private var selection: NativeValue<String?> {
     NativeValue(get: { [weak self] in self?.selectedID }, set: { [weak self] identifier in
-        guard let self, selectedID != identifier else { return }
-        selectedID = identifier
-        refresh()
-      })
+      guard let self, selectedID != identifier else { return }
+      selectedID = identifier
+      refresh()
+    })
   }
   private func compose(_ span: FileTextSpan) {
     guard let review = model?.review else { return }
@@ -274,21 +225,16 @@ final class FileViewerPane: WorkspaceSurface {
       installChild(&commentPanel, nil)
       return
     }
-    let panel = FileCommentsPanel(review: review, selectedID: selection) { [weak self] in
-      self?.setComments(false)
-    }
-    if let commentPanel { panel.update(commentPanel, context: context) } else {
-      installChild(&commentPanel, panel.makeView(in: context))
-    }
+    let panel = FileCommentsPanel(review: review, selectedID: selection) { [weak self] in self?.setComments(false) }
+    if let commentPanel { panel.update(commentPanel, context: context) } else { installChild(&commentPanel, panel.makeView(in: context)) }
   }
   override func placeContents() {
     let width = bounds.width
-    let title = header.arrange(width: width, place: false)
-    header.place(x: 0, y: 0, width: width, height: title)
-    divider.place(x: 0, y: title, width: width, height: 1)
-    let warning = hasNotice ? notice.height(for: width) : 0
-    notice.place(x: 0, y: title + 1, width: width, height: warning)
-    let (top, height) = (title + 1 + warning, max(0, bounds.height - title - 1 - warning))
+    var top: CGFloat = 0
+    stackRow(header, top: &top, width: width, height: header.arrange(width: width, place: false))
+    stackRow(divider, top: &top, width: width, height: 1)
+    if hasNotice { stackRow(notice, top: &top, width: width, height: notice.height(for: width)) }
+    let height = max(0, bounds.height - top)
     var size = CGSize(width: width, height: height)
     if let commentPanel {
       if width >= 640 {

@@ -1,12 +1,8 @@
 //! Replica routing over a Databricks workspace connection: routing keys, keyless re-addressing
 //! after `wrong_replica`, ancestor host resolution, and paired-workspace header stripping.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
-use super::SessionError::{HttpStatus, NotConnected};
-use super::test_support::{
-    RouteTransport, connected, core, header, json_str, path_of, query_value, run,
-};
-use super::{ClientCore, SLICE_KEY_HEADER, SLICE_KEY_QUERY};
+use super::test_support::prelude::*;
+use super::{SLICE_KEY_HEADER, SLICE_KEY_QUERY};
 use crate::attachments::UploadFile;
 use crate::auth::SecretString;
 use crate::auth::endpoint::{DATABRICKS_ORG_HEADER, ServerEndpoint};
@@ -14,8 +10,7 @@ use crate::auth::testing::WORKSPACE_DOMAIN;
 use crate::decisions::DecisionResponse;
 use crate::http::{HttpHeader, HttpRequest};
 use crate::paired_workspace::PairedRequestKind::{EventStream, Http, WebSocket};
-use crate::testing::{asserts, chk, eqs, for_cases};
-const MOUNT: &str = "/api/2.0/omnigent";
+use SessionError::{HttpStatus, NotConnected};
 const WRONG_REPLICA: &str =
     r#"{"error":{"code":"wrong_replica","message":"host shell inventory is on another replica"}}"#;
 const SUB_AGENT_SNAPSHOT: &str = r#"{"id":"conv_child","agent_id":"ag_1","agent_name":"codex-native-parent","status":"idle","created_at":1794446599,"updated_at":1794446599,"title":"worker","labels":{"omnigent.wrapper":"codex-native-ui-subagent"},"runner_id":"runner_1","host_id":null,"items":[],"kind":"sub_agent","parent_session_id":"conv_a","root_conversation_id":"conv_a","harness":"claude-sdk","pending_elicitations":[],"archived":false,"todos":[],"model_options":[]}"#;
@@ -99,7 +94,7 @@ fn sandbox_hosts_and_wrong_replica_routing() {
     );
     terms("conv_a").unwrap();
     terms("conv_child").unwrap();
-    asserts! { sk_none; t_err; terms("conv_loop").is_err(); connected(RouteTransport::local()).modal_slice_key().is_none(); }
+    asserts! { sk_none; t_err; terms("conv_loop").is_err(); core_local().modal_slice_key().is_none(); }
     chk! { terms("conv_b") => Err(HttpStatus { status: 400 }); }
     eqs! {
         run(client.sandbox_chrome_host_ids("example")).unwrap() => ["live"];

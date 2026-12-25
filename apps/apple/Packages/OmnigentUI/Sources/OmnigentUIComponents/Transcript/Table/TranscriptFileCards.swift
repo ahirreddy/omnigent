@@ -5,14 +5,11 @@ import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
-  typealias TranscriptTableFileCards = TranscriptFileCards
   private typealias AttachmentImageCard = TranscriptAttachmentImage
 #else
   import UIKit
-  typealias TranscriptCollectionFileCards = TranscriptFileCards
   private typealias AttachmentImageCard = TranscriptCollectionAttachmentImage
 #endif
-
 struct TranscriptFileCardMetrics {
   let name: NativeFont
   let detail: NativeFont
@@ -40,7 +37,6 @@ struct TranscriptFileCardMetrics {
       height: nameHeight + detailHeight + 2 * Theme.Spacing.small)
   }
 }
-
 @MainActor protocol TranscriptAttachmentCard: NativeView {
   var file: Attachment? { get }
   func show(
@@ -49,7 +45,6 @@ struct TranscriptFileCardMetrics {
   func cardSize(width: CGFloat, metrics: TranscriptFileCardMetrics) -> CGSize
   func retire()
 }
-
 final class TranscriptFileCards: TranscriptFlippedView {
   fileprivate weak var style: TranscriptNativeTextStyle?
   fileprivate var cards: [any TranscriptAttachmentCard] = []
@@ -65,7 +60,6 @@ final class TranscriptFileCards: TranscriptFlippedView {
     fileprivate var layout: TranscriptCollectionStripLayout?
     fileprivate var measuredWidth: CGFloat?
   #endif
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     configureAccessibility(isElement: false)
@@ -111,7 +105,6 @@ final class TranscriptFileCards: TranscriptFlippedView {
     setAccessibleElements(cards.map { $0 as NativeView })
   }
 }
-
 final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentCard {
   private(set) var file: Attachment?
   private weak var style: TranscriptNativeTextStyle?
@@ -151,7 +144,6 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
       layoutContent()
     }
   #endif
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     configureAccessibility(role: .button, isElement: true)
@@ -222,7 +214,6 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
     detail.frame = CGRect(x: labelX, y: name.frame.maxY, width: width, height: detailHeight)
   }
 }
-
 #if os(macOS)
   extension TranscriptFileCards: TranscriptTableAccessorySurface {
     fileprivate func configurePlatformContainer() {}
@@ -269,7 +260,6 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
       }
     }
   }
-
   extension TranscriptAttachmentFileButton {
     fileprivate func configureButtonChrome() {
       (isBordered, title, focusRingType) = (false, "", .exterior)
@@ -292,7 +282,6 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
     }
     fileprivate func clearButtonState() {}
   }
-
   final class TranscriptAttachmentImage: MacChatImageView, TranscriptAttachmentCard {
     private(set) var file: Attachment?
     var sizeChanged: (() -> Void)?
@@ -354,11 +343,10 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
       }
       request = Task { [weak self] in
         do {
-          let data = try await reader.data(for: reference)
-          try Task.checkCancellation()
-          let image = try await MacChatPhoto.preview(from: data)
+          let loaded = try await MacChatPhoto.load(suggestedName: self?.file?.title) {
+            try await reader.data(for: reference)
+          }
           guard !Task.isCancelled, let self, let file else { return }
-          let loaded = MacChatPhoto(data: data, image: image, suggestedName: file.title)
           show(loaded, title: file.title, enabled: style?.controlsEnabled ?? false)
           reader.geometry.store(
             Geometry(natural: loaded.image.size, canSave: loaded.document != nil), for: reference)
@@ -475,7 +463,6 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
       ])
     }
   }
-
   extension TranscriptAttachmentFileButton {
     fileprivate func configureButtonChrome() { clipsToBounds = true }
     fileprivate func prepareForAttachmentChange(
@@ -497,7 +484,6 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
     }
     fileprivate func clearButtonState() { accessibilityCustomActions = nil }
   }
-
   extension TranscriptCollectionStripLayout {
     func below(_ column: CGRect, mirrored: Bool) -> CGRect {
       CGRect(
@@ -517,7 +503,6 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
       size = cursor.size
     }
   }
-
   extension TranscriptCollectionImageSizes {
     func size(of file: Attachment, width: CGFloat) -> CGSize? {
       guard previews != nil, let reference = file.previewableImage else { return nil }
@@ -529,7 +514,6 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
       }
     }
   }
-
   extension TranscriptCollectionTextStyle {
     func stripLayout(for message: TranscriptTableTextMessage, width: CGFloat)
       -> TranscriptCollectionStripLayout?
@@ -553,7 +537,6 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
       }
     }
   }
-
   extension TranscriptCollectionTextView {
     func placeMessageStrip(
       _ message: TranscriptTableTextMessage, frames: TranscriptCollectionTextFrames
@@ -585,7 +568,7 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
       _ files: [Attachment], in parent: UIView, frame: CGRect,
       layout: TranscriptCollectionStripLayout
     ) {
-      let view = fileCards ?? TranscriptCollectionFileCards(frame: frame)
+      let view = fileCards ?? TranscriptFileCards(frame: frame)
       if view.superview !== parent {
         fileCards = view
         view.sizeChanged = { [weak self] in self?.showAgain() }
@@ -604,7 +587,6 @@ final class TranscriptAttachmentFileButton: ContentButton, TranscriptAttachmentC
       detach(&fileCards)
     }
   }
-
   final class TranscriptCollectionAttachmentImage: UIView, TranscriptAttachmentCard {
     private(set) var file: Attachment?
     var sizeChanged: (() -> Void)?

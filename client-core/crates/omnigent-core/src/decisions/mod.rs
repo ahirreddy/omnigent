@@ -12,7 +12,7 @@ use omnigent_protocol::{ElicitationAction, ElicitationMode, ElicitationRequest};
 use serde_json::{Map, Value, json};
 use url::Url;
 
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{pub_enums, pub_structs, str_table};
 pub use changes::{FileChange, FileChangeKind};
 pub use form::{
     AnswerError, DecisionForm, FieldKind, FormError, FormField, FormOption, FormProblem,
@@ -36,50 +36,55 @@ const PRE_TOOL_USE_PHASE: &str = "pre_tool_use";
 const FEEDBACK_POLICIES: [&str; 2] = ["claude_native_permission", "devin_native_permission"];
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq)] pub enum DecisionKind => "What a card asks for." {
-        Approval => "Approve or decline, plus whatever [`PermissionOptions`] the request advertises.",
-        Choice { answer_key: String => "The `content` key.", options: Vec<String> => "The offered answers, in schema order.", } => "One answer from `options`, posted under `answer_key` (a single-field enum schema).",
-        Form(DecisionForm) => "A typed multi-field form or an `AskUserQuestion` form.",
-        ExternalPage { url: String => "The page." } => "URL mode: the user completes the request on a page, then answers Done (accept) or Decline.",
-        Unsupported { reason: UnsupportedReason => "Why.", external_url: Option<String> => "A safe `http(s)` confirmation page the user may open explicitly.", } => "Cannot be answered in the native app.",
+    #[derive(Debug, Clone, PartialEq)] pub enum DecisionKind {
+        Approval, Choice { answer_key: String, options: Vec<String> }, Form(DecisionForm), ExternalPage { url: String },
+        Unsupported { reason: UnsupportedReason, external_url: Option<String> }
     }
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum UnsupportedReason => "Why a card cannot be answered natively." {
-        #[error("This form's schema is not a JSON object, so the app cannot show its fields. Continue in the web app.")] NonObjectSchema => "`requestedSchema` is not an object.",
-        #[error("The app cannot show this form exactly: {0}. Continue in the web app.")] Schema(FormError) => "The schema cannot become a native form.",
-        #[error("The app cannot show this question exactly: {0}. Continue in the web app.")] Question(FormError) => "The `AskUserQuestion` payload cannot become a native form.",
-        #[error("This request's page address is not a plain http or https link, so the app will not open it. Continue in the web app.")] UnsafeConfirmationUrl => "A page address that is not a credential-free `http(s)` URL.",
-        #[error("This request asks you to open a page but did not say which. Continue in the web app.")] MissingConfirmationUrl => "URL mode without a page address.",
-        #[error("This request uses the {mode:?} mode, which the app does not support yet.")] UnknownMode { mode: String => "The mode as sent." } => "A `mode` this client does not know.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum UnsupportedReason {
+        #[error("This form's schema is not a JSON object, so the app cannot show its fields. Continue in the web app.")] NonObjectSchema,
+        #[error("The app cannot show this form exactly: {0}. Continue in the web app.")] Schema(FormError),
+        #[error("The app cannot show this question exactly: {0}. Continue in the web app.")] Question(FormError),
+        #[error("This request's page address is not a plain http or https link, so the app will not open it. Continue in the web app.")] UnsafeConfirmationUrl,
+        #[error("This request asks you to open a page but did not say which. Continue in the web app.")] MissingConfirmationUrl,
+        #[error("This request uses the {mode:?} mode, which the app does not support yet.")] UnknownMode { mode: String }
     }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PersistMode => "Codex and Antigravity persistence scopes (`_meta.persist` on accept)." {
-        Session => "`session`: for the rest of this session.",
-        Always => "`always`: persistently.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PersistMode { Session, Always }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum NativeDeliveryState { Ready, Sending, Unconfirmed }
+}
+
+crate::macros::enum_table! {
+    impl PersistMode;
+    /// Wire value.
+    #[must_use] pub const fn as_str;
+    fn from_str;
+    { Session => "session", Always => "always" }
 }
 
 impl PersistMode {
-    /// The wire value.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Session => "session",
-            Self::Always => "always",
-        }
-    }
-
     fn parse(value: &Value) -> Option<Self> {
-        match value.as_str() {
-            Some("session") => Some(Self::Session),
-            Some("always") => Some(Self::Always),
-            _ => None,
-        }
+        value.as_str().and_then(Self::from_str)
     }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct RememberScope => "`params.remember_scope`: Claude's \"don't ask again\" rule scope." {
-        pub tool: String => "The gated tool.",
-        pub host: Option<String> => "The `WebFetch` domain, when present.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct RememberScope { pub tool: String, pub host: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CommandApproval { pub command: String, pub cwd: Option<String>, pub reason: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AntigravityPermission { pub action_description: Option<String>, pub always_allow_pattern: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct NativeDelivery { pub state: NativeDeliveryState, pub attempt: String, pub action: Option<ElicitationAction> }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct PermissionOptions {
+        pub allow_all_edits: bool, pub allow_auto_mode: bool, pub permission_directories: Vec<String>,
+        pub remember: Option<RememberScope>, pub plan: Option<String>, pub command: Option<CommandApproval>,
+        pub exec_policy_amendment: Option<Vec<String>>, pub approval_request_fingerprint: Option<String>,
+        pub persist_modes: Vec<PersistMode>, pub antigravity: Option<AntigravityPermission>,
+        pub file_changes: Vec<FileChange>, pub suggestions: Vec<PermissionUpdate>,
+        pub plan_modes: Vec<PermissionMode>, pub native_delivery: Option<NativeDelivery>,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "BrowserHandoffPage"))] pub struct BrowserHandoff { pub remote: bool, pub tab_id: String }
+    #[derive(Debug, Clone, PartialEq)] pub struct Decision {
+        pub id: String, pub carrying_session_id: String, pub target_session_id: String,
+        pub title: String, pub detail: String, pub message: Option<String>, pub tool_input: Option<String>,
+        pub browser_handoff: Option<BrowserHandoff>, pub kind: DecisionKind, pub permissions: PermissionOptions,
+        pub phase: Option<String>, pub policy_name: Option<String>, pub agent_keeps_working: bool, advertised_feedback: Option<bool>,
     }
 }
 
@@ -91,80 +96,17 @@ impl RememberScope {
     }
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CommandApproval => "A Codex command approval (`params.command` and friends)." {
-        pub command: String => "The command line.",
-        pub cwd: Option<String> => "Working directory.",
-        pub reason: Option<String> => "Why the agent wants to run it.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AntigravityPermission => "Antigravity permission details (`phase == \"agy_permission\"`)." {
-        pub action_description: Option<String> => "What Antigravity says it wants to do.",
-        pub always_allow_pattern: Option<String> => "The command prefix Antigravity offers to always allow.",
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum NativeDeliveryState => "Where a verdict a native terminal must confirm stands (`native_delivery.state`)." {
-        Ready => "`ready`: waiting for a verdict.",
-        Sending => "`sending`: a verdict is on its way to the terminal; the card waits for its receipt.",
-        Unconfirmed => "`unconfirmed`: the terminal never confirmed the verdict; only that verdict may be resent.",
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct NativeDelivery => "`params.native_delivery`: a native terminal (Kiro) applies the verdict and confirms it, so the card stays pending until it does." {
-        pub state: NativeDeliveryState => "Where delivery stands.",
-        pub attempt: String => "The attempt the answer must name.",
-        pub action: Option<ElicitationAction> => "The verdict being delivered (sending or unconfirmed only).",
-    }
-}
-
 impl NativeDelivery {
     fn parse(value: Option<&Value>) -> Option<Self> {
-        let object = value?.as_object()?;
-        let attempt = object
-            .get("attempt")
-            .and_then(Value::as_str)
-            .filter(|attempt| !attempt.is_empty())?;
-        let state = match object.get("state").and_then(Value::as_str)? {
-            "ready" => NativeDeliveryState::Ready,
-            "sending" => NativeDeliveryState::Sending,
-            "unconfirmed" => NativeDeliveryState::Unconfirmed,
-            _ => return None,
-        };
-        let action = match object.get("action").and_then(Value::as_str) {
-            Some("accept") => Some(ElicitationAction::Accept),
-            Some("decline") => Some(ElicitationAction::Decline),
-            Some("cancel") => Some(ElicitationAction::Cancel),
-            _ => None,
-        };
-        if state != NativeDeliveryState::Ready && action.is_none() {
-            return None;
-        }
-        Some(Self {
+        let obj = value?.as_object()?;
+        let attempt = obj.get("attempt")?.as_str().filter(|a| !a.is_empty())?;
+        let state = str_table!(obj.get("state")?.as_str()?; "ready" => NativeDeliveryState::Ready, "sending" => NativeDeliveryState::Sending, "unconfirmed" => NativeDeliveryState::Unconfirmed,)?;
+        let action = obj.get("action").and_then(Value::as_str).and_then(|s| str_table!(s; "accept" => ElicitationAction::Accept, "decline" => ElicitationAction::Decline, "cancel" => ElicitationAction::Cancel,));
+        (state == NativeDeliveryState::Ready || action.is_some()).then(|| Self {
             state,
             attempt: attempt.to_owned(),
             action,
         })
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct PermissionOptions => "Permission choices a request advertises beyond approve and decline." {
-        pub allow_all_edits: bool => "`allow_all_edits` (also offered by plan review): accept and switch the session's mode.",
-        pub allow_auto_mode: bool => "`allow_auto_mode`: accept and switch the session to auto mode.",
-        pub permission_directories: Vec<String> => "`permission_directories`: the exact directory scope offered for the session.",
-        pub remember: Option<RememberScope> => "`remember_scope`.",
-        pub plan: Option<String> => "`exit_plan_mode.plan`: the plan under review.",
-        pub command: Option<CommandApproval> => "Codex command details.",
-        pub exec_policy_amendment: Option<Vec<String>> => "`execpolicy_amendment`: the command policy the user may approve, exactly as offered.",
-        pub approval_request_fingerprint: Option<String> => "`approval_request_fingerprint`: the digest of the displayed command request.",
-        pub persist_modes: Vec<PersistMode> => "Codex MCP tool-call persistence modes (`_meta.persist` with `_meta.codex_approval_kind == \"mcp_tool_call\"`).",
-        pub antigravity: Option<AntigravityPermission> => "Antigravity details.",
-        pub file_changes: Vec<FileChange> => "The files the gated edit would change (see [`FileChange`]); empty when the request is not an edit or does not say.",
-        pub suggestions: Vec<PermissionUpdate> => "`permission_suggestions`: the updates Claude offers to apply with an approval, offered as one choice.",
-        pub plan_modes: Vec<PermissionMode> => "`plan_modes`: the modes approving the plan may switch to (plan reviews only).",
-        pub native_delivery: Option<NativeDelivery> => "A native terminal confirms the verdict (Kiro).",
     }
 }
 
@@ -288,13 +230,6 @@ fn codex_persist_modes(meta: Option<&Value>) -> Vec<PersistMode> {
     modes
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "BrowserHandoffPage"))] pub struct BrowserHandoff => "The page on which the user completes a browser handoff. It is already open in the session." {
-        pub remote: bool => "Whether this page runs on the agent's machine.",
-        pub tab_id: String => "The tab's session-scoped backend id.",
-    }
-}
-
 impl BrowserHandoff {
     fn from_request(request: &ElicitationRequest, kind: &DecisionKind) -> Option<Self> {
         if request.params.phase.as_deref() != Some("browser_handoff")
@@ -313,25 +248,6 @@ impl BrowserHandoff {
             remote,
             tab_id: tab_id.to_owned(),
         })
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq)] pub struct Decision => "One decision card." {
-        pub id: String => "The elicitation id. Resolution requires this exact id.",
-        pub carrying_session_id: String => "The session whose stream or snapshot carried the card.",
-        pub target_session_id: String => "The session the answer is posted to: `params.target_session_id` for a card mirrored from a child session, else the carrying session.",
-        pub title: String => "Card title.",
-        pub detail: String => "Card body: message, command, preview, plan, policy and command metadata.",
-        pub message: Option<String> => "The agent's or policy's message on its own, when it sent one.",
-        pub tool_input: Option<String> => "The gated tool call's input formatted for display (the web's `formatPreview`), when the card shows it: not for forms, plan reviews or Codex commands, which show their own fields.",
-        pub browser_handoff: Option<BrowserHandoff> => "The session browser tab to which this approval applies.",
-        pub kind: DecisionKind => "What the card asks for.",
-        pub permissions: PermissionOptions => "Permission choices beyond approve and decline.",
-        pub phase: Option<String> => "Policy phase as sent.",
-        pub policy_name: Option<String> => "Policy name as sent.",
-        pub agent_keeps_working: bool => "The agent keeps working while the card waits (`is_blocking: false`, as Codex's non-blocking questions are), so the card does not mean the agent is waiting for you.",
-        advertised_feedback: Option<bool>,
     }
 }
 
@@ -682,23 +598,13 @@ fn detail_text(
         .as_ref()
         .map(|amendment| format!("Suggested command policy: {}", amendment.join(" ")));
     let command = permissions.command.as_ref();
-    let parts = [
-        message.map(str::to_owned),
-        command.map(|command| command.command.clone()),
-        (!hides_preview).then(|| preview.to_owned()),
-        permissions.plan.clone(),
-        policy,
-        command
-            .and_then(|command| command.cwd.as_ref())
-            .map(|cwd| format!("Working directory: {cwd}")),
-        command
-            .and_then(|command| command.reason.as_ref())
-            .map(|reason| format!("Reason: {reason}")),
-        permissions
-            .antigravity
-            .as_ref()
-            .and_then(|agy| agy.action_description.clone()),
-    ];
+    let parts = crate::macros::table! {
+        message.map(str::to_owned), command.map(|c| c.command.clone()),
+        (!hides_preview).then(|| preview.to_owned()), permissions.plan.clone(), policy,
+        command.and_then(|c| c.cwd.as_ref()).map(|cwd| format!("Working directory: {cwd}")),
+        command.and_then(|c| c.reason.as_ref()).map(|r| format!("Reason: {r}")),
+        permissions.antigravity.as_ref().and_then(|a| a.action_description.clone()),
+    };
     let detail: Vec<String> = parts
         .into_iter()
         .flatten()

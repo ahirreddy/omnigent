@@ -2,16 +2,14 @@
 
 use serde_json::Value;
 
-use super::requests::{malformed, validate_identifier};
+use super::requests::{malformed, validate_ids};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 use crate::macros::pub_structs;
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AgentInfo => "What the Agent info popover lists." {
-        pub name: String => "The agent's name.",
-        pub tools: Vec<String> => "Its MCP servers, by name.",
-        pub policies: Vec<String> => "The policies the session runs under (admin, agent and session), by name.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AgentInfo => "Agent info popover contents." {
+        pub name: String, pub tools: Vec<String>, pub policies: Vec<String>,
     }
 }
 
@@ -38,16 +36,13 @@ fn names(value: Option<&Value>, what: &str, path: &str) -> Result<Vec<String>, S
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The Agent info of `session_id`, whose agent is `agent_id`.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request; the read errors; [`SessionError::MalformedResponse`].
     pub async fn agent_info(
         &self,
         session_id: &str,
         agent_id: &str,
     ) -> Result<AgentInfo, SessionError> {
         dispatched!(self, {
-            validate_identifier(session_id)?;
-            validate_identifier(agent_id)?;
+            validate_ids(&[session_id, agent_id])?;
             let agent_path = format!("/v1/agents/{agent_id}");
             let agent = self.get_json(&agent_path, &[]).await?;
             let name = agent

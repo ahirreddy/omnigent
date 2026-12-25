@@ -10,7 +10,6 @@ import OmnigentWorkspaceUI
 #else
   import UIKit
 #endif
-
 struct InboxRow {
   let item: InboxItem
   let now: Date?
@@ -78,22 +77,21 @@ private final class InboxSingleRow: NativeSlot {
   }
 }
 extension InboxItem {
-  var tileSymbol: String {
+  private var tileSpec: (symbol: String, tone: ThemeColor) {
     switch kind {
-    case .approval, .question: "hand.raised"
-    case .comment: "text.bubble"
-    case .unread: isError ? "exclamationmark.circle" : "checkmark.circle"
-    case .suggestion: "lightbulb"
-    case .automationFailure: "exclamationmark.triangle"
+    case .approval, .question: ("hand.raised", Theme.warning)
+    case .comment: ("text.bubble", isError ? Theme.failure : Theme.secondary)
+    case .unread:
+      (
+        isError ? "exclamationmark.circle" : "checkmark.circle",
+        isError ? Theme.failure : Theme.secondary
+      )
+    case .suggestion: ("lightbulb", isError ? Theme.failure : Theme.secondary)
+    case .automationFailure: ("exclamationmark.triangle", Theme.failure)
     }
   }
-  var tileTone: ThemeColor {
-    switch kind {
-    case .approval, .question: Theme.warning
-    case .automationFailure: Theme.failure
-    case .comment, .unread, .suggestion: isError ? Theme.failure : Theme.secondary
-    }
-  }
+  var tileSymbol: String { tileSpec.symbol }
+  var tileTone: ThemeColor { tileSpec.tone }
   var hasReplyDetail: Bool {
     kind == .unread && decision == nil && comment == nil && suggestion == nil
       && automationFailure == nil
@@ -134,8 +132,8 @@ struct InboxSummary: Equatable {
     (pinned, unread, unresolved) = (item.isPinned, item.isUnread, item.isUnresolved)
   }
   var lines: [String] {
-    [kind, pinned ? "Pinned" : "", unread ? "Unread" : "", age, headline, source, execution]
-      .filter { !$0.isEmpty }
+    [kind, pinned ? "Pinned" : "", unread ? "Unread" : "", age, headline, source, execution].filter
+    { !$0.isEmpty }
   }
 }
 struct InboxSummaryStyle: Equatable {
@@ -192,8 +190,7 @@ final class InboxSummaryFace: NativeLayoutView {
   private var style: InboxSummaryStyle?
   private var markers = NSAttributedString(string: "")
   private var age = NSAttributedString(string: "")
-  private var lines: [NSAttributedString] = []
-  private var measuredWidth: CGFloat?
+  private var (lines, measuredWidth): ([NSAttributedString], CGFloat?) = ([], nil)
   private var (measuredSize, frames): (CGSize, [CGRect]) = (.zero, [])
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -203,8 +200,7 @@ final class InboxSummaryFace: NativeLayoutView {
   #if os(macOS)
     @objc var drawnText: String { summary?.lines.joined(separator: "\n") ?? "" }
   #endif
-  @discardableResult
-  func update(_ summary: InboxSummary, environment: NativeViewContext) -> Bool {
+  @discardableResult func update(_ summary: InboxSummary, environment: NativeViewContext) -> Bool {
     let style = InboxSummaryStyle(environment)
     guard self.summary != summary || self.style != style else { return false }
     (self.summary, self.style, markers, age) = (
@@ -308,9 +304,7 @@ func inboxFeedBanners(
   return banners.subviews.isEmpty ? nil : banners
 }
 struct InboxFeedPaging {
-  enum Page: CaseIterable {
-    case sessions, suggestions, automations
-  }
+  enum Page: CaseIterable { case sessions, suggestions, automations }
   struct Command {
     let id: String
     let title: String
@@ -419,8 +413,7 @@ final class InboxExpandedCell: InboxAutoSizedRow {
   }
 }
 private final class InboxExpandedContent: NativeSlot {
-  private let body = NativeSlot()
-  private let commands = InboxDetailCommands(frame: .zero)
+  private let (body, commands) = (NativeSlot(), InboxDetailCommands(frame: .zero))
   private let column = NativeStack(
     spacing: Theme.Spacing.small,
     insets: platformValue(
@@ -673,8 +666,6 @@ private final class InboxChartPlot: NativeLayoutView {
     setTransparentForRedraw()
     configureAccessibility(label: chart.title, value: values, role: .image, isElement: true)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   private func label(_ text: String, color: NativeColor? = nil) -> NSAttributedString {
     NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color ?? muted])
   }

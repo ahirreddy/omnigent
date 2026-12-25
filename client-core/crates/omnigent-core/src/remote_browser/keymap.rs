@@ -1,5 +1,7 @@
 //! Physical key tables: macOS virtual key codes (`kVK_*`) and USB HID keyboard usages (`UIKeyboardHIDUsage`) to DOM `KeyboardEvent.code`, plus the DOM `key` of non-printing keys.
 
+use crate::macros::table;
+
 macro_rules! key_table {
     ( $( $k:literal => $v:literal ),* $(,)? ) => { &[ $( ($k, $v) ),* ] };
 }
@@ -68,56 +70,13 @@ const HID: &[(u16, &str)] = key_table! {
     0xE6 => "AltRight", 0xE7 => "MetaRight",
 };
 
-const NAMED_IDENTITY_KEYS: &[&str] = &[
-    "Tab",
-    "Backspace",
-    "Escape",
-    "Delete",
-    "Insert",
-    "Home",
-    "End",
-    "PageUp",
-    "PageDown",
-    "ArrowLeft",
-    "ArrowRight",
-    "ArrowUp",
-    "ArrowDown",
-    "CapsLock",
-    "NumLock",
-    "ScrollLock",
-    "Fn",
-    "ContextMenu",
-    "PrintScreen",
-    "Pause",
-    "Help",
-    "AudioVolumeUp",
-    "AudioVolumeDown",
-    "AudioVolumeMute",
-    "F1",
-    "F2",
-    "F3",
-    "F4",
-    "F5",
-    "F6",
-    "F7",
-    "F8",
-    "F9",
-    "F10",
-    "F11",
-    "F12",
-    "F13",
-    "F14",
-    "F15",
-    "F16",
-    "F17",
-    "F18",
-    "F19",
-    "F20",
-    "F21",
-    "F22",
-    "F23",
-    "F24",
-];
+const NAMED_IDENTITY_KEYS: &[&str] = &table! {
+    "Tab", "Backspace", "Escape", "Delete", "Insert", "Home", "End", "PageUp", "PageDown",
+    "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "CapsLock", "NumLock", "ScrollLock", "Fn",
+    "ContextMenu", "PrintScreen", "Pause", "Help", "AudioVolumeUp", "AudioVolumeDown",
+    "AudioVolumeMute", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+    "F13", "F14", "F15", "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24"
+};
 
 /// The code DOM uses when a key's physical position is unknown.
 pub const UNIDENTIFIED: &str = "Unidentified";

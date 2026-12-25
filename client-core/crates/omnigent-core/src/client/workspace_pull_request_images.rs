@@ -50,8 +50,6 @@ fn image_target(pr: &str, image: &str) -> Option<(String, String)> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Reads an attachment from this PR through the session owner's granted Connect method.
-    /// # Errors
-    /// Returns an error for an unsupported URL, unavailable grant, changed connection or invalid stream.
     pub async fn read_pull_request_image(
         &self,
         session: &str,

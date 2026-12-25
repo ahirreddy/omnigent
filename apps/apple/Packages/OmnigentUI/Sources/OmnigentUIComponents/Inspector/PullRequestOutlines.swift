@@ -7,12 +7,6 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
-extension Set {
-  fileprivate mutating func setMember(_ element: Element, present: Bool) {
-    if present { insert(element) } else { remove(element) }
-  }
-}
 struct PullRequestOutlineRows {
   struct Row {
     let node: PullRequestFileTree
@@ -94,11 +88,8 @@ private final class OutlineFileRowBody: NativeLayoutView {
     let label: String
     let value: String
   }
-  let mark = NativeIcon()
-  let glyph = NativeIcon()
-  let name = NativeLabel(lines: 1)
-  let added = NativeLabel(lines: 1)
-  let removed = NativeLabel(lines: 1)
+  let (mark, glyph, name) = (NativeIcon(), NativeIcon(), NativeLabel(lines: 1))
+  let (added, removed) = (NativeLabel(lines: 1), NativeLabel(lines: 1))
   private let row = prRow(
     spacing: Theme.Spacing.extraSmall, insets: .init(trailing: Theme.Spacing.small))
   var collapseHiddenMark = false
@@ -297,8 +288,8 @@ private final class OutlineFileRowBody: NativeLayoutView {
     private static let rowStyle = OutlineFileRowBody.Style(
       fileFont: .systemFont(ofSize: NSFont.systemFontSize),
       folderFont: .systemFont(ofSize: NSFont.systemFontSize, weight: .medium),
-      statFont: .monospacedDigit(size: NSFont.smallSystemFontSize),
-      added: dynamic(.diffAdded), removed: dynamic(.diffRemoved), selection: .quaternaryLabelColor)
+      statFont: .monospacedDigit(size: NSFont.smallSystemFontSize), added: dynamic(.diffAdded),
+      removed: dynamic(.diffRemoved), selection: .quaternaryLabelColor)
     private let (body, button) = (OutlineFileRowBody(), NSButton())
     var press: (() -> Void)?
     override var isFlipped: Bool { true }
@@ -308,8 +299,9 @@ private final class OutlineFileRowBody: NativeLayoutView {
       button.configurePlainPress(target: self, action: #selector(activate))
       addSubviews([body, button])
     }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    @available(*, unavailable) required init?(coder: NSCoder) {
+      fatalError("init(coder:) is not supported")
+    }
     func show(_ node: PullRequestFileTree, active: String?, viewed: Set<String>, expanded: Bool) {
       let info = body.apply(
         node, active: active, viewed: viewed, expanded: expanded,
@@ -466,8 +458,7 @@ private final class OutlineFileRowBody: NativeLayoutView {
     }
   }
   final class CheckOutlineCell: NSTableCellView {
-    private let icon = NativeIcon()
-    private let label = NativeLabel(lines: 1)
+    private let (icon, label) = (NativeIcon(), NativeLabel(lines: 1))
     private let row = prRow(spacing: Theme.Spacing.extraSmall)
     var activate: (() -> Void)?
     override var isFlipped: Bool { true }
@@ -479,8 +470,9 @@ private final class OutlineFileRowBody: NativeLayoutView {
       addSubview(row)
       setAccessibilityElement(true)
     }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    @available(*, unavailable) required init?(coder: NSCoder) {
+      fatalError("init(coder:) is unavailable")
+    }
     func show(_ text: String, symbol: String?, color: NSColor?, url: URL?) {
       let enabled = symbol != nil || url != nil
       label.value = text
@@ -615,8 +607,8 @@ private final class OutlineFileRowBody: NativeLayoutView {
   }
 #else
   extension PullRequestCheckOutline: NativeControlConfiguration {
-    typealias Coordinator = Void
     typealias Control = MobilePullRequestCheckListView
+    typealias Coordinator = Void
     func makeControl(context: Context) -> MobilePullRequestCheckListView {
       MobilePullRequestCheckListView()
     }
@@ -682,8 +674,8 @@ private final class OutlineFileRowBody: NativeLayoutView {
     }
   }
   extension PullRequestFileOutline: NativeControlConfiguration {
-    typealias Coordinator = Void
     typealias Control = MobilePullRequestFileOutlineView
+    typealias Coordinator = Void
     func makeControl(context: Context) -> MobilePullRequestFileOutlineView {
       MobilePullRequestFileOutlineView()
     }
@@ -755,8 +747,8 @@ private final class OutlineFileRowBody: NativeLayoutView {
         fileFont: fileFont, folderFont: .systemFont(ofSize: fileFont.pointSize, weight: .medium),
         statFont: statFont, added: ThemeColor.diffAdded.resolve(in: env),
         removed: ThemeColor.diffRemoved.resolve(in: env),
-        selection: Theme.selection.resolve(in: env),
-        glyphPointSize: fileFont.pointSize, markPointSize: statFont.pointSize)
+        selection: Theme.selection.resolve(in: env), glyphPointSize: fileFont.pointSize,
+        markPointSize: statFont.pointSize)
     }
     func show(
       _ row: PullRequestOutlineRows.Row, source: PullRequestFileOutline, collapsed: Set<String>,

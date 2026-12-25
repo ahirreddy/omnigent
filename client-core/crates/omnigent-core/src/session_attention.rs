@@ -6,20 +6,12 @@ use crate::client::sessions::{SessionSummary, SummaryStatus};
 use crate::macros::{pub_enums, pub_structs};
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AttentionState => "Why a session needs (or does not need) the user, most urgent first." {
-        NeedsYou => "Pending decisions the caller can answer, or a prompt in the agent's terminal.",
-        Failed => "The last turn failed.",
-        Working => "A turn or background work is in progress (including a turn blocked on a decision the caller cannot answer, and work outliving the ended turn).",
-        Unread => "Activity the user has not seen.",
-        Idle => "Nothing to show.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AttentionState { NeedsYou, Failed, Working, Unread, Idle }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SessionAttention => "One session's attention." {
-        pub state: AttentionState => "The state.",
-        pub requests: u32 => "Pending decisions the caller can answer; zero unless `state` is [`AttentionState::NeedsYou`].",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SessionAttention { pub state: AttentionState, pub requests: u32 }
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AttentionTotals { pub sessions_needing_you: u32, pub requests: u32, pub working: u32, pub failed: u32, pub unread: u32 }
 }
 
 impl SessionAttention {
@@ -49,16 +41,6 @@ impl SessionAttention {
             AttentionState::Idle
         };
         Self { state, requests }
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AttentionTotals => "Totals across sessions (see the module docs for what each counts)." {
-        pub sessions_needing_you: u32 => "Sessions in Needs you, archived or not.",
-        pub requests: u32 => "Pending decisions the caller can answer, across those sessions.",
-        pub working: u32 => "Working sessions that are not archived.",
-        pub failed: u32 => "Failed sessions that are not archived.",
-        pub unread: u32 => "Unread sessions that are not archived.",
     }
 }
 
@@ -117,6 +99,7 @@ impl AttentionTotals {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::for_cases;
     fn mk(id: &str, f: impl FnOnce(&mut SessionSummary)) -> SessionSummary {
         let mut row = SessionSummary::new(id, id, "");
         f(&mut row);
@@ -139,21 +122,14 @@ mod tests {
         let parked = mk("p", |r| {
             (r.status, r.blocked_on) = (SummaryStatus::NeedsResponse, Some("prompt".into()));
         });
-        for (row, unread, want) in [
-            (&waiting("a", 3), true, att(A::NeedsYou, 3)),
-            (&failed, true, att(A::Failed, 0)),
-            (&ro, false, att(A::Working, 0)),
-            (&bg, true, att(A::Working, 0)),
-            (&parked, false, att(A::NeedsYou, 0)),
-            (&SessionSummary::new("u", "u", ""), true, att(A::Unread, 0)),
-            (&SessionSummary::new("i", "i", ""), false, att(A::Idle, 0)),
-        ] {
-            assert_eq!(SessionAttention::of(row, unread), want, "{}", row.id);
-        }
+        for_cases! { (row, unread, want) in {
+            (&waiting("a", 3), true, att(A::NeedsYou, 3)); (&failed, true, att(A::Failed, 0)); (&ro, false, att(A::Working, 0));
+            (&bg, true, att(A::Working, 0)); (&parked, false, att(A::NeedsYou, 0));
+            (&SessionSummary::new("u", "u", ""), true, att(A::Unread, 0)); (&SessionSummary::new("i", "i", ""), false, att(A::Idle, 0));
+        } { assert_eq!(SessionAttention::of(row, unread), want, "{}", row.id); } }
         let mut root = waiting("root", 3);
         root.pending_mirrors.insert("worker".into(), 2);
-        let worker = waiting("worker", 2);
-        let tot = AttentionTotals::of([&worker, &root, &failed], |_| false);
+        let tot = AttentionTotals::of([&waiting("worker", 2), &root, &failed], |_| false);
         assert_eq!(
             (tot.sessions_needing_you, tot.requests, tot.failed),
             (2, 3, 1)

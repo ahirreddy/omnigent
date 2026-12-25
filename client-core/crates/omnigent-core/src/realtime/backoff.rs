@@ -4,10 +4,8 @@ use super::link::{Disposition, LinkError};
 use crate::macros::pub_structs;
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct BackoffConfig => "The exponential ramp." {
-        pub base_ms: u64 => "Cap after the first failure, in ms.",
-        pub max_ms: u64 => "Largest cap, in ms.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct BackoffConfig { pub base_ms: u64, pub max_ms: u64 }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct RetryConfig { pub backoff: BackoffConfig, pub healthy_after_ms: u64, pub max_not_found_retries: u32 }
 }
 
 impl Default for BackoffConfig {
@@ -71,14 +69,6 @@ impl JitterSource for SplitMix64 {
         mixed ^= mixed >> 31;
         let [b0, b1, b2, b3, ..] = mixed.to_be_bytes();
         u32::from_be_bytes([b0, b1, b2, b3])
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct RetryConfig => "Reconnect policy shared by the SSE and WebSocket machines." {
-        pub backoff: BackoffConfig => "The ramp for failed attempts.",
-        pub healthy_after_ms: u64 => "A connection live at least this long counts as healthy.",
-        pub max_not_found_retries: u32 => "Consecutive 404 answers retried before giving up.",
     }
 }
 
@@ -158,29 +148,19 @@ impl Retry {
 mod tests {
     use super::*;
     use crate::realtime::test_support::FixedJitter;
+    use crate::testing::{chk, eqs, for_cases};
 
     #[test]
     fn backoff_jitter_splitmix_and_retry_policy() {
         use RetryDecision as D;
         let cfg = BackoffConfig::default();
-        let caps: Vec<u64> = (0..=8).map(|n| cfg.cap_ms(n)).collect();
-        assert_eq!(
-            caps,
-            [0, 250, 500, 1_000, 2_000, 4_000, 5_000, 5_000, 5_000]
-        );
-        assert_eq!(cfg.cap_ms(u32::MAX), 5_000);
-        for (n, seed, want) in [
-            (1, 0, 125),
-            (1, u32::MAX, 249),
-            (9, 0, 2_500),
-            (9, u32::MAX, 4_999),
-        ] {
+        eqs! { (0..=8).map(|n| cfg.cap_ms(n)).collect::<Vec<_>>() => [0, 250, 500, 1_000, 2_000, 4_000, 5_000, 5_000, 5_000]; cfg.cap_ms(u32::MAX) => 5_000; }
+        for_cases! { (n, seed, want) in { (1, 0, 125); (1, u32::MAX, 249); (9, 0, 2_500); (9, u32::MAX, 4_999); } {
             assert_eq!(cfg.delay_ms(n, &mut FixedJitter(seed)), want);
-        }
+        }}
         let (mut a, mut b) = (SplitMix64::new(42), SplitMix64::new(42));
         for n in 1..32 {
-            let d = cfg.delay_ms(n, &mut a);
-            let cap = cfg.cap_ms(n);
+            let (d, cap) = (cfg.delay_ms(n, &mut a), cfg.cap_ms(n));
             assert!(d == cfg.delay_ms(n, &mut b) && (cap / 2..cap).contains(&d));
         }
         assert_ne!(SplitMix64::new(1).next_u32(), SplitMix64::new(2).next_u32());
@@ -188,8 +168,11 @@ mod tests {
             max_not_found_retries: 2,
             ..RetryConfig::default()
         });
-        let mut j = FixedJitter(0);
-        let eof = LinkError::EndOfStream;
+        let (mut j, eof, nf) = (
+            FixedJitter(0),
+            LinkError::EndOfStream,
+            LinkError::HttpStatus { status: 404 },
+        );
         for (up, delay_ms, failures) in [(None, 125, 1), (Some(4_999), 250, 2), (Some(5_000), 0, 0)]
         {
             assert_eq!(
@@ -197,19 +180,12 @@ mod tests {
                 D::Reconnect { delay_ms, failures }
             );
         }
-        let nf = LinkError::HttpStatus { status: 404 };
         for _ in 0..2 {
-            assert!(matches!(
-                retry.after_loss(&nf, None, &mut j),
-                D::Reconnect { .. }
-            ));
+            chk! { retry.after_loss(&nf, None, &mut j) => D::Reconnect { .. }; }
         }
         retry.after_loss(&eof, None, &mut j);
         for _ in 0..2 {
-            assert!(matches!(
-                retry.after_loss(&nf, None, &mut j),
-                D::Reconnect { .. }
-            ));
+            chk! { retry.after_loss(&nf, None, &mut j) => D::Reconnect { .. }; }
         }
         assert_eq!(retry.after_loss(&nf, None, &mut j), D::GiveUp);
     }

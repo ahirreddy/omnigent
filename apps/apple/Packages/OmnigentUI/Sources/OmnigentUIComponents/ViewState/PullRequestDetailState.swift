@@ -8,7 +8,6 @@ public import OmnigentWorkspaceUI
 #else
   public import UIKit
 #endif
-
 /// What the Pull Requests tab shows for the open pull request.
 nonisolated public enum PullRequestDetailContent: Hashable, Sendable {
   case loading
@@ -311,9 +310,9 @@ extension PullRequestDetailViewState {
       detail.comments.map(PullRequestFeedEntry.comment) + timeline.map(PullRequestFeedEntry.event)
     guard !timeline.isEmpty else { return entries }
     let dates = entries.map { $0.date ?? .distantFuture }
-    return entries.indices
-      .sorted { dates[$0] == dates[$1] ? $0 < $1 : dates[$0] < dates[$1] }
-      .map { entries[$0] }
+    return entries.indices.sorted { dates[$0] == dates[$1] ? $0 < $1 : dates[$0] < dates[$1] }.map {
+      entries[$0]
+    }
   }
 }
 /// Outcome of a PR description attachment upload.
@@ -356,8 +355,8 @@ public struct PullRequestPanelActions {
   /// Replace title and/or description; callback reports success.
   public var editDetails:
     (
-      @MainActor (_ title: String?, _ body: String?, _ done: @escaping @MainActor (Bool) -> Void)
-        -> Void
+      @MainActor (_ title: String?, _ body: String?, _ done: @escaping @MainActor (Bool) -> Void) ->
+        Void
     )?
   /// Upload an image or video attachment for the description.
   public var attach:
@@ -397,9 +396,9 @@ nonisolated enum PullRequestCheckRow: Hashable, Sendable {
       return .run(group.bucket, run, occurrence: seen[run, default: 0])
     }
   }
-  func restored(
-    in groups: [PullRequestCheckGroup], expanded: Set<PullRequestCheckGroup.Bucket>
-  ) -> Self? {
+  func restored(in groups: [PullRequestCheckGroup], expanded: Set<PullRequestCheckGroup.Bucket>)
+    -> Self?
+  {
     let original = groups.first { $0.bucket == bucket }
     let fallback = original.map { Self.group($0.bucket) }
     guard case .run(_, let run, let occurrence) = self else { return fallback }
@@ -577,8 +576,8 @@ nonisolated public indirect enum PullRequestFileTree: Hashable, Sendable {
           return .folder(name: "\(folder.name)/\(name)", path: path, children: grandchildren)
         }
         return .folder(
-          name: folder.name, path: folder.path,
-          children: PullRequestFileTree.foldersFirst(children))
+          name: folder.name, path: folder.path, children: PullRequestFileTree.foldersFirst(children)
+        )
       }
     }
   }

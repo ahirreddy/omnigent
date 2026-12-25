@@ -7,14 +7,7 @@ use crate::http::TransportError;
 use crate::macros::pub_enums;
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AuthFailure => "What a UI needs to know about an auth failure." {
-        Expired => "The credential or grant outlived its lifetime; signing in again fixes it.",
-        EndedByServer => "The server revoked or rejected the session or grant.",
-        SignInRequired => "There is no usable credential; the user must sign in.",
-        Refused { reason: Option<String> => "The server's reason, verbatim, when it gave one." } => "The server or identity provider declined the sign-in.",
-        Transport => "The server could not be reached or answered unexpectedly; credentials are kept.",
-        Failed => "Anything else (invalid input, malformed response, storage failure).",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AuthFailure { Expired, EndedByServer, SignInRequired, Refused { reason: Option<String> }, Transport, Failed }
 }
 
 fn login_rejected_display(reason: Option<&str>) -> String {
@@ -29,26 +22,26 @@ fn non_empty_or<'a>(value: Option<&'a str>, fallback: &'a str) -> &'a str {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum HostedAuthError => "Endpoint, discovery, accounts, ticket and identity failures." {
-        #[error("Use an HTTPS API URL including its mount path, or an HTTP loopback root for local mode. Databricks workspace hosts allow one numeric ?o=workspace-id selector. Omit credentials, fragments, and other query parameters.")] InvalidBaseUrl => "The API root is not an https URL (or literal loopback http root) the client accepts.",
-        #[error("Connect to the server before loading sessions.")] NotConnected => "A request was attempted before `connect` succeeded, or after the connection ended.",
-        #[error("This authentication method is unavailable for this deployment. Use hosted bearer authentication or explicit local single-user mode.")] UnsupportedAuthentication => "The server's auth mode does not support this sign-in method.",
-        #[error("The server did not confirm an authenticated identity.")] IdentityUnavailable => "`/v1/me` did not confirm a non-empty identity.",
-        #[error("The authenticated account differs from the saved account. Sign out and reconnect.")] IdentityMismatch => "`/v1/me` confirmed a different account than the saved or pinned one.",
-        #[error("Browser login expired. Start a new sign-in.")] BrowserLoginExpired { reason: Option<String> => "The server's `error` text, when present." } => "The browser ticket expired, was denied, or is unknown (`410`).",
-        #[error("{}", login_rejected_display(reason.as_deref()))] BrowserLoginRejected { status: u16 => "HTTP status.", reason: Option<String> => "The server's `error` text, when present.", } => "The ticket poll's PKCE proof was rejected (`400` missing/invalid, `403` mismatch).",
-        #[error("{}", non_empty_or(message.as_deref(), "This server needs a newer sign-in method. Update the app."))] LoginUpgradeRequired { message: Option<String> => "The server's instruction text." } => "`POST /auth/cli-login` answered the legacy `upgrade-required` sentinel.",
-        #[error("The server returned data this app could not read. Check the server version.")] MalformedResponse { detail: String => "What was wrong, for logs." } => "The response body is not what the contract promises.",
-        #[error("The server redirected this request. Use the direct API address.")] RedirectNotAllowed => "A 3xx, or a login URL pointing somewhere the client must not go.",
-        #[error("Sign in again or provide a valid bearer token for this server.")] Unauthorized { reason: Option<String> => "The server's `error` text, when present." } => "`401`: the credential is missing, invalid or ended.",
-        #[error("The server denied access to this resource.")] Forbidden => "`403`.",
-        #[error("The server did not create the account.")] AccountRefused { status: u16 => "HTTP status.", reason: Option<String> => "The server's `error` text, when present.", } => "Creating an account was refused (`400` or `409`).",
-        #[error("The server returned HTTP {status}. Check that it is running and try again.")] HttpStatus { status: u16 => "HTTP status." } => "Any other non-success status.",
-        #[error("Could not reach the server ({0}). Check the address and network connection.")] Transport(#[from] TransportError) => "The host transport failed.",
-        #[error("Your saved sign-in has expired. Sign in again to reconnect.")] CredentialExpired => "The saved credential is past its expiry.",
-        #[error("The saved sign-in could not be read. Sign in again.")] InvalidCredentialRecord => "A saved credential record could not be decoded.",
-        #[error("The sign-in could not be saved in Keychain. Unlock this device and try again.")] Store(#[from] SecureStoreError) => "The secure store failed.",
-        #[error("Could not start a secure sign-in. Try again.")] Entropy(#[from] EntropyError) => "The host could not supply randomness.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum HostedAuthError {
+        #[error("Use an HTTPS API URL including its mount path, or an HTTP loopback root for local mode. Databricks workspace hosts allow one numeric ?o=workspace-id selector. Omit credentials, fragments, and other query parameters.")] InvalidBaseUrl,
+        #[error("Connect to the server before loading sessions.")] NotConnected,
+        #[error("This authentication method is unavailable for this deployment. Use hosted bearer authentication or explicit local single-user mode.")] UnsupportedAuthentication,
+        #[error("The server did not confirm an authenticated identity.")] IdentityUnavailable,
+        #[error("The authenticated account differs from the saved account. Sign out and reconnect.")] IdentityMismatch,
+        #[error("Browser login expired. Start a new sign-in.")] BrowserLoginExpired { reason: Option<String> },
+        #[error("{}", login_rejected_display(reason.as_deref()))] BrowserLoginRejected { status: u16, reason: Option<String> },
+        #[error("{}", non_empty_or(message.as_deref(), "This server needs a newer sign-in method. Update the app."))] LoginUpgradeRequired { message: Option<String> },
+        #[error("The server returned data this app could not read. Check the server version.")] MalformedResponse { detail: String },
+        #[error("The server redirected this request. Use the direct API address.")] RedirectNotAllowed,
+        #[error("Sign in again or provide a valid bearer token for this server.")] Unauthorized { reason: Option<String> },
+        #[error("The server denied access to this resource.")] Forbidden,
+        #[error("The server did not create the account.")] AccountRefused { status: u16, reason: Option<String> },
+        #[error("The server returned HTTP {status}. Check that it is running and try again.")] HttpStatus { status: u16 },
+        #[error("Could not reach the server ({0}). Check the address and network connection.")] Transport(#[from] TransportError),
+        #[error("Your saved sign-in has expired. Sign in again to reconnect.")] CredentialExpired,
+        #[error("The saved sign-in could not be read. Sign in again.")] InvalidCredentialRecord,
+        #[error("The sign-in could not be saved in Keychain. Unlock this device and try again.")] Store(#[from] SecureStoreError),
+        #[error("Could not start a secure sign-in. Try again.")] Entropy(#[from] EntropyError),
     }
 }
 
@@ -66,50 +59,24 @@ impl HostedAuthError {
                 }
             }
             Self::Transport(_) | Self::HttpStatus { .. } => AuthFailure::Transport,
-            Self::InvalidBaseUrl
-            | Self::UnsupportedAuthentication
-            | Self::IdentityUnavailable
-            | Self::LoginUpgradeRequired { .. }
-            | Self::MalformedResponse { .. }
-            | Self::RedirectNotAllowed
-            | Self::Forbidden
-            | Self::InvalidCredentialRecord
-            | Self::Store(_)
-            | Self::Entropy(_) => AuthFailure::Failed,
+            _ => AuthFailure::Failed,
         }
     }
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum NetworkCause => "Why an OIDC request counted as a network failure." {
-        Transport(TransportError) => "The host transport failed.",
-        Status(u16) => "An unexpected status (including a 3xx, which is never followed).",
-        InvalidToken => "A 200 whose token is missing or unsafe for a header.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ExchangeFailure => "Why the native-token exchange failed." {
-        Status { status: u16 => "HTTP status.", error: Option<String> => "RFC 6749 `error`.", } => "A non-200 answer, with the OAuth `error` code when the body had one.",
-        InvalidToken => "A 200 whose token is missing or unsafe for a header.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum RevokeOutcome => "How a best-effort `POST /oauth/revoke` went." {
-        Revoked => "The server answered 200; the grant is dead (or was already).",
-        Failed(NetworkCause) => "The revoke did not go through; the grant may stay live until it expires.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum OidcError => "Why an OIDC sign-in, renewal or session check failed." {
-        InvalidServerUrl => "The server URL has no http(s) origin to sign in to.",
-        RedirectNotAccepted { host: String => "The server's host label." } => "The redirect URI is not one this server accepts for native sign-in.",
-        BrowserUnavailable { host: String => "The server's host label." } => "The system sign-in sheet (or the RNG behind it) could not start.",
-        InvalidCallback { host: String => "The server's host label." } => "The callback is not this sign-in's (wrong URI or state, no code).",
-        SignInRefused { host: String => "The server's host label.", description: Option<String> => "The callback's `error_description`.", } => "The server or `IdP` declined the sign-in on the callback.",
-        ExchangeFailed { host: String => "The server's host label.", cause: ExchangeFailure => "What failed.", } => "The code exchange failed; retrying may work.",
-        GrantExpired { host: String => "The server's host label." } => "The stored grant is past its lifetime (`expired_token`); it has been forgotten.",
-        GrantRejected { host: String => "The server's host label." } => "The server revoked or rejected the stored grant (`invalid_grant`); it has been forgotten.",
-        NoStoredGrant { host: String => "The server's host label." } => "No usable grant is stored, or the server cannot refresh one (404).",
-        Network { host: String => "The server's host label.", cause: NetworkCause => "What failed.", } => "The server could not be reached or answered unexpectedly; any stored grant is kept.",
-        SessionRejected { host: String => "The server's host label." } => "The server refused a freshly minted session.",
-        Store { host: String => "The server's host label.", error: SecureStoreError => "The host's error.", } => "The secure store failed.",
-        GrantNotSaved { host: String => "The server's host label.", error: SecureStoreError => "The host store's error.", revocation: RevokeOutcome => "How the compensating revoke went.", } => "The server issued a refresh grant that could not be saved; it was revoked so it does not stay live on the server.",
-        InvalidGrantRecord { host: String => "The server's host label." } => "The saved grant record could not be decoded.",
-        Cancelled => "The work was superseded by a sign-out for the same origin.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum NetworkCause { Transport(TransportError), Status(u16), InvalidToken }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ExchangeFailure { Status { status: u16, error: Option<String> }, InvalidToken }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum RevokeOutcome { Revoked, Failed(NetworkCause) }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum OidcError {
+        InvalidServerUrl, RedirectNotAccepted { host: String }, BrowserUnavailable { host: String },
+        InvalidCallback { host: String }, SignInRefused { host: String, description: Option<String> },
+        ExchangeFailed { host: String, cause: ExchangeFailure }, GrantExpired { host: String },
+        GrantRejected { host: String }, NoStoredGrant { host: String },
+        Network { host: String, cause: NetworkCause }, SessionRejected { host: String },
+        Store { host: String, error: SecureStoreError },
+        GrantNotSaved { host: String, error: SecureStoreError, revocation: RevokeOutcome },
+        InvalidGrantRecord { host: String }, Cancelled
     }
 }
 
@@ -122,18 +89,10 @@ impl OidcError {
             Self::GrantRejected { .. } | Self::SessionRejected { .. } => AuthFailure::EndedByServer,
             Self::NoStoredGrant { .. } => AuthFailure::SignInRequired,
             Self::SignInRefused { description, .. } => AuthFailure::Refused {
-                reason: description.clone().filter(|text| !text.is_empty()),
+                reason: description.clone().filter(|t| !t.is_empty()),
             },
             Self::Network { .. } => AuthFailure::Transport,
-            Self::InvalidServerUrl
-            | Self::RedirectNotAccepted { .. }
-            | Self::BrowserUnavailable { .. }
-            | Self::InvalidCallback { .. }
-            | Self::ExchangeFailed { .. }
-            | Self::Store { .. }
-            | Self::GrantNotSaved { .. }
-            | Self::InvalidGrantRecord { .. }
-            | Self::Cancelled => AuthFailure::Failed,
+            _ => AuthFailure::Failed,
         }
     }
 
@@ -146,49 +105,65 @@ impl OidcError {
 
 impl fmt::Display for OidcError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidServerUrl => f.write_str("Enter a valid server URL."),
-            Self::RedirectNotAccepted { host } => write!(
-                f,
-                "{host} doesn't support signing in from this app. Update the server and try again."
+        let (pre, host, post) = match self {
+            Self::InvalidServerUrl => ("Enter a valid server URL.", "", ""),
+            Self::RedirectNotAccepted { host } => (
+                "",
+                host.as_str(),
+                " doesn't support signing in from this app. Update the server and try again.",
             ),
-            Self::BrowserUnavailable { host } => {
-                write!(f, "Couldn't open the sign-in page for {host}. Try again.")
-            }
+            Self::BrowserUnavailable { host } => (
+                "Couldn't open the sign-in page for ",
+                host.as_str(),
+                ". Try again.",
+            ),
             Self::InvalidCallback { host } => {
-                write!(f, "Sign-in to {host} didn't complete. Try again.")
+                ("Sign-in to ", host.as_str(), " didn't complete. Try again.")
             }
-            Self::SignInRefused { host, description } => match description {
-                Some(description) if !description.is_empty() => f.write_str(description),
-                _ => write!(f, "{host} didn't accept the sign-in. Try again."),
-            },
-            Self::ExchangeFailed { host, .. } => {
-                write!(f, "Couldn't finish signing in to {host}. Try again.")
+            Self::SignInRefused {
+                description: Some(d),
+                ..
+            } if !d.is_empty() => (d.as_str(), "", ""),
+            Self::SignInRefused { host, .. } => {
+                ("", host.as_str(), " didn't accept the sign-in. Try again.")
             }
-            Self::GrantExpired { host } => write!(
-                f,
-                "Your sign-in to {host} has expired. Sign in again to continue."
+            Self::ExchangeFailed { host, .. } => (
+                "Couldn't finish signing in to ",
+                host.as_str(),
+                ". Try again.",
             ),
-            Self::GrantRejected { host } => {
-                write!(f, "{host} ended your session. Sign in again to continue.")
-            }
-            Self::NoStoredGrant { host } => write!(f, "Sign in to {host} to continue."),
-            Self::Network { host, .. } => write!(
-                f,
-                "Couldn't reach {host}. Check your connection and try again."
+            Self::GrantExpired { host } => (
+                "Your sign-in to ",
+                host.as_str(),
+                " has expired. Sign in again to continue.",
             ),
-            Self::SessionRejected { host } => write!(
-                f,
-                "{host} didn't accept the session. Sign in again to continue."
+            Self::GrantRejected { host } => (
+                "",
+                host.as_str(),
+                " ended your session. Sign in again to continue.",
             ),
-            Self::Store { .. } | Self::GrantNotSaved { .. } => {
-                f.write_str("Could not access the saved sign-in. Unlock the device and try again.")
-            }
+            Self::NoStoredGrant { host } => ("Sign in to ", host.as_str(), " to continue."),
+            Self::Network { host, .. } => (
+                "Couldn't reach ",
+                host.as_str(),
+                ". Check your connection and try again.",
+            ),
+            Self::SessionRejected { host } => (
+                "",
+                host.as_str(),
+                " didn't accept the session. Sign in again to continue.",
+            ),
+            Self::Store { .. } | Self::GrantNotSaved { .. } => (
+                "Could not access the saved sign-in. Unlock the device and try again.",
+                "",
+                "",
+            ),
             Self::InvalidGrantRecord { .. } => {
-                f.write_str("The saved sign-in is invalid. Sign in again.")
+                ("The saved sign-in is invalid. Sign in again.", "", "")
             }
-            Self::Cancelled => f.write_str("Sign-in was cancelled."),
-        }
+            Self::Cancelled => ("Sign-in was cancelled.", "", ""),
+        };
+        write!(f, "{pre}{host}{post}")
     }
 }
 
@@ -208,13 +183,16 @@ impl std::error::Error for OidcError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http::TransportError;
+    use crate::{http::TransportError, testing::eqs};
     use std::error::Error as _;
 
     #[test]
     fn errors_keep_sources_hide_detail_and_map_taxonomy() {
-        use AuthFailure as F;
         let tr = TransportError::Cancelled;
+        let net = OidcError::Network {
+            host: "h".into(),
+            cause: NetworkCause::Transport(tr.clone()),
+        };
         assert!(
             !HostedAuthError::MalformedResponse {
                 detail: "hidden".into()
@@ -222,30 +200,11 @@ mod tests {
             .to_string()
             .contains("hidden")
         );
-        assert_eq!(
-            HostedAuthError::from(tr.clone())
-                .source()
-                .map(ToString::to_string),
-            Some(tr.to_string())
-        );
-        let net = OidcError::Network {
-            host: "h".into(),
-            cause: NetworkCause::Transport(tr.clone()),
-        };
-        assert_eq!(net.source().map(ToString::to_string), Some(tr.to_string()));
-        assert_eq!(
-            OidcError::SignInRefused {
-                host: "h".into(),
-                description: Some("d".into())
-            }
-            .failure(),
-            F::Refused {
-                reason: Some("d".into())
-            }
-        );
-        assert_eq!(
-            HostedAuthError::IdentityMismatch.failure(),
-            F::EndedByServer
-        );
+        eqs! {
+            HostedAuthError::from(tr.clone()).source().map(ToString::to_string) => Some(tr.to_string());
+            net.source().map(ToString::to_string) => Some(tr.to_string());
+            OidcError::SignInRefused { host: "h".into(), description: Some("d".into()) }.failure() => AuthFailure::Refused { reason: Some("d".into()) };
+            HostedAuthError::IdentityMismatch.failure() => AuthFailure::EndedByServer;
+        }
     }
 }

@@ -64,10 +64,8 @@ public import OmnigentCoreFFI
   @ObservationIgnored private var clearSaved: Task<Void, Never>?
   @ObservationIgnored private var isSaving = false
   /// Creates an editor initialized from server `text` and `lineEnding`.
-  public init(path: String, text: String, lineEnding: LineEnding,
-    write: @escaping (String, String?) async throws(WorkspaceFailure) -> FileSaveResult) {
-    (self.path, initialByteCount, crlf, serverText, self.write) = (
-      path, text.utf8.count, lineEnding == .crlf, text, write)
+  public init(path: String, text: String, lineEnding: LineEnding, write: @escaping (String, String?) async throws(WorkspaceFailure) -> FileSaveResult) {
+    (self.path, initialByteCount, crlf, serverText, self.write) = (path, text.utf8.count, lineEnding == .crlf, text, write)
     let editable = crlf ? text.replacingOccurrences(of: "\r\n", with: "\n") : text
     (storedText, base) = (editable, editable)
   }
@@ -89,8 +87,7 @@ public import OmnigentCoreFFI
       setStatus(.clean)
       return
     }
-    isSaving = true
-    setStatus(.saving)
+    (isSaving, status) = (true, .saving)
     let raw = crlf ? content.replacingOccurrences(of: "\n", with: "\r\n") : content
     do {
       switch try await write(raw, force ? nil : serverText) {
@@ -104,28 +101,18 @@ public import OmnigentCoreFFI
       }
     } catch { setStatus(.failed(error.message)) }
     isSaving = false
-    if status == .saved { showSavedBriefly() } else if status == .unsaved, conflict == nil {
-      scheduleSave()
-    }
+    if status == .saved {
+      deferTask(&clearSaved, after: savedNoticeDuration) { [weak self] in if let self, status == .saved { status = .clean } }
+    } else if status == .unsaved, conflict == nil { scheduleSave() }
   }
   /// Adopts the latest server text and clears any conflict.
   public func loadLatest() {
-    pendingSave?.cancel()
     if let raw = conflictServerText { (serverText, base) = (raw, editable(raw)) }
     (conflict, conflictServerText) = (nil, nil)
-    replaceText(base)
-    setStatus(.clean)
+    resetToBase()
   }
   /// Reverts local edits to the last saved text, or loads latest on conflict.
-  public func revert() {
-    guard conflict == nil else {
-      loadLatest()
-      return
-    }
-    pendingSave?.cancel()
-    replaceText(base)
-    setStatus(.clean)
-  }
+  public func revert() { if conflict == nil { resetToBase() } else { loadLatest() } }
   /// Reconciles refreshed server text against local state.
   public func serverChanged(_ raw: String) {
     guard raw != serverText else { return }
@@ -137,21 +124,19 @@ public import OmnigentCoreFFI
       replaceText(base)
     }
   }
+  private func resetToBase() {
+    pendingSave?.cancel()
+    replaceText(base)
+    setStatus(.clean)
+  }
   private func replaceText(_ new: String) {
     text = new
     textRevision += 1
     updateDirty()
   }
-  private func raiseConflict(_ raw: String?) {
-    (conflictServerText, conflict) = (raw, Conflict(latest: raw.map(editable)))
-  }
-  private func editable(_ raw: String) -> String {
-    crlf ? raw.replacingOccurrences(of: "\r\n", with: "\n") : raw
-  }
-  private func updateDirty() {
-    let dirty = text != base
-    if dirty != isDirty { isDirty = dirty }
-  }
+  private func raiseConflict(_ raw: String?) { (conflictServerText, conflict) = (raw, Conflict(latest: raw.map(editable))) }
+  private func editable(_ raw: String) -> String { crlf ? raw.replacingOccurrences(of: "\r\n", with: "\n") : raw }
+  private func updateDirty() { if (text != base) != isDirty { isDirty.toggle() } }
   private func setStatus(_ new: Status) { if new != status { status = new } }
   private func edited(dirty: Bool) {
     if dirty != isDirty { isDirty = dirty }
@@ -161,17 +146,13 @@ public import OmnigentCoreFFI
   }
   private func scheduleSave() {
     pendingSave?.cancel()
-    guard let autosaveDelay else { return }
-    pendingSave = Task { [weak self] in
-      do { try await Task.sleep(for: autosaveDelay) } catch { return }
-      await self?.save()
-    }
+    if let autosaveDelay { deferTask(&pendingSave, after: autosaveDelay) { [weak self] in await self?.save() } }
   }
-  private func showSavedBriefly() {
-    clearSaved?.cancel()
-    clearSaved = Task { [weak self, savedNoticeDuration] in
-      do { try await Task.sleep(for: savedNoticeDuration) } catch { return }
-      if let self, status == .saved { status = .clean }
+  private func deferTask(_ slot: inout Task<Void, Never>?, after delay: Duration, _ work: @escaping () async -> Void) {
+    slot?.cancel()
+    slot = Task {
+      do { try await Task.sleep(for: delay) } catch { return }
+      await work()
     }
   }
 }
@@ -199,10 +180,7 @@ public enum UnsavedFileEdits {
   public static func discardAll() { for model in live { model.discardAll() } }
   /// Prompt title summarizing `paths`.
   public static func title(for paths: [String]) -> String {
-    if paths.count == 1, let path = paths.first {
-      return "Save changes to \u{201C}\(WorkspacePaths.name(of: path))\u{201D}?"
-    }
-    return "Save changes to \(paths.count) files?"
+    paths.count == 1 ? paths.first.map { "Save changes to \u{201C}\(WorkspacePaths.name(of: $0))\u{201D}?" } ?? "" : "Save changes to \(paths.count) files?"
   }
   /// Standard unsaved-changes confirmation message.
   public static let message = "Your changes will be lost if you don't save them."

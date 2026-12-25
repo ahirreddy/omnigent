@@ -14,16 +14,9 @@ use crate::client::test_support::{
     header, json_str, path_of, query_value, run, still_pending,
 };
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, TransportError};
-use crate::testing::{asserts, eqs, for_cases};
+use crate::testing::{asserts, dbg_has as chk, dbg_has_all, eqs, for_cases};
 use WorkspaceOperation as Op;
-use std::fmt::Debug;
 const SESSION: &str = "207c660071e248e198c634aec763bb75";
-fn chk(val: &impl Debug, wants: &str) {
-    let text = format!("{val:?}");
-    for want in wants.split('|') {
-        assert!(text.contains(want), "got {text}, missing {want}");
-    }
-}
 fn fixture(name: &str) -> Envelope {
     envelopes(&format!("workspace/{name}.json")).remove(0)
 }
@@ -83,15 +76,6 @@ fn path_sanitization_listing_and_chat_images() {
     let host = WorkspacePath::host("/outer").unwrap();
     let (file, root) = (host.join("notes.txt").unwrap(), host.parent().unwrap());
     let http = http_of(Op::ReadFile(file.clone()));
-    chk(
-        &ex("recorded-file-missing", Op::ReadFile(path("missing.txt"))),
-        "NotFound",
-    );
-    chk(
-        &req(Op::ReadFile(path("src/x")))
-            .decode(&response(&fixture("recorded-file-traversal-dotdot"))),
-        "Rejected { status: 400",
-    );
     let root_d = dir(
         "recorded-filesystem-root",
         DirectoryQuery::first_page(WorkspacePath::root()),
@@ -127,6 +111,10 @@ fn path_sanitization_listing_and_chat_images() {
         ans.headers.push(HttpHeader::new("X-Omnigent-File-Scope", boundary));
         chk(&r.decode(&ans), "Ok(File(");
     }}
+    dbg_has_all! {
+        ex("recorded-file-missing", Op::ReadFile(path("missing.txt"))) => "NotFound";
+        req(Op::ReadFile(path("src/x"))).decode(&response(&fixture("recorded-file-traversal-dotdot"))) => "Rejected { status: 400";
+    }
     asserts! {
         root.is_root(); root.is_host(); !file.is_within(&WorkspacePath::root());
         WorkspaceRequest::new(SESSION, "default", Op::FileDiff(file)).is_err();
@@ -143,18 +131,6 @@ fn path_sanitization_listing_and_chat_images() {
 #[test]
 fn previews_downloads_search_and_diffs() {
     let lim = PreviewLimits::default();
-    chk(
-        &file_ex("recorded-file-text", "src/main.rs").preview(&lim),
-        "Text {|Some(Rust)|line_count: 4",
-    );
-    chk(
-        &file_ex("recorded-file-binary", "assets/logo.png").preview(&lim),
-        "Image {|format: Png",
-    );
-    chk(
-        &file_ex("recorded-file-nonascii", "docs/café notes.md").body,
-        "Text(",
-    );
     let pdf = FileContent {
         path: path("a.pdf"),
         content_type: None,
@@ -162,7 +138,6 @@ fn previews_downloads_search_and_diffs() {
         truncated: true,
         body: FileBody::Text("%PDF-1.4".into()),
     };
-    chk(&pdf.preview(&lim), "Pdf {|truncated: true");
     let op = dl(path("rec/demo video.mp4"), Some((1_048_576, 1_048_576)));
     let ranged = req(op.clone());
     let ans = HttpResponse {
@@ -173,16 +148,8 @@ fn previews_downloads_search_and_diffs() {
         )],
         body: b"abc".to_vec(),
     };
-    chk(
-        &ranged.decode(&ans),
-        "Download(|offset: 1048576|Some(5000000)",
-    );
     let mut under = PathSearchQuery::new("lib");
     under.under = path("src");
-    chk(
-        &ex("recorded-search-src", Op::SearchPaths(under)),
-        "PathSearch(|src/lib.rs",
-    );
     let q = ContentSearchQuery::new("fixture needle");
     let res = search_ex("recorded-content-search", q.clone());
     let uni = search_ex(
@@ -194,20 +161,9 @@ fn previews_downloads_search_and_diffs() {
     let filt = search_ex("recorded-content-search-globs", globs);
     let mut bad = ContentSearchQuery::new("(unclosed");
     bad.regex = true;
-    chk(
-        &ex(
-            "recorded-content-search-invalid-regex",
-            Op::SearchContent(bad),
-        ),
-        "SearchFailed",
-    );
     let WorkspaceResponse::Changes(list) = ex("recorded-changes", Op::ListChanges).unwrap() else {
         panic!()
     };
-    chk(
-        &list.totals(),
-        "created: 1|modified: 2|deleted: 1|lines_added: 8|lines_removed: 3",
-    );
     for_cases! { (name, p, want) in {
         ("recorded-diff-modified", "src/main.rs", "Modified");
         ("recorded-diff-created", "src/new_file.rs", "Added");
@@ -216,25 +172,23 @@ fn previews_downloads_search_and_diffs() {
         let WorkspaceResponse::FileDiff(d) = ex(name, Op::FileDiff(path(p))).unwrap() else { panic!() };
         chk(&d.diff(&DiffOptions::default()).change, want);
     }}
-    chk(
-        &ex("recorded-diff-unchanged", Op::FileDiff(path(".gitignore"))),
-        "NotChanged|.gitignore",
-    );
     let WorkspaceResponse::Environment(env) =
         ex("recorded-environment-default", Op::GetEnvironment).unwrap()
     else {
         panic!()
     };
-    chk(
-        &ex(
-            "recorded-session-files",
-            Op::ListSessionFiles(SessionFilesQuery {
-                limit: 20,
-                after: None,
-            }),
-        ),
-        "fixture-upload.txt",
-    );
+    dbg_has_all! {
+        file_ex("recorded-file-text", "src/main.rs").preview(&lim) => "Text {|Some(Rust)|line_count: 4";
+        file_ex("recorded-file-binary", "assets/logo.png").preview(&lim) => "Image {|format: Png";
+        file_ex("recorded-file-nonascii", "docs/café notes.md").body => "Text(";
+        pdf.preview(&lim) => "Pdf {|truncated: true";
+        ranged.decode(&ans) => "Download(|offset: 1048576|Some(5000000)";
+        ex("recorded-search-src", Op::SearchPaths(under)) => "PathSearch(|src/lib.rs";
+        ex("recorded-content-search-invalid-regex", Op::SearchContent(bad)) => "SearchFailed";
+        list.totals() => "created: 1|modified: 2|deleted: 1|lines_added: 8|lines_removed: 3";
+        ex("recorded-diff-unchanged", Op::FileDiff(path(".gitignore"))) => "NotChanged|.gitignore";
+        ex("recorded-session-files", Op::ListSessionFiles(SessionFilesQuery { limit: 20, after: None })) => "fixture-upload.txt";
+    }
     eqs! {
         (FilePreview::before_reading(&path("rec/demo.MOV")), header(&http_of(op), "Range")) => (Some(FilePreview::Video), Some("bytes=1048576-2097151"));
         (res.matches.len(), uni.matches[0].match_utf16, uni.matches[0].match_utf8) => (7, TextRange { start: 11, end: 23 }, TextRange { start: 13, end: 25 });
@@ -267,14 +221,14 @@ fn hosted_transport_disconnect_and_optimistic_saves() {
     );
     let local = connected(t);
     let changes = || run(local.workspace_changes(SESSION, "default"));
-    chk(&changes(), "ChangesUnavailable|timed out");
+    let ch_500 = changes();
     local.transport().respond(
         Some("GET"),
         &route,
         None,
         Reply::Fail(TransportError::Cancelled),
     );
-    chk(&changes(), "Session(Cancelled)");
+    let ch_cancel = changes();
     local
         .transport()
         .on("GET", &route, 401, r#"{"error":"expired"}"#);
@@ -287,7 +241,7 @@ fn hosted_transport_disconnect_and_optimistic_saves() {
     assert!(still_pending(fut.as_mut()));
     gcore.disconnect();
     gate.open();
-    chk(&run(fut), "NotConnected");
+    let disc = run(fut);
     let r = format!("/v1/sessions/{SESSION}/resources/environments/default/filesystem/notes.md");
     let body = |c: &str| {
         format!(
@@ -305,14 +259,19 @@ fn hosted_transport_disconnect_and_optimistic_saves() {
     let save = |c: &str, base: Option<&str>| {
         run(sc.save_workspace_file(SESSION, "default", path("notes.md"), c.into(), base))
     };
-    chk(&save("new", Some("old")), "Ok(Saved(|notes.md|Some(3)");
+    let s1 = save("new", Some("old"));
     let last_body = sc.transport().last_body();
     sc.transport().on_ok("GET", &r, body("theirs"));
-    chk(
-        &save("mine", Some("old")),
-        "Conflict { latest: Some(\"theirs\") }",
-    );
-    chk(&save("mine", None), "Ok(Saved(");
+    let s2 = save("mine", Some("old"));
+    let s3 = save("mine", None);
+    dbg_has_all! {
+        ch_500 => "ChangesUnavailable|timed out";
+        ch_cancel => "Session(Cancelled)";
+        disc => "NotConnected";
+        s1 => "Ok(Saved(|notes.md|Some(3)";
+        s2 => "Conflict { latest: Some(\"theirs\") }";
+        s3 => "Ok(Saved(";
+    }
     eqs! {
         (header(&http, "X-Databricks-Org-Id"), header(&http, "Authorization")) => (Some("42"), Some(format!("Bearer {TOKEN}").as_str()));
         (f.unwrap().byte_count, last_body) => (90, json_str(r#"{"content":"new","encoding":"utf-8"}"#));

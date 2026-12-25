@@ -7,7 +7,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// A harness's startup command on a host, as the details show it.
 public struct HarnessStartupState: Equatable, Sendable {
   /// One environment override.
@@ -39,8 +38,8 @@ public struct HarnessStartupState: Equatable, Sendable {
   public var argumentsNote: String
   /// Creates the state.
   public init(
-    command: String, found: Bool, source: String, listsEnvironment: Bool,
-    environment: [Variable], environmentNote: String, arguments: [String], argumentsNote: String
+    command: String, found: Bool, source: String, listsEnvironment: Bool, environment: [Variable],
+    environmentNote: String, arguments: [String], argumentsNote: String
   ) {
     (self.command, self.found, self.source, self.listsEnvironment) = (
       command, found, source, listsEnvironment
@@ -319,9 +318,8 @@ public struct HarnessFixActions {
   /// Creates the actions.
   public init(
     confirmSwitch: @escaping @MainActor (String?) -> Void,
-    checkAgain: @escaping @MainActor () -> Void,
-    retry: @escaping @MainActor () -> Void, continueSetup: @escaping @MainActor () -> Void,
-    close: @escaping @MainActor () -> Void
+    checkAgain: @escaping @MainActor () -> Void, retry: @escaping @MainActor () -> Void,
+    continueSetup: @escaping @MainActor () -> Void, close: @escaping @MainActor () -> Void
   ) {
     (self.confirmSwitch, self.checkAgain, self.retry) = (confirmSwitch, checkAgain, retry)
     (self.continueSetup, self.close) = (continueSetup, close)
@@ -488,9 +486,7 @@ private final class DeviceSignInTimer: NativeSlot {
 /// One step of the harness setup checklist.
 public struct HarnessSetupStepState: Identifiable, Equatable, Sendable {
   /// Step completion state.
-  public enum Status: Equatable, Sendable {
-    case done, todo, unknown
-  }
+  public enum Status: Equatable, Sendable { case done, todo, unknown }
   /// Interactive control offered by a step.
   public enum Control: Equatable, Sendable {
     case none, install
@@ -657,8 +653,8 @@ public struct HarnessSetupSheet: SettingsContent {
     return vStack(8, views)
   }
   private static func row(
-    _ step: HarnessSetupStepState, input: NativeValue<Self>,
-    credential: NativeValue<String?>, in ctx: NativeViewContext
+    _ step: HarnessSetupStepState, input: NativeValue<Self>, credential: NativeValue<String?>,
+    in ctx: NativeViewContext
   ) -> NativeView {
     let stack = vStack(
       10,

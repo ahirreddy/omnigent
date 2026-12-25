@@ -34,11 +34,9 @@ public nonisolated struct PhoneRelayLink: Sendable, Equatable, CustomStringConve
     case invalidLink, unsupportedServer
     /// User-facing guidance for the error.
     public var errorDescription: String? {
-      switch self {
-      case .invalidLink: "The Mac sharing code is invalid. Scan a new code in Omnigent."
-      case .unsupportedServer:
-        "Mac sharing requires an HTTPS server with a fully qualified DNS name."
-      }
+      self == .invalidLink
+        ? "The Mac sharing code is invalid. Scan a new code in Omnigent."
+        : "Mac sharing requires an HTTPS server with a fully qualified DNS name."
     }
   }
   private struct Payload: Codable {
@@ -59,8 +57,7 @@ public nonisolated struct PhoneRelayLink: Sendable, Equatable, CustomStringConve
       sharesAccount, serverURL, host, port, nearbyID, key
     )
     let data = try JSONEncoder().encode(
-      Payload(
-        server: serverURL.absoluteString, host: host, port: port, key: key, nearbyID: nearbyID))
+      Payload(server: serverURL.absoluteString, host: host, port: port, key: key, nearbyID: nearbyID))
     let text = (sharesAccount ? Self.workspacePrefix : Self.qrPrefix) + data.base64EncodedString()
     guard text.utf8.count <= 2048 else { throw LinkError.invalidLink }
     qrText = text
@@ -70,15 +67,10 @@ public nonisolated struct PhoneRelayLink: Sendable, Equatable, CustomStringConve
     let shared = scanned.hasPrefix(Self.workspacePrefix)
     let prefix = shared ? Self.workspacePrefix : Self.qrPrefix
     guard scanned.utf8.count <= 2048, scanned.hasPrefix(prefix),
-      let data = Data(base64Encoded: String(scanned.dropFirst(prefix.count)))
+      let data = Data(base64Encoded: String(scanned.dropFirst(prefix.count))),
+      let payload = try? JSONDecoder().decode(Payload.self, from: data),
+      let url = URL(string: payload.server, encodingInvalidCharacters: false)
     else { throw LinkError.invalidLink }
-    let payload: Payload
-    do { payload = try JSONDecoder().decode(Payload.self, from: data) } catch {
-      throw LinkError.invalidLink
-    }
-    guard let url = URL(string: payload.server, encodingInvalidCharacters: false) else {
-      throw LinkError.invalidLink
-    }
     try self.init(
       serverURL: url, host: payload.host, port: payload.port, key: payload.key,
       sharesAccount: shared, nearbyID: payload.nearbyID)
@@ -114,13 +106,11 @@ public nonisolated struct PhoneRelayLink: Sendable, Equatable, CustomStringConve
   public static func origin(for url: URL) -> String? {
     guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
       let scheme = parts.scheme?.lowercased(), ["https", "wss"].contains(scheme),
-      var name = parts.host?.lowercased(), !name.isEmpty,
-      parts.user == nil, parts.password == nil
+      var name = parts.host?.lowercased(), !name.isEmpty, parts.user == nil, parts.password == nil
     else { return nil }
     if name.contains(":") && !name.hasPrefix("[") { name = "[\(name)]" }
     let port = parts.port ?? 443
-    guard (1...65535).contains(port) else { return nil }
-    return "https://\(name)\(port == 443 ? "" : ":\(port)")"
+    return (1...65535).contains(port) ? "https://\(name)\(port == 443 ? "" : ":\(port)")" : nil
   }
   /// Generates a random 256-bit pre-shared pairing key.
   public static func generateKey() throws -> Data {
@@ -133,8 +123,7 @@ public nonisolated struct PhoneRelayLink: Sendable, Equatable, CustomStringConve
     sec_protocol_options_set_min_tls_protocol_version(options, .TLSv12)
     sec_protocol_options_set_max_tls_protocol_version(options, .TLSv12)
     sec_protocol_options_set_verify_block(options, { _, _, complete in complete(false) }, .global())
-    guard
-      let suite = tls_ciphersuite_t(rawValue: UInt16(TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256))
+    guard let suite = tls_ciphersuite_t(rawValue: UInt16(TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256))
     else { return tls }
     sec_protocol_options_append_tls_ciphersuite(options, suite)
     let psk = unsafe key.withUnsafeBytes { unsafe DispatchData(bytes: $0) }
@@ -154,8 +143,7 @@ public nonisolated struct PhoneRelayLink: Sendable, Equatable, CustomStringConve
       return bytes[0] == 10 || (bytes[0] == 172 && (16...31).contains(bytes[1]))
         || (bytes[0] == 192 && bytes[1] == 168) || (bytes[0] == 169 && bytes[1] == 254)
     }
-    if let address = IPv6Address(host) {
-      guard !host.contains("%"), let first = address.rawValue.first else { return false }
+    if let address = IPv6Address(host), !host.contains("%"), let first = address.rawValue.first {
       return first & 0xfe == 0xfc
     }
     return false

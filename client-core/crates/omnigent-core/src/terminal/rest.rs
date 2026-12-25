@@ -15,20 +15,29 @@ pub const MAX_TERMINAL_PAGE: u32 = 1000;
 pub const MAX_TERMINAL_NAME_LEN: usize = 128;
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum TerminalError => "Why a terminal REST call failed." {
-        #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String => "The rejected value." } => "A session id, terminal id or session key that cannot be a path segment or key.",
-        #[error("invalid terminal request: {detail}")] InvalidRequest { detail: String => "What was wrong." } => "Request parameters that cannot be sent (an out-of-range limit, an empty cursor or name).",
-        #[error("Connect to the server before using terminals.")] NotConnected => "The client is not connected to a server; nothing was sent.",
-        #[error("not signed in: {reason}")] Unauthorized { reason: String => "The server's explanation." } => "HTTP 401: drop the connection and sign in again.",
-        #[error("not allowed: {reason}")] Forbidden { reason: String => "The server's explanation." } => "HTTP 403: the caller lacks read (list/get) or edit (create/delete) access.",
-        #[error("not found: {reason}")] NotFound { reason: String => "The server's explanation." } => "HTTP 404: the session, or the terminal on a get, does not exist (or the runner is not yet bound, which the server cannot tell apart).",
-        #[error("the session's runner is unavailable (HTTP {status}): {reason}")] RunnerUnavailable { status: u16 => "The status.", reason: String => "The server's explanation.", } => "HTTP 409, 502 or 503: the session's runner is not reachable right now.",
-        #[error("{message}")] Rejected { status: u16 => "The status.", message: String => "The server's explanation.", } => "Another 4xx: the server refused the request, for example a create for a terminal the agent does not declare (400) or a validation failure (422).",
-        #[error("the server redirected the terminal request (HTTP {status})")] Redirected { status: u16 => "The status." } => "A 3xx. Redirects are never followed.",
-        #[error("terminal request failed with HTTP {status}: {reason}")] HttpStatus { status: u16 => "The status.", reason: String => "The server's explanation.", } => "A 5xx other than 502/503, or an unexpected 2xx.",
-        #[error("could not reach the server: {0}")] Transport(TransportError) => "No response.",
-        #[error("terminal response is malformed: {detail}")] MalformedResponse { detail: String => "What was wrong." } => "A success body that is not the documented shape.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum TerminalError {
+        #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String },
+        #[error("invalid terminal request: {detail}")] InvalidRequest { detail: String },
+        #[error("Connect to the server before using terminals.")] NotConnected,
+        #[error("not signed in: {reason}")] Unauthorized { reason: String },
+        #[error("not allowed: {reason}")] Forbidden { reason: String },
+        #[error("not found: {reason}")] NotFound { reason: String },
+        #[error("the session's runner is unavailable (HTTP {status}): {reason}")] RunnerUnavailable { status: u16, reason: String },
+        #[error("{message}")] Rejected { status: u16, message: String },
+        #[error("the server redirected the terminal request (HTTP {status})")] Redirected { status: u16 },
+        #[error("terminal request failed with HTTP {status}: {reason}")] HttpStatus { status: u16, reason: String },
+        #[error("could not reach the server: {0}")] Transport(TransportError),
+        #[error("terminal response is malformed: {detail}")] MalformedResponse { detail: String },
     }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum ListOrder { Ascending, Descending }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum DeleteOutcome { Deleted, AlreadyGone }
+}
+
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ListTerminals { pub limit: u32, pub after: Option<String>, pub order: ListOrder }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct CreateTerminal { pub terminal: String, pub session_key: String }
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct AttachOptions { pub read_only: bool, pub slice_key: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalEndpoint { pub server_url: Url, pub session_id: String }
 }
 
 impl TerminalError {
@@ -39,21 +48,6 @@ impl TerminalError {
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum ListOrder => "Order of the terminal list." {
-        Ascending => "Oldest first: the agent's own terminal, created first, leads.",
-        Descending => "Newest first (the runner's default).",
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ListTerminals => "Query for one page of the terminal list." {
-        pub limit: u32 => "Rows per page, `1..=1000`.",
-        pub after: Option<String> => "Resume after this terminal id.",
-        pub order: ListOrder => "Sort order.",
-    }
-}
-
 impl Default for ListTerminals {
     fn default() -> Self {
         Self {
@@ -61,13 +55,6 @@ impl Default for ListTerminals {
             after: None,
             order: ListOrder::Ascending,
         }
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct CreateTerminal => "A terminal to launch: a declared terminal name plus a session key." {
-        pub terminal: String => "The terminal name the agent declares (or a host shell basename such as `zsh` for native sessions).",
-        pub session_key: String => "The per-launch key. A new key launches a new shell; the same key returns the running one.",
     }
 }
 
@@ -94,24 +81,6 @@ pub fn user_session_key(entropy: u64) -> String {
         value /= 36;
     }
     format!("u-{}", String::from_utf8_lossy(&key))
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum DeleteOutcome => "What a delete achieved." {
-        Deleted => "The server closed the terminal.",
-        AlreadyGone => "The terminal was already gone (404).",
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct AttachOptions => "Options for the attach WebSocket." {
-        pub read_only: bool => "Attach view-only (`?read_only=true`). Interactive attach needs session owner access.",
-        pub slice_key: Option<String> => "The session's host id, sent as `omnigent_slice_key` so a sharded deployment routes the socket to the replica holding the runner tunnel.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct TerminalEndpoint => "The server and session terminal requests go to." {
-        pub server_url: Url => "Server base URL including any mount path, `http` or `https`.",
-        pub session_id: String => "The session.",
-    }
 }
 
 impl TerminalEndpoint {
@@ -211,36 +180,35 @@ impl TerminalEndpoint {
         ))
     }
 
+    fn id_req(
+        &self,
+        method: &str,
+        id: &str,
+        suffix: Option<&str>,
+    ) -> Result<HttpRequest, TerminalError> {
+        identifier(id)?;
+        Ok(json_request(method, self.url(Some(id), suffix), None))
+    }
+
     /// `GET …/resources/terminals/{terminal_id}`.
     /// # Errors
     /// [`TerminalError::InvalidIdentifier`].
     pub fn get_request(&self, terminal_id: &str) -> Result<HttpRequest, TerminalError> {
-        identifier(terminal_id)?;
-        Ok(json_request("GET", self.url(Some(terminal_id), None), None))
+        self.id_req("GET", terminal_id, None)
     }
 
     /// Read-only foreground and background job check before closing a shell.
     /// # Errors
     /// An invalid terminal identifier is rejected locally.
     pub fn shell_activity_request(&self, terminal_id: &str) -> Result<HttpRequest, TerminalError> {
-        identifier(terminal_id)?;
-        Ok(json_request(
-            "GET",
-            self.url(Some(terminal_id), Some("shell")),
-            None,
-        ))
+        self.id_req("GET", terminal_id, Some("shell"))
     }
 
     /// `DELETE …/resources/terminals/{terminal_id}`.
     /// # Errors
     /// [`TerminalError::InvalidIdentifier`].
     pub fn delete_request(&self, terminal_id: &str) -> Result<HttpRequest, TerminalError> {
-        identifier(terminal_id)?;
-        Ok(json_request(
-            "DELETE",
-            self.url(Some(terminal_id), None),
-            None,
-        ))
+        self.id_req("DELETE", terminal_id, None)
     }
 
     /// The attach WebSocket upgrade request: `ws(s)://…/resources/terminals/{id}/attach`.
@@ -388,10 +356,10 @@ pub fn resource_response(
 }
 
 pub_enums! {
-    #[derive(Debug, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ShellActivity => "What the runner could establish about the shell when asked." {
-        Idle => "No jobs remain.",
-        Busy { foreground: Option<String> => "Printable foreground command, when available.", background_jobs: Option<u32> => "Other jobs known to the runner.", } => "One or more jobs are running.",
-        Unknown => "The runner could not classify the shell.",
+    #[derive(Debug, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ShellActivity {
+        Idle,
+        Busy { foreground: Option<String>, background_jobs: Option<u32> },
+        Unknown,
     }
 }
 
@@ -449,6 +417,7 @@ pub fn delete_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{asserts, chk, eqs};
     use serde_json::json;
     fn ep(base: &str) -> TerminalEndpoint {
         TerminalEndpoint::new(Url::parse(base).unwrap(), "conv_1").unwrap()
@@ -467,70 +436,41 @@ mod tests {
         use TerminalError as E;
         let m = ep("https://ws.example/api/2.0/omnigent/");
         let def = ListTerminals::default();
-        assert!(
-            m.list_request(&def)
-                .unwrap()
-                .url
-                .ends_with("/resources/terminals?limit=1000&order=asc")
-        );
         let req = m
             .create_request(&CreateTerminal {
                 terminal: " zsh ".into(),
                 session_key: "u-abc".into(),
             })
             .unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(req.body.as_deref().unwrap()).unwrap(),
-            json!({"terminal": "zsh", "session_key": "u-abc"})
-        );
         let opts = AttachOptions {
             read_only: true,
             slice_key: Some("h1".into()),
         };
-        assert!(
-            ep("https://example.test/m")
-                .attach_request("t1", &opts)
-                .unwrap()
-                .url
-                .ends_with("read_only=true&omnigent_slice_key=h1")
-        );
-        assert_eq!(
-            (
-                user_session_key(35).as_str(),
-                CreateTerminal::new_shell("zsh", 36).session_key.as_str()
-            ),
-            ("u-00000z", "u-000010")
-        );
-        assert!(TerminalEndpoint::new(Url::parse("ftp://x").unwrap(), "s").is_err());
-        assert!(m.list_request(&ListTerminals { limit: 0, ..def }).is_err());
         let act = |b: &str| shell_activity_response(resp(200, b)).unwrap();
-        assert_eq!(act(r#"{"state":"idle"}"#), ShellActivity::Idle);
-        assert_eq!(
-            act(r#"{"state":"busy","foreground":"vi\u202em","background_jobs":1}"#),
-            ShellActivity::Busy {
-                foreground: Some("vim".into()),
-                background_jobs: Some(1)
-            }
-        );
-        assert_eq!(act("{}"), ShellActivity::Unknown);
         let err = |s: u16, b: &str| list_response(resp(s, b)).unwrap_err();
-        assert!(matches!(err(302, "{}"), E::Redirected { status: 302 }));
-        assert!(matches!(err(401, "{}"), E::Unauthorized { .. }));
-        assert!(matches!(err(409, "{}"), E::RunnerUnavailable { .. }));
-        assert!(matches!(
-            err(422, r#"{"detail":[{"msg":"bad"}]}"#),
-            E::Rejected { status: 422, .. }
-        ));
-        assert!(matches!(err(500, "{}"), E::HttpStatus { status: 500, .. }));
-        assert!(matches!(err(200, "<html>"), E::MalformedResponse { .. }));
-        assert_eq!(
-            delete_response("t1", resp(404, "{}")),
-            Ok(DeleteOutcome::AlreadyGone)
-        );
-        assert_eq!(
-            delete_response("t1", resp(200, r#"{"id":"t1","deleted":true}"#)),
-            Ok(DeleteOutcome::Deleted)
-        );
-        assert!(delete_response("t1", resp(200, r#"{"id":"t2","deleted":true}"#)).is_err());
+        asserts! {
+            m.list_request(&def).unwrap().url.ends_with("/resources/terminals?limit=1000&order=asc");
+            ep("https://example.test/m").attach_request("t1", &opts).unwrap().url.ends_with("read_only=true&omnigent_slice_key=h1");
+            TerminalEndpoint::new(Url::parse("ftp://x").unwrap(), "s").is_err();
+            m.list_request(&ListTerminals { limit: 0, ..def }).is_err();
+            delete_response("t1", resp(200, r#"{"id":"t2","deleted":true}"#)).is_err();
+        }
+        chk! {
+            err(302, "{}") => E::Redirected { status: 302 };
+            err(401, "{}") => E::Unauthorized { .. };
+            err(409, "{}") => E::RunnerUnavailable { .. };
+            err(422, r#"{"detail":[{"msg":"bad"}]}"#) => E::Rejected { status: 422, .. };
+            err(500, "{}") => E::HttpStatus { status: 500, .. };
+            err(200, "<html>") => E::MalformedResponse { .. };
+        }
+        eqs! {
+            serde_json::from_slice::<Value>(req.body.as_deref().unwrap()).unwrap() => json!({"terminal": "zsh", "session_key": "u-abc"});
+            (user_session_key(35).as_str(), CreateTerminal::new_shell("zsh", 36).session_key.as_str()) => ("u-00000z", "u-000010");
+            act(r#"{"state":"idle"}"#) => ShellActivity::Idle;
+            act(r#"{"state":"busy","foreground":"vi\u202em","background_jobs":1}"#) => ShellActivity::Busy { foreground: Some("vim".into()), background_jobs: Some(1) };
+            act("{}") => ShellActivity::Unknown;
+            delete_response("t1", resp(404, "{}")) => Ok(DeleteOutcome::AlreadyGone);
+            delete_response("t1", resp(200, r#"{"id":"t1","deleted":true}"#)) => Ok(DeleteOutcome::Deleted);
+        }
     }
 }

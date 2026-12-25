@@ -1,7 +1,3 @@
-#![allow(
-    clippy::redundant_pub_crate,
-    reason = "test-only helpers; `pub` would trip rustc's unreachable_pub instead"
-)]
 use super::{ClientCore, ClientEvent, ClientListener, CoreConfig};
 use crate::auth::SecretString;
 use crate::auth::endpoint::ServerEndpoint;
@@ -16,6 +12,22 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use url::Url;
+
+#[allow(
+    unused_imports,
+    reason = "re-exported test prelude for client test modules"
+)]
+pub(crate) mod prelude {
+    pub(crate) use super::super::{ClientCore, ClientEvent, SessionError};
+    pub(crate) use super::{
+        DEBUG, LOCAL, MOUNT, Recorder, Reply, RouteTransport, TOKEN, body_json, cache_row,
+        connected, connected_hosted, core, core_local, core_ok, core_on, core_queue, core_queue_ok,
+        envelopes, fixture_json, fixture_lines, fixture_text, header, json_str,
+        lines_after_connect, live, merge, path_of, query_value, record, run, still_pending,
+    };
+    pub(crate) use crate::testing::{asserts, chk, eqs, for_cases};
+    pub(crate) use serde_json::{Value, json};
+}
 pub(crate) const LOCAL: &str = "http://127.0.0.1:6767";
 pub(crate) const MOUNT: &str = "/api/2.0/omnigent";
 pub(crate) const TOKEN: &str = "fixture-token-not-a-real-credential";
@@ -439,8 +451,39 @@ pub(crate) fn connected(transport: RouteTransport) -> ClientCore<RouteTransport>
     run(c.connect(ServerEndpoint::new(LOCAL).unwrap(), None, None)).unwrap();
     c
 }
+pub(crate) fn core_local() -> ClientCore<RouteTransport> {
+    connected(RouteTransport::local())
+}
 pub(crate) fn core_ok(path: &str, body: impl Into<String>) -> ClientCore<RouteTransport> {
     connected(RouteTransport::local_ok(path, body))
+}
+pub(crate) fn core_on(
+    method: &str,
+    path: &str,
+    status: u16,
+    body: impl Into<String>,
+) -> ClientCore<RouteTransport> {
+    let t = RouteTransport::local();
+    t.on(method, path, status, body);
+    connected(t)
+}
+pub(crate) fn core_queue<S: Into<String>>(
+    method: &str,
+    path: &str,
+    replies: impl IntoIterator<Item = (u16, S)>,
+) -> ClientCore<RouteTransport> {
+    let t = RouteTransport::local();
+    t.queue(method, path, replies);
+    connected(t)
+}
+pub(crate) fn core_queue_ok<S: Into<String>>(
+    method: &str,
+    path: &str,
+    bodies: impl IntoIterator<Item = S>,
+) -> ClientCore<RouteTransport> {
+    let t = RouteTransport::local();
+    t.queue_ok(method, path, bodies);
+    connected(t)
 }
 pub(crate) fn connected_hosted(transport: RouteTransport) -> ClientCore<RouteTransport> {
     let c = core(transport);

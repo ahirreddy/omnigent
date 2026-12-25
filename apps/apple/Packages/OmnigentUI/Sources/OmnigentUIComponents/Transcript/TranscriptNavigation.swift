@@ -27,14 +27,12 @@ nonisolated enum TranscriptNavigation {
     }
   }
 }
-
 nonisolated extension SegmentEntry {
   var isUserMessage: Bool {
     if case .item(let item) = segment { return item.isUserMessage }
     return false
   }
 }
-
 struct TranscriptHistoryPrefetch {
   var requestedTop: String?
   static func needsPage(distanceToStart: CGFloat, viewportHeight: CGFloat) -> Bool {
@@ -50,7 +48,6 @@ struct TranscriptHistoryPrefetch {
     return true
   }
 }
-
 @MainActor final class TranscriptReadingPosition {
   var historyPrefetch = TranscriptHistoryPrefetch()
   var visible: Set<String> = []
@@ -65,7 +62,6 @@ struct TranscriptHistoryPrefetch {
     topBeforePage = nil
     endSeekingTop()
   }
-
   enum PageOutcome {
     case settled
     case readNext
@@ -83,7 +79,6 @@ struct TranscriptHistoryPrefetch {
     (prependAnchor, awaitsPage, seeksTop, arrivesAtTop) = (nil, false, false, false)
   }
 }
-
 @MainActor @Observable final class ScrollTopTracker {
   @ObservationIgnored private var lastOffset: CGFloat = 0
   @ObservationIgnored private var isScrolling = false
@@ -116,8 +111,7 @@ struct TranscriptHistoryPrefetch {
       if hideTask == nil { hideTask = Task { await hideOnceStill() } }
     case .hide:
       hideTask?.cancel()
-      hideTask = nil
-      scrolledUp = false
+      (hideTask, scrolledUp) = (nil, false)
     case .unchanged: break
     }
   }
@@ -130,8 +124,7 @@ struct TranscriptHistoryPrefetch {
       since = lastRevealAt
       end = since + Theme.Timing.pause(ScrollTopReveal.scrollReveal)
     }
-    hideTask = nil
-    scrolledUp = false
+    (hideTask, scrolledUp) = (nil, false)
   }
   @discardableResult private func updateIsAtTop() -> Bool {
     let atTop = ScrollTopReveal.isAtTop(lastOffset, wasAtTop: isAtTop)
@@ -139,7 +132,6 @@ struct TranscriptHistoryPrefetch {
     return atTop
   }
 }
-
 enum ScrollTopReveal: Equatable {
   case reveal, hide, unchanged
   static let band: CGFloat = 140
@@ -151,7 +143,6 @@ enum ScrollTopReveal: Equatable {
     return .unchanged
   }
 }
-
 nonisolated struct TranscriptFollow: Equatable {
   private(set) var follows = true
   private(set) var isUserScrolling = false
@@ -168,6 +159,9 @@ nonisolated struct TranscriptFollow: Equatable {
     var isShown = false
     var hasUnseenOutput = false
     var title: String { hasUnseenOutput ? "New output" : "Jump to latest" }
+    func accessibilityValue(locale: Locale) -> String {
+      hasUnseenOutput ? String(localized: "New output", locale: locale) : ""
+    }
   }
   var pill: Pill { Pill(isShown: showsJumpToLatest, hasUnseenOutput: hasUnseenOutput) }
   mutating func scrollPhaseChanged(isUserScrolling: Bool) -> Bool {
@@ -217,7 +211,6 @@ nonisolated struct TranscriptFollow: Equatable {
     (follows, hasUnseenOutput, awaitsFrameLanding) = (true, false, false)
   }
 }
-
 #if os(macOS)
   @MainActor final class TranscriptQuoteHistory {
     typealias Piece = TranscriptDragSelection.Piece
@@ -399,15 +392,17 @@ nonisolated struct TranscriptFollow: Equatable {
       navigationItem.rightBarButtonItem = UIBarButtonItem(
         systemItem: .done,
         primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
-      view.backgroundColor = .systemBackground
-      textView.translatesAutoresizingMaskIntoConstraints = false
-      textView.isEditable = false
-      textView.isSelectable = true
-      textView.font = .preferredFont(forTextStyle: .body)
-      textView.adjustsFontForContentSizeCategory = true
-      textView.textContainerInset = UIEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
-      textView.accessibilityIdentifier = "transcript-quote-text"
-      textView.delegate = self
+      (view.backgroundColor, textView.translatesAutoresizingMaskIntoConstraints) = (
+        .systemBackground, false
+      )
+      (
+        textView.isEditable, textView.isSelectable, textView.font,
+        textView.adjustsFontForContentSizeCategory, textView.textContainerInset,
+        textView.accessibilityIdentifier, textView.delegate
+      ) = (
+        false, true, .preferredFont(forTextStyle: .body), true,
+        UIEdgeInsets(top: 16, left: 16, bottom: 16, right: 16), "transcript-quote-text", self
+      )
       view.addSubview(textView)
       let area = view.safeAreaLayoutGuide
       NSLayoutConstraint.activate([
@@ -604,7 +599,7 @@ nonisolated struct TranscriptFollow: Equatable {
         else { return }
         button.configureAccessibility(
           label: String(localized: "Jump to latest message", locale: locale),
-          value: pill.hasUnseenOutput ? String(localized: "New output", locale: locale) : "")
+          value: pill.accessibilityValue(locale: locale))
         let title = NSMutableAttributedString()
         if pill.hasUnseenOutput {
           title.append(NSAttributedString(string: "● ", attributes: [.foregroundColor: color]))
@@ -657,7 +652,6 @@ nonisolated struct TranscriptFollow: Equatable {
       @objc private func goLatest() { latest?() }
     }
   }
-
   struct TranscriptAccessibleHistory<Element> {
     private var order: [String] = []
     private var byID: [String: Element] = [:]
@@ -786,7 +780,7 @@ nonisolated struct TranscriptFollow: Equatable {
         later.configureAccessibility(label: String(localized: "Next user message", locale: locale))
         newest.configureAccessibility(
           label: String(localized: "Jump to latest message", locale: locale),
-          value: pill.hasUnseenOutput ? String(localized: "New output", locale: locale) : "")
+          value: pill.accessibilityValue(locale: locale))
         unread.backgroundColor = Theme.running.resolve(in: environment)
         if oldest.isUserInteractionEnabled != top || stepper.isHidden == steps
           || displayed?.isShown != pill.isShown

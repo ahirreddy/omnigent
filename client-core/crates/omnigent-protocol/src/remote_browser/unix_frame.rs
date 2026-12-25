@@ -1,35 +1,34 @@
-//! The runner ⇄ host Unix socket framing (design doc sections 5.2 and 5.7): a `u32` little-endian payload length, a `u8` kind, then the payload.
+//! Runner ⇄ host Unix socket framing: u32 LE length, u8 kind, payload.
 
 use super::header::MAX_FRAME_BYTES;
-use crate::wire_enum::pub_enums;
 
-/// Bytes before every payload.
 pub const PREFIX_LEN: usize = 5;
-/// Longest close reason, in bytes (the WebSocket limit).
 pub const MAX_CLOSE_REASON: usize = 123;
 
 const KIND_TEXT: u8 = 1;
 const KIND_BINARY: u8 = 2;
 const KIND_CLOSE: u8 = 3;
 
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum UnixFrame => "One socket frame." {
-        Text(String) => "One JSON text message.",
-        Binary(Vec<u8>) => "One media frame, `RB` header included.",
-        Close { code: u16 => "The close code.", reason: String => "The reason." } => "The last frame in its direction.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum UnixFrameError => "Why socket bytes could not be framed." {
-        #[error("socket frame of {len} bytes exceeds the 16 MiB limit")] TooLarge { len: usize => "The declared length." } => "The length prefix is over the 16 MiB limit (close with 1009).",
-        #[error("socket frame kind {kind} is not 1, 2 or 3")] UnknownKind { kind: u8 => "The kind read." } => "An unknown kind byte.",
-        #[error("socket frame text is not UTF-8")] NotUtf8 => "A text frame or close reason that is not UTF-8.",
-        #[error("socket close payload of {len} bytes is malformed")] BadClose { len: usize => "The payload length." } => "A close payload without a code, or with an over-long reason.",
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnixFrame {
+    Text(String),
+    Binary(Vec<u8>),
+    Close { code: u16, reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum UnixFrameError {
+    #[error("socket frame of {len} bytes exceeds the 16 MiB limit")]
+    TooLarge { len: usize },
+    #[error("socket frame kind {kind} is not 1, 2 or 3")]
+    UnknownKind { kind: u8 },
+    #[error("socket frame text is not UTF-8")]
+    NotUtf8,
+    #[error("socket close payload of {len} bytes is malformed")]
+    BadClose { len: usize },
 }
 
 impl UnixFrame {
-    /// The frame's bytes.
-    /// # Errors
-    /// [`UnixFrameError::TooLarge`] or [`UnixFrameError::BadClose`] for a frame the peer would reject.
     pub fn encode(&self) -> Result<Vec<u8>, UnixFrameError> {
         let (kind, payload): (u8, Vec<u8>) = match self {
             Self::Text(text) => (KIND_TEXT, text.as_bytes().to_vec()),
@@ -45,11 +44,10 @@ impl UnixFrame {
                 (KIND_CLOSE, payload)
             }
         };
-        if payload.len() > MAX_FRAME_BYTES {
-            return Err(UnixFrameError::TooLarge { len: payload.len() });
-        }
         let len = u32::try_from(payload.len())
-            .map_err(|_| UnixFrameError::TooLarge { len: payload.len() })?;
+            .ok()
+            .filter(|_| payload.len() <= MAX_FRAME_BYTES)
+            .ok_or(UnixFrameError::TooLarge { len: payload.len() })?;
         let mut out = Vec::with_capacity(PREFIX_LEN + payload.len());
         out.extend_from_slice(&len.to_le_bytes());
         out.push(kind);
@@ -84,26 +82,20 @@ impl UnixFrame {
     }
 }
 
-/// Reassembles frames from socket reads of any size.
 #[derive(Debug, Default, Clone)]
 pub struct UnixFrameDecoder {
     buffer: Vec<u8>,
 }
 
 impl UnixFrameDecoder {
-    /// An empty decoder.
     #[must_use]
     pub const fn new() -> Self {
         Self { buffer: Vec::new() }
     }
 
-    /// Appends `bytes` and returns every frame they complete, in order.
-    /// # Errors
-    /// [`UnixFrameError`] for a frame the protocol forbids; the connection must then close.
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<UnixFrame>, UnixFrameError> {
         self.buffer.extend_from_slice(bytes);
-        let mut frames = Vec::new();
-        let mut start = 0;
+        let (mut frames, mut start) = (Vec::new(), 0);
         while let Some(prefix) = self.buffer.get(start..start + PREFIX_LEN) {
             let mut len_bytes = [0_u8; 4];
             len_bytes.copy_from_slice(prefix.get(..4).unwrap_or(&[0; 4]));
@@ -124,7 +116,6 @@ impl UnixFrameDecoder {
         Ok(frames)
     }
 
-    /// Bytes buffered toward an incomplete frame. Non-zero at EOF means the peer died mid-frame.
     #[must_use]
     pub const fn pending(&self) -> usize {
         self.buffer.len()
@@ -151,11 +142,14 @@ mod tests {
             UnixFrame::from_parts(KIND_CLOSE, payload),
             Err(E::BadClose { len })
         );
-        let bad_close = UnixFrame::Close {
-            code: 1000,
-            reason: "x".repeat(124),
-        };
-        assert!(bad_close.encode().is_err());
+        assert!(
+            UnixFrame::Close {
+                code: 1000,
+                reason: "x".repeat(124)
+            }
+            .encode()
+            .is_err()
+        );
         for (raw, want) in [
             (&[0, 0, 0, 0, 9][..], E::UnknownKind { kind: 9 }),
             (

@@ -1,11 +1,11 @@
 //! Forking a session ("Fork from here", "Clone & start").
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
-use super::json::{as_object, opt_str, put_opt};
-use super::requests::{acknowledgement, uncertain, validate_identifier};
+use super::json::Obj;
+use super::requests::{acknowledgement, host_path, session_path, uncertain, validate_identifier};
 use super::sessions::{SessionSummary, decode_snapshot_value};
-use super::{ClientCore, ClientEvent, SessionError, lock};
+use super::{ClientCore, SessionError, lock};
 use crate::attachments::policy::is_identifier;
 use crate::config::session::{
     ModelChoice, SessionConfiguration, canonical_harness, provider_family,
@@ -15,95 +15,56 @@ use crate::creation::{
     MAX_TITLE_CHARS,
 };
 use crate::http::HttpTransport;
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::pub_structs;
 use crate::sandbox::SandboxModelStatus;
 
-const NATIVE_REBUILD_HARNESSES: [&str; 5] = [
-    "claude-native",
-    "codex-native",
-    "pi-native",
-    "hermes-native",
-    "qwen-native",
-];
-
-const PREAMBLE_HARNESSES: [&str; 3] = ["cursor-native", "devin-native", "opencode-native"];
-
-const FAMILY_HARNESSES: [&str; 6] = [
-    "claude-sdk",
-    "codex",
-    "openai-agents",
-    "antigravity",
-    "antigravity-native",
-    "claude-native",
-];
-
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ForkStart => "Where to start a fork: a directory on a host." {
-        pub host_id: String => "The host.",
-        pub workspace: String => "Absolute directory on the host.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub branch: Option<String> => "A new git worktree branch to start in; `None` starts in the directory itself.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ForkStart => "Host directory to start a fork in." {
+        pub host_id: String, pub workspace: String,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub branch: Option<String>,
     }
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ForkSandbox => "A fork onto a new sandbox the server provisions (`host_type: \"managed\"`)." {
-        pub provider: Option<String> => "The sandbox provider; `None` takes the server's default.",
-        pub workspaces: Option<Vec<String>> => "`<url>[#<branch>]` repositories to clone; `None` inherits the source's.",
-        pub profile: Option<(String, String)> => "The profile to launch with, by id and revision.",
-        pub host_id: Option<String> => "A fresh 32-hex id for the sandbox host, for servers that ask clients to name it.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ForkSandbox => "A fork onto a new managed sandbox." {
+        pub provider: Option<String>, pub workspaces: Option<Vec<String>>,
+        pub profile: Option<(String, String)>, pub host_id: Option<String>,
     }
     #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ForkRequest => "What to fork." {
-        pub source_id: String => "The session to copy.",
-        pub up_to_response_id: Option<String> => "Copy history up to and including this response; `None` copies all of it.",
-        pub agent_id: Option<String> => "Agent to bind the fork to; `None` (or the source's own agent) keeps the source's.",
-        pub title: Option<String> => "Title; blank lets the server derive `Fork of <title>`.",
-        pub start: Option<ForkStart> => "Start the fork on a host; `None` leaves it unbound.",
-        pub sandbox: Option<ForkSandbox> => "Fork onto a new sandbox instead of a host; never with `start`.",
-        pub model: Option<String> => "The fork's model (`model_override`); `None` keeps the source's.",
-        pub reasoning_effort: Option<String> => "The fork's reasoning effort; `None` keeps the source's.",
-        pub terminal_launch_args: Option<Vec<String>> => "The launch flags for an approval mode (from `launch_approval_args`); `None` keeps the harness default.",
-        pub codex_bypass: bool => "Launch Codex with approvals and its sandbox bypassed (`codex_bypass_sandbox`).",
+        pub source_id: String, pub up_to_response_id: Option<String>, pub agent_id: Option<String>,
+        pub title: Option<String>, pub start: Option<ForkStart>, pub sandbox: Option<ForkSandbox>,
+        pub model: Option<String>, pub reasoning_effort: Option<String>,
+        pub terminal_launch_args: Option<Vec<String>>, pub codex_bypass: bool,
     }
 }
 
-pub_enums! {
+client_enums! {
     #[derive(Debug, Clone, PartialEq)] pub enum RunnerLaunch => "How starting the fork went." {
-        NotRequested => "No start was asked for; the fork is unbound.",
-        Launched { runner_id: String => "The runner the host is starting." } => "The host accepted the launch.",
-        Failed(SessionError) => "The launch failed or its outcome is unknown.",
+        NotRequested, Launched { runner_id: String }, Failed(SessionError),
     }
 }
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq)] pub struct ForkedSession => "A created fork and its launch." {
-        pub receipt: CreationReceipt => "The fork's acknowledgement.",
-        pub launch: RunnerLaunch => "The runner launch's outcome.",
+        pub receipt: CreationReceipt, pub launch: RunnerLaunch,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ForkHost => "A host the fork sheet offers to start the copy on." {
-        pub host_id: String => "Host id.",
-        pub name: String => "Display name.",
-        pub unavailable_reason: Option<String> => "Why the copy cannot start there, or `None` when it can.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ForkHost => "Candidate host for starting a fork." {
+        pub host_id: String, pub name: String, pub unavailable_reason: Option<String>,
     }
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct ForkPlan => "The fork sheet's choices for one source session." {
-        pub agents: Vec<CreationAgent> => "The source's agent first (`<name> (same as original)`), then the switch targets.",
-        pub agent_id: String => "The preselected agent: the source's.",
-        pub directory: String => "The preselected directory: the source's workspace when it is a path, else empty.",
-        pub host_id: Option<String> => "The host \"Clone & start\" launches on.",
-        pub start_unavailable_reason: Option<String> => "Why \"Clone & start\" is unavailable, or `None` when it is available.",
-        pub hosts: Vec<ForkHost> => "The hosts the copy can start on, including its own reusable online sandbox.",
-        pub offers_sandbox: bool => "The server can fork onto a new managed sandbox.",
-        pub is_coding: bool => "Sessions with a workspace need a destination even when that workspace is a label.",
-        pub source_sandbox_provider: Option<String> => "Reuse a managed provider by default when it is still offered.",
+        pub agents: Vec<CreationAgent>, pub agent_id: String, pub directory: String,
+        pub host_id: Option<String>, pub start_unavailable_reason: Option<String>,
+        pub hosts: Vec<ForkHost>, pub offers_sandbox: bool, pub is_coding: bool,
+        pub source_sandbox_provider: Option<String>,
     }
 }
 
 /// Whether forking into `harness` keeps the source's history.
 #[must_use]
 pub fn fork_target_carries_history(harness: Option<&str>) -> bool {
-    if harness.is_none_or(str::is_empty) {
-        return false;
-    }
-    let canonical = canonical_harness(harness);
-    NATIVE_REBUILD_HARNESSES.contains(&canonical.as_str())
-        || PREAMBLE_HARNESSES.contains(&canonical.as_str())
-        || FAMILY_HARNESSES.contains(&canonical.as_str())
+    !harness.is_none_or(str::is_empty)
+        && is_any!(canonical_harness(harness).as_str();
+            "claude-native", "codex-native", "pi-native", "hermes-native", "qwen-native",
+            "cursor-native", "devin-native", "opencode-native", "claude-sdk", "codex",
+            "openai-agents", "antigravity", "antigravity-native"
+        )
 }
 
 /// `name` without any chain of ` (fork <id>)` / ` (switch <id>)` clone suffixes.
@@ -263,13 +224,10 @@ fn host_unavailable_reason(host: Option<&CreationHost>, source_sandbox: bool) ->
 }
 
 pub_structs! {
-    #[derive(Debug, Default, PartialEq, Eq)] pub struct ForkModelCatalog => "The destination's visible choices and any original values they still support." {
-        pub models: Vec<ModelChoice> => "Visible model rows for this agent and destination.",
-        pub selected_model: Option<String> => "Displayed selection only.",
-        pub selected_effort: Option<String> => "Supported original effort for the initially displayed model.",
-        pub default_efforts: Vec<String> => "Efforts offered without choosing an explicit model.",
-        pub notice: Option<String> => "An advisory listing or inheritance message.",
-        pub blocked_reason: Option<String> => "A provider's definitive refusal, distinct from an unavailable listing.",
+    #[derive(Debug, Default, PartialEq, Eq)] pub struct ForkModelCatalog => "Destination model choices and inherited original values." {
+        pub models: Vec<ModelChoice>, pub selected_model: Option<String>,
+        pub selected_effort: Option<String>, pub default_efforts: Vec<String>,
+        pub notice: Option<String>, pub blocked_reason: Option<String>,
     }
 }
 
@@ -327,8 +285,6 @@ impl ForkModelCatalog {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// A fork may keep a private or cloned agent absent from the new-session catalog.
-    /// # Errors
-    /// Invalid identifiers and model listing errors.
     pub async fn fork_models(
         &self,
         agent: &CreationAgent,
@@ -340,9 +296,7 @@ impl<T: HttpTransport> ClientCore<T> {
             return Ok(ForkModelCatalog::default());
         }
         let models = if let Some(host_id) = host_id {
-            let result = self.models_for(agent, host_id).await;
-            self.dispatch();
-            result?
+            dispatch!(self, self.models_for(agent, host_id).await)?
         } else {
             if source.inference_configured == Some(true) {
                 return Ok(ForkModelCatalog {
@@ -350,9 +304,7 @@ impl<T: HttpTransport> ClientCore<T> {
                     ..ForkModelCatalog::default()
                 });
             }
-            let capabilities = self.creation_capabilities().await;
-            self.dispatch();
-            let capabilities = capabilities?;
+            let capabilities = dispatch!(self, self.creation_capabilities().await)?;
             let provider = provider.or(capabilities.default_sandbox_provider.as_deref());
             let Some(provider) = capabilities
                 .default_model_providers
@@ -391,55 +343,29 @@ impl<T: HttpTransport> ClientCore<T> {
 }
 
 fn fork_body(request: &ForkRequest) -> Value {
-    let mut body = Map::new();
-    let str_val = |value: &Option<String>| value.clone().map(Value::String);
-    let arr_val = |values: &Option<Vec<String>>| {
-        values
-            .as_ref()
-            .map(|items| Value::Array(items.iter().cloned().map(Value::String).collect()))
-    };
-    put_opt(
-        &mut body,
-        "title",
-        request
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(|t| Value::String(t.to_owned())),
+    let title = request
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let mut body = json_fields!(;
+        "title" => title,
+        "agent_id" => request.agent_id.as_ref(),
+        "up_to_response_id" => request.up_to_response_id.as_ref(),
+        "model_override" => request.model.as_ref(),
+        "reasoning_effort" => request.reasoning_effort.as_ref(),
+        "terminal_launch_args" => request.terminal_launch_args.as_ref(),
+        "codex_bypass_sandbox" => request.codex_bypass.then_some(true),
     );
-    put_opt(&mut body, "agent_id", str_val(&request.agent_id));
-    put_opt(
-        &mut body,
-        "up_to_response_id",
-        str_val(&request.up_to_response_id),
-    );
-    put_opt(&mut body, "model_override", str_val(&request.model));
-    put_opt(
-        &mut body,
-        "reasoning_effort",
-        str_val(&request.reasoning_effort),
-    );
-    put_opt(
-        &mut body,
-        "terminal_launch_args",
-        arr_val(&request.terminal_launch_args),
-    );
-    if request.codex_bypass {
-        body.insert("codex_bypass_sandbox".into(), Value::Bool(true));
-    }
     if let Some(sandbox) = &request.sandbox {
-        body.insert("host_type".into(), Value::String("managed".into()));
-        put_opt(&mut body, "sandbox_provider", str_val(&sandbox.provider));
-        if let Some((id, revision)) = &sandbox.profile {
-            body.insert("sandbox_profile_id".into(), Value::String(id.clone()));
-            body.insert(
-                "sandbox_profile_revision".into(),
-                Value::String(revision.clone()),
-            );
-        }
-        put_opt(&mut body, "host_id", str_val(&sandbox.host_id));
-        put_opt(&mut body, "workspaces", arr_val(&sandbox.workspaces));
+        body.extend(json_fields!(
+            "host_type" => "managed";
+            "sandbox_provider" => sandbox.provider.as_ref(),
+            "sandbox_profile_id" => sandbox.profile.as_ref().map(|(id, _)| id),
+            "sandbox_profile_revision" => sandbox.profile.as_ref().map(|(_, rev)| rev),
+            "host_id" => sandbox.host_id.as_ref(),
+            "workspaces" => sandbox.workspaces.as_ref(),
+        ));
     }
     Value::Object(body)
 }
@@ -490,15 +416,11 @@ fn validate_request(request: &ForkRequest) -> Result<(), SessionError> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Forks `request.source_id`, then starts the fork when `request.start` is set.
-    /// # Errors
-    /// Before any write: [`SessionError::InvalidIdentifier`], [`SessionError::InvalidTitle`], and [`CreationError::Unavailable`] for a start path that is not absolute or a host that is unknown, offline or another session's sandbox (with the source and host read errors).
     pub async fn fork_session(&self, request: &ForkRequest) -> Result<ForkedSession, SessionError> {
         self.fork_session_reporting(request, |_| async {}).await
     }
 
     /// Publishes the copy before the host starts its runner, which may take minutes.
-    /// # Errors
-    /// As for [`Self::fork_session`].
     pub async fn fork_session_reporting<F: Future<Output = ()>>(
         &self,
         request: &ForkRequest,
@@ -532,7 +454,7 @@ impl<T: HttpTransport> ClientCore<T> {
                 sandbox.host_id = None;
             }
             let request = &request;
-            let path = format!("/v1/sessions/{}/fork", request.source_id);
+            let path = session_path(&request.source_id, "/fork")?;
             let acknowledgement = self.fork_post(epoch, &path, &fork_body(request)).await?;
             let receipt = self.accept_fork(acknowledgement)?;
             self.dispatch();
@@ -566,27 +488,12 @@ impl<T: HttpTransport> ClientCore<T> {
             .filter(|id| is_identifier(id))
             .map(str::to_owned)
             .ok_or_else(|| uncertain("the fork acknowledgement has no usable session id"))?;
-        let mut state = lock(&self.state);
-        // The id is the acknowledgement; a snapshot this client cannot read only leaves the
-        // summary to the next list refresh, as for a created session.
-        let summary = decode_snapshot_value(acknowledgement)
-            .ok()
-            .and_then(|decoded| {
-                let epoch = state.metadata_epoch(&id);
-                state.accept_projection(&decoded.projection, epoch).ok()
-            });
-        if let Some(summary) = &summary {
-            state.events.push(ClientEvent::SessionsChanged {
-                sessions: vec![summary.clone()],
-            });
-        }
-        state.events.push(ClientEvent::InventoryInvalidated);
-        // A list page the server built before the fork keeps its row, as for a created session.
-        state.unlisted_creations.insert(id.clone());
-        Ok(CreationReceipt {
-            session_id: id,
-            summary,
-        })
+        // The id is the acknowledgement; an unreadable snapshot leaves the summary to refresh.
+        Ok(lock(&self.state).record_created_session(
+            id,
+            decode_snapshot_value(acknowledgement).ok(),
+            false,
+        ))
     }
 
     async fn launch_runner(
@@ -633,40 +540,33 @@ impl<T: HttpTransport> ClientCore<T> {
         git: Option<&CreationGit>,
         epoch: u64,
     ) -> Result<String, SessionError> {
-        let mut body = Map::new();
-        body.insert("session_id".into(), Value::String(session_id.to_owned()));
-        body.insert(
-            "workspace".into(),
-            Value::String(workspace.trim().to_owned()),
+        let git_obj = git.map(|git| {
+            let base = (!git.existing_worktree)
+                .then(|| git.base_branch.as_deref().map(str::trim))
+                .flatten()
+                .filter(|b| !b.is_empty());
+            json_map!(
+                "branch_name" => git.branch_name.trim();
+                "existing_worktree" => git.existing_worktree.then_some(true),
+                "base_branch" => base,
+            )
+        });
+        let body = json_map!(
+            "session_id" => session_id, "workspace" => workspace.trim();
+            "git" => git_obj,
         );
-        if let Some(git) = git {
-            let mut block = Map::new();
-            block.insert(
-                "branch_name".into(),
-                Value::String(git.branch_name.trim().to_owned()),
-            );
-            if git.existing_worktree {
-                block.insert("existing_worktree".into(), Value::Bool(true));
-            } else if let Some(base) = git.base_branch.as_deref().map(str::trim)
-                && !base.is_empty()
-            {
-                block.insert("base_branch".into(), Value::String(base.to_owned()));
-            }
-            body.insert("git".into(), Value::Object(block));
-        }
-        let path = format!("/v1/hosts/{host_id}/runners");
-        let acknowledgement = self.fork_post(epoch, &path, &Value::Object(body)).await;
+        let path = host_path(host_id, "/runners")?;
+        let acknowledgement = self.fork_post(epoch, &path, &body).await;
         {
             let mut state = lock(&self.state);
             if state.epoch == epoch {
                 state.request_rehydration(session_id);
             }
         }
-        let acknowledgement = acknowledgement?;
-        let object = as_object(&acknowledgement, "runner launch").map_err(uncertain)?;
-        opt_str(object, "runner_id")
+        let ack = acknowledgement?;
+        let obj = Obj::of(&ack, "runner launch").map_err(uncertain)?;
+        obj.non_empty("runner_id")
             .map_err(uncertain)?
-            .filter(|id| !id.is_empty())
             .ok_or_else(|| uncertain("the runner launch acknowledgement has no runner id"))
     }
 }

@@ -13,7 +13,6 @@ public import OmnigentPlatform
   typealias TranscriptListController = TranscriptCollectionController
   private typealias TranscriptNavigationButtons = MobileTranscriptNavigation.Buttons
 #endif
-
 final class TableTranscriptView: NativeLayoutView {
   fileprivate let controller = TranscriptListController()
   private lazy var updates = TranscriptTableUpdates(controller: controller)
@@ -60,7 +59,6 @@ final class TableTranscriptView: NativeLayoutView {
     @objc private func previousMessage() { controller.step(.previous) }
     @objc private func nextMessage() { controller.step(.next) }
   #endif
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubviews([list, plan, navigation])
@@ -105,7 +103,6 @@ final class TableTranscriptView: NativeLayoutView {
       self?.display(current, liveRows: liveRows, actions: actions, request: scrollToLatestRequest)
     }
   }
-
   private struct Page: Equatable {
     var isLoading: Bool
     var reads: Int
@@ -248,7 +245,6 @@ final class TableTranscriptView: NativeLayoutView {
     }
   }
 }
-
 @MainActor @Observable final class TranscriptTablePill { var pill = TranscriptFollow.Pill() }
 @MainActor @Observable final class TranscriptTableKeys {
   var hasUserMessages = false
@@ -258,7 +254,6 @@ final class TableTranscriptView: NativeLayoutView {
   }
   var focusedRevision: Displayed?
 }
-
 @MainActor @Observable final class TranscriptTableViewport {
   private(set) var footer: CGRect?
   func setFooter(_ rect: CGRect?) {
@@ -285,7 +280,6 @@ final class TableTranscriptView: NativeLayoutView {
   }
   fileprivate var saved: (session: String, position: Position)?
 }
-
 extension NativeViewContext {
   var transcriptTableViewport: TranscriptTableViewport? {
     get { self[ViewportKey.self] }
@@ -303,7 +297,6 @@ extension NativeViewContext {
     static let defaultValue: TranscriptReadingPlace? = nil
   }
 }
-
 extension TranscriptListController {
   enum Placement {
     case top
@@ -462,15 +455,11 @@ extension TranscriptListController {
     show(target, at: .top, animated: animatesStep)
   }
   func watchFlash() {
-    guard !awaitsFlash, let focus = environment.values?.transcriptFocus else { return }
-    awaitsFlash = true
-    let flashed = withObservationTracking {
+    guard !flashObserver.isActive, let focus = environment.values?.transcriptFocus else { return }
+    let flashed = flashObserver.track {
       focus.flashedRowID
     } onChange: { [weak self] in
-      MainRunLoop.onMain {
-        self?.awaitsFlash = false
-        self?.watchFlash()
-      }
+      self?.watchFlash()
     }
     notifyFlash(flashed)
   }
@@ -596,6 +585,11 @@ extension TranscriptListController {
     placeOpeningRow(index, id: id, offset: nil)
     return true
   }
+  func cancelSeekingTop() {
+    guard position.seeksTop else { return }
+    position.endSeekingTop()
+    releaseRows()
+  }
   func jumpToTop() {
     guard !position.seeksTop else { return }
     prepareJumpToTop()
@@ -635,7 +629,6 @@ extension TranscriptListController {
     reportVisibleRows()
   }
 }
-
 #if os(macOS)
   extension TableTranscriptView {
     fileprivate func configurePlatform() {
@@ -679,7 +672,6 @@ extension TranscriptListController {
       controller.animatesJumps = Theme.Motion.isEnabled && !reduceMotion
     }
   }
-
   extension TranscriptListController {
     fileprivate var currentScrollOffset: CGFloat { clipView.bounds.minY }
     fileprivate var viewportBoundsHeight: CGFloat { clipView.bounds.height }
@@ -726,7 +718,7 @@ extension TranscriptListController {
     fileprivate func notifyFlash(_ id: String?) {
       tableView.enumerateAvailableRowViews { rowView, _ in
         guard rowView.numberOfColumns > 0 else { return }
-        (rowView.view(atColumn: 0) as? any TranscriptTableFlashCell)?.showFlash(id)
+        (rowView.view(atColumn: 0) as? any TranscriptFlashRow)?.showFlash(id)
       }
     }
     fileprivate func placeOpeningRow(_ index: Int, id: String, offset: CGFloat?) {
@@ -793,7 +785,6 @@ extension TranscriptListController {
       controller.scrollFeed.scrollPhaseChanged = topTracker.phaseChanged
     }
   }
-
   extension TranscriptListController {
     fileprivate var currentScrollOffset: CGFloat { collectionView.contentOffset.y }
     fileprivate var viewportBoundsHeight: CGFloat { collectionView.bounds.height }
@@ -829,7 +820,7 @@ extension TranscriptListController {
     fileprivate func stepToLatest() { jumpToLatest() }
     fileprivate func notifyFlash(_ id: String?) {
       for case let cell as TranscriptCollectionCell in collectionView.visibleCells {
-        (cell.host as? any TranscriptCollectionFlashRow)?.showFlash(id)
+        (cell.host as? any TranscriptFlashRow)?.showFlash(id)
       }
     }
     fileprivate func placeOpeningRow(_ index: Int, id: String, offset: CGFloat?) {
@@ -848,7 +839,6 @@ extension TranscriptListController {
     fileprivate func logArriveAtTop() {}
   }
 #endif
-
 nonisolated struct TranscriptRowOffsets: Equatable, Sendable {
   private var heights: [CGFloat] = []
   private var sums: [CGFloat] = [0]
@@ -940,7 +930,6 @@ nonisolated struct TranscriptRowOffsets: Equatable, Sendable {
     return first..<max(first, end)
   }
 }
-
 struct TranscriptTableMetrics: Equatable {
   var layoutWidth: LayoutWidth
   var hasHinge: Bool
@@ -954,7 +943,6 @@ struct TranscriptTableMetrics: Equatable {
     )
   }
 }
-
 struct TranscriptTableFoldItemsRoot: TranscriptTablePieceContent {
   var id: String?
   var items: [TranscriptItem]
@@ -966,7 +954,6 @@ struct TranscriptTableFoldItemsRoot: TranscriptTablePieceContent {
       in: environment.values ?? NativeViewContext())
   }
 }
-
 struct TranscriptReasoningState {
   let disclosures: TranscriptDisclosures
   private(set) var row: Row?
@@ -981,7 +968,6 @@ struct TranscriptReasoningState {
     disclosures.choice("reasoning-\(row.id)").isExpanded = !isExpanded
   }
 }
-
 struct TranscriptReasoningDetail: TranscriptTablePieceContent {
   let source: String
   let streaming: Bool

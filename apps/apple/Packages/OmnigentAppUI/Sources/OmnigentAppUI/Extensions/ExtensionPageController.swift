@@ -57,7 +57,16 @@ final class ExtensionPageController {
       bundle, services, timeout, makeNonce
     )
     state = ExtensionPageState(title: page.title, phase: .loading)
-    channel.loaded = { [weak self] in self?.frameLoaded() }
+    channel.loaded = { [weak self] in
+      guard let self, let identity, state.phase == .activating else { return }
+      guard !handshakeDone else {
+        fail("Extension frame reloaded during activation")
+        return
+      }
+      handshakeDone = true
+      let message = extensionInitMessage(identity: identity, capabilities: granted.sorted())
+      Task { [port = self.port] in _ = await port.start(message) }
+    }
     channel.reloaded = { [weak self] in self?.fail("Extension frame reloaded during activation") }
     channel.stopped = { [weak self] in self?.fail("Extension frame stopped") }
     channel.received = { [weak self] in self?.receive($0) }
@@ -91,7 +100,17 @@ final class ExtensionPageController {
   }
   private func mount() async {
     let source: (script: String, styles: String)
-    do { source = try await readBundle(extensionItem) } catch let failure as BundleFailure {
+    do {
+      do { source = try await readAssets(extensionItem) } catch let failure as BundleFailure
+        where failure.isStale && !staleRetryDone
+      {
+        staleRetryDone = true
+        guard let refreshed = await bundle.refresh().first(where: { $0.id == extensionItem.id })
+        else { throw failure }
+        extensionItem = refreshed
+        source = try await readAssets(refreshed)
+      }
+    } catch let failure as BundleFailure {
       if !Task.isCancelled { fail(failure.message) }
       return
     } catch {
@@ -116,16 +135,6 @@ final class ExtensionPageController {
         self?.fail("Extension activation timed out")
       }
     }
-  }
-  private func frameLoaded() {
-    guard let identity, state.phase == .activating else { return }
-    guard !handshakeDone else {
-      fail("Extension frame reloaded during activation")
-      return
-    }
-    handshakeDone = true
-    let message = extensionInitMessage(identity: identity, capabilities: granted.sorted())
-    Task { [port] in _ = await port.start(message) }
   }
   func receive(_ text: String) {
     guard let identity, let message = extensionInbound(text: text, identity: identity) else {
@@ -179,9 +188,12 @@ final class ExtensionPageController {
       self?.finish(requestID, method: method, outcome: outcome, identity: identity)
     }
     let timer = Task { [weak self, timeout] in
-      if (try? await Task.sleep(for: timeout)) != nil {
-        self?.timedOut(requestID, identity: identity)
-      }
+      guard (try? await Task.sleep(for: timeout)) != nil, let self, identity == self.identity,
+        let entry = pending.removeValue(forKey: requestID)
+      else { return }
+      entry.work.cancel()
+      sendError(
+        requestID, code: "RequestTimeout", message: "Host request timed out", identity: identity)
     }
     pending[requestID] = (work, timer)
   }
@@ -209,14 +221,6 @@ final class ExtensionPageController {
     case let core as CoreError: .Failed(code: "HostError", message: core.message)
     default: .Failed(code: "HostError", message: "Host call failed")
     }
-  }
-  private func timedOut(_ requestID: String, identity: ExtensionIdentity) {
-    guard identity == self.identity, let entry = pending.removeValue(forKey: requestID) else {
-      return
-    }
-    entry.work.cancel()
-    sendError(
-      requestID, code: "RequestTimeout", message: "Host request timed out", identity: identity)
   }
   private func sendTheme() {
     guard let identity,
@@ -246,18 +250,6 @@ final class ExtensionPageController {
   private struct BundleFailure: Error {
     let message: String
     let isStale: Bool
-  }
-  private func readBundle(_ item: Extension) async throws -> (script: String, styles: String) {
-    do { return try await readAssets(item) } catch let failure as BundleFailure
-      where failure.isStale && !staleRetryDone
-    {
-      staleRetryDone = true
-      guard let refreshed = await bundle.refresh().first(where: { $0.id == item.id }) else {
-        throw failure
-      }
-      extensionItem = refreshed
-      return try await readAssets(refreshed)
-    }
   }
   private func readAssets(_ item: Extension) async throws -> (script: String, styles: String) {
     guard let assets = item.bundle else {
@@ -400,20 +392,21 @@ struct ExtensionPageAdapter: PageAdapter {
   }
   func perform(_ method: String, params: String?) async throws -> String {
     switch method {
-    case "theme.getCurrent", "theme.subscribe": extensionThemeResult(dark: isDark())
-    case "sessions.getCached": try cachedSessions(params)
-    case "sessions.listPage": try await sessionPage(params)
-    case "sessions.pullRequest": try await pullRequest(params)
+    case "theme.getCurrent", "theme.subscribe": return extensionThemeResult(dark: isDark())
+    case "sessions.getCached": return try cachedSessions(params)
+    case "sessions.listPage": return try await sessionPage(params)
+    case "sessions.pullRequest": return try await pullRequest(params)
     case "projects.list":
-      extensionProjectsResult(projects: try await projects().map(Self.projectRow))
-    case "projects.create": try await createProject(params)
-    default:
-      try await method.hasPrefix("storage.")
-        ? storageCall(method, params: params) : navigate(method, params: params)
-    }
-  }
-  private func navigate(_ method: String, params: String?) async throws -> String {
-    switch method {
+      return extensionProjectsResult(projects: try await projects().map(Self.projectRow))
+    case "projects.create": return try await createProject(params)
+    case "storage.user.get":
+      return try userStorage().get(try extensionStorageKey(paramsJson: params)) ?? "null"
+    case "storage.user.set":
+      let (write, storage) = (try extensionStorageWrite(paramsJson: params), try userStorage())
+      try await storageWrites.run { try storage.set(write) }
+    case "storage.user.delete":
+      let (key, storage) = (try extensionStorageKey(paramsJson: params), try userStorage())
+      try await storageWrites.run { storage.delete(key) }
     case "navigation.openPage":
       routes.show(
         .extensionPage(
@@ -435,20 +428,6 @@ struct ExtensionPageAdapter: PageAdapter {
         throw Self.fault("PermissionDenied", "URL was not provided by the host")
       }
       routes.openExternal(target)
-    default: throw Self.fault("MethodNotFound", "Host method is not available")
-    }
-    return "null"
-  }
-  private func storageCall(_ method: String, params: String?) async throws -> String {
-    switch method {
-    case "storage.user.get":
-      return try userStorage().get(try extensionStorageKey(paramsJson: params)) ?? "null"
-    case "storage.user.set":
-      let (write, storage) = (try extensionStorageWrite(paramsJson: params), try userStorage())
-      try await storageWrites.run { try storage.set(write) }
-    case "storage.user.delete":
-      let (key, storage) = (try extensionStorageKey(paramsJson: params), try userStorage())
-      try await storageWrites.run { storage.delete(key) }
     default: throw Self.fault("MethodNotFound", "Host method is not available")
     }
     return "null"
@@ -516,48 +495,37 @@ struct ExtensionPageAdapter: PageAdapter {
   func pullRequest(_ params: String?) async throws -> String {
     let sessionID = try extensionSessionId(paramsJson: params)
     guard let core = connection.core else { throw Self.unavailable("Pull request") }
-    guard
-      let found = try await pullRequestReads.run({
-        try await Self.readPullRequest(core, sessionID: sessionID)
-      })
-    else { return "null" }
+    let found: (number: UInt64, title: String, state: String, url: String)? =
+      try await pullRequestReads.run {
+        do {
+          let info = try await core.pullRequestInfo(sessionId: sessionID, prUrl: nil)
+          guard case .ready = info.availability, let detail = info.pullRequest else { return nil }
+          return (detail.number, detail.title, Self.wireState(detail.status), detail.url)
+        } catch let error as CoreError where error.isHostOffline {
+          let stored = try await core.sessionPullRequests(sessionId: sessionID)
+          guard let first = stored.pullRequests.first else {
+            if stored.synced { return nil }
+            throw error
+          }
+          guard first.status != .unknown else { throw error }
+          return (first.number, first.title ?? "", Self.wireState(first.status), first.url)
+        }
+      }
+    guard let found else { return "null" }
     let result = extensionPullRequestResult(
       number: found.number, title: found.title, state: found.state, url: found.url)
     if result != "null" { externalURLs.insert(found.url) }
     return result
   }
-  private static func readPullRequest(_ core: ClientCore, sessionID: String) async throws -> (
-    number: UInt64, title: String, state: String, url: String
-  )? {
-    do {
-      let info = try await core.pullRequestInfo(sessionId: sessionID, prUrl: nil)
-      guard case .ready = info.availability, let detail = info.pullRequest else { return nil }
-      return (detail.number, detail.title, wireState(detail.status), detail.url)
-    } catch let error as CoreError where error.isHostOffline {
-      let stored = try await core.sessionPullRequests(sessionId: sessionID)
-      guard let first = stored.pullRequests.first else {
-        if stored.synced { return nil }
-        throw error
-      }
-      guard first.status != .unknown else { throw error }
-      return (first.number, first.title ?? "", wireState(first.status), first.url)
-    }
-  }
   private static func wireState(_ status: PullRequestStatus) -> String {
-    switch status {
-    case .open, .draft: "OPEN"
-    case .merged: "MERGED"
-    case .closed: "CLOSED"
-    case .unknown: "UNKNOWN"
-    }
+    status == .merged
+      ? "MERGED" : status == .closed ? "CLOSED" : status == .unknown ? "UNKNOWN" : "OPEN"
   }
   static func row(_ session: OmnigentCoreFFI.SessionSummary, unread: Bool) -> ExtensionSessionRow {
     let status =
-      switch session.status {
-      case .needsResponse: "waiting"
-      case .running: "running"
-      case .idle: session.failureMessage == nil ? "idle" : "failed"
-      }
+      session.status == .needsResponse
+      ? "waiting"
+      : session.status == .running ? "running" : (session.failureMessage == nil ? "idle" : "failed")
     return ExtensionSessionRow(
       id: session.id, title: session.title, titleProvisional: false, status: status, unread: unread,
       workspace: session.workspace.isEmpty ? nil : session.workspace, gitBranch: nil,

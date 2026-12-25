@@ -109,7 +109,6 @@ struct TranscriptTableTextMessage {
     return made.entries.contains(where: { if case .empty = $0 { false } else { true } })
       ? made : nil
   }
-
   private struct PromptBody {
     var markdown: String
     var entries: [Entry]
@@ -192,7 +191,6 @@ struct TranscriptTableTextMessage {
     }
   }
 }
-
 struct TranscriptTableTextMetrics: Equatable {
   static let avatarLane: CGFloat = 24 + Theme.Spacing.small
   var columnX: CGFloat
@@ -227,7 +225,6 @@ struct TranscriptTableTextMetrics: Equatable {
     return max(0, bubble - 2 * Theme.Spacing.bubbleHorizontal(hasHinge: hasHinge))
   }
 }
-
 extension MarkdownBlock {
   nonisolated var isTranscriptProse: Bool {
     switch self {
@@ -238,7 +235,6 @@ extension MarkdownBlock {
     }
   }
 }
-
 @MainActor final class TranscriptTableStreamingText {
   @MainActor private final class Stream {
     let memo = MarkdownRenderMemo()
@@ -337,7 +333,6 @@ extension MarkdownBlock {
     return made
   }
 }
-
 final class TranscriptSecondaryProse: NSObject {
   fileprivate let environment: TranscriptTableEnvironment
   private let usesSecondaryColor: Bool
@@ -417,7 +412,6 @@ final class TranscriptSecondaryProse: NSObject {
     return formatter.document(blocks)
   }
 }
-
 #if os(macOS)
   private typealias SecondaryProseView = MessageTextContentView
   extension TranscriptSecondaryProse {
@@ -467,7 +461,6 @@ final class TranscriptSecondaryProse: NSObject {
     }
   }
 #endif
-
 nonisolated struct TranscriptTableCLIText: Sendable {
   enum Kind: Sendable {
     case answer
@@ -534,12 +527,10 @@ nonisolated struct TranscriptTableCLIText: Sendable {
     }
   }
 }
-
 nonisolated enum CLIWorkTarget: Sendable {
   case steps([CLIToolStep])
   case activity(Row)
 }
-
 nonisolated struct CLIWork: Sendable {
   var spec: CLIWorkSpec
   var targets: [String: CLIWorkTarget]

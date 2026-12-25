@@ -10,10 +10,7 @@ pub mod state;
 pub mod viewport;
 
 pub_enums! {
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "RemoteBrowserBackend"))] pub enum BrowserBackend => "Which protocol to use when opening a remote browser." {
-        Chrome => "A session's headless Chrome with a live JPEG stream.",
-        HostedTab => "An individually allocated tab with the remote browser v1 protocol.",
-    }
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "RemoteBrowserBackend"))] pub enum BrowserBackend { Chrome, HostedTab }
 }
 
 #[cfg(test)]

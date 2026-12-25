@@ -106,11 +106,27 @@ fn io_err(write: bool, what: &str, error: &io::Error) -> CacheError {
     }
 }
 
+fn read_optional(path: &Path, what: &str) -> Result<Option<Vec<u8>>, CacheError> {
+    ignore_missing(fs::read(path).map(Some), None).map_err(|e| io_err(false, what, &e))
+}
+
 fn ignore_missing<T>(result: io::Result<T>, default: T) -> io::Result<T> {
     match result {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(default),
         other => other,
     }
+}
+
+macro_rules! cache_ops {
+    (
+        read { $( $rn:ident($($ra:ident : $rt:ty),*) -> $rr:ty => ($rp:expr, $rrole:expr, $rf:expr, $rd:expr); )+ }
+        send { $( $sn:ident($($sa:ident : $st:ty),*) => $sjob:expr; )+ }
+    ) => {
+        $( pub(crate) fn $rn(&self, $($ra: $rt),*) -> Result<Option<$rr>, CacheError> {
+            self.read_decoded($rp, $rrole, || $rf, $rd)
+        } )+
+        $( pub(crate) fn $sn(&self, $($sa: $st),*) { self.send($sjob); } )+
+    };
 }
 
 impl MessageCache {
@@ -138,9 +154,7 @@ impl MessageCache {
         failure: impl FnOnce() -> CacheFailureScope,
         decode: impl FnOnce(&[u8]) -> Result<T, CacheError>,
     ) -> Result<Option<T>, CacheError> {
-        let Some(bytes) = ignore_missing(fs::read(self.root.join(&path)).map(Some), None)
-            .map_err(|e| io_err(false, role, &e))?
-        else {
+        let Some(bytes) = read_optional(&self.root.join(&path), role)? else {
             return Ok(None);
         };
         decode(&bytes)
@@ -148,45 +162,26 @@ impl MessageCache {
             .inspect_err(|_| self.discard(path, failure(), role))
     }
 
-    pub(crate) fn read_conversation(
-        &self,
-        scope: &CacheScope,
-        id: &str,
-    ) -> Result<Option<SavedConversation>, CacheError> {
-        self.read_decoded(
-            scope.conversation_path(id),
-            cache::CONVERSATION_ROLE,
-            || CacheFailureScope::Session(id.to_owned()),
-            |b| cache::decode_conversation(b, id),
-        )
+    cache_ops! {
+        read {
+            read_conversation(scope: &CacheScope, id: &str) -> SavedConversation => (scope.conversation_path(id), cache::CONVERSATION_ROLE, CacheFailureScope::Session(id.to_owned()), |b| cache::decode_conversation(b, id));
+            read_list(scope: &CacheScope) -> SavedSessionList => (scope.list_path(), cache::LIST_ROLE, CacheFailureScope::List, cache::decode_list);
+            read_last_account(key: &str) -> String => (cache::last_account_path(key), cache::ACCOUNT_ROLE, CacheFailureScope::Connection, cache::decode_last_account);
+            read_endpoint(key: &str) -> String => (cache::endpoint_path(key), cache::ENDPOINT_ROLE, CacheFailureScope::Connection, cache::decode_endpoint);
+        }
+        send {
+            edit_marks(scope: CacheScope, edit: MarkEdit, at_ms: u64) => Job::Marks(scope, MarksJob::Edit(edit, at_ms));
+            save_endpoint(key: &str, base_url: &str, at_ms: u64) => Job::Endpoint(key.to_owned(), base_url.to_owned(), at_ms);
+            save_conversation(scope: &CacheScope, id: &str, saved: SavedConversation) => Job::Conversation(scope.clone(), id.to_owned(), Box::new(saved));
+            save_list(scope: &CacheScope, list: SavedSessionList) => Job::List(scope.clone(), list);
+            save_last_account(scope: &CacheScope, at_ms: u64) => Job::LastAccount(scope.clone(), at_ms);
+            touch_conversation(scope: &CacheScope, id: &str, at_ms: u64) => Job::Touch(scope.clone(), id.to_owned(), at_ms);
+            discard(path: String, failure: CacheFailureScope, what: &'static str) => Job::Discard(path, failure, what);
+            forget_account(scope: &CacheScope) => Job::ForgetAccount(scope.clone());
+            forget_server(server_key: String) => Job::ForgetServer(server_key);
+        }
     }
-    pub(crate) fn read_list(
-        &self,
-        scope: &CacheScope,
-    ) -> Result<Option<SavedSessionList>, CacheError> {
-        self.read_decoded(
-            scope.list_path(),
-            cache::LIST_ROLE,
-            || CacheFailureScope::List,
-            cache::decode_list,
-        )
-    }
-    pub(crate) fn read_last_account(&self, key: &str) -> Result<Option<String>, CacheError> {
-        self.read_decoded(
-            cache::last_account_path(key),
-            cache::ACCOUNT_ROLE,
-            || CacheFailureScope::Connection,
-            cache::decode_last_account,
-        )
-    }
-    pub(crate) fn read_endpoint(&self, key: &str) -> Result<Option<String>, CacheError> {
-        self.read_decoded(
-            cache::endpoint_path(key),
-            cache::ENDPOINT_ROLE,
-            || CacheFailureScope::Connection,
-            cache::decode_endpoint,
-        )
-    }
+
     pub(crate) fn read_marks(&self, scope: &CacheScope) -> Result<Marks, CacheError> {
         let (reply, res) = mpsc::channel();
         self.send(Job::Marks(scope.clone(), MarksJob::Read(reply)));
@@ -197,37 +192,6 @@ impl MessageCache {
                 &io::Error::other("the cache writer stopped"),
             )
         })?
-    }
-    pub(crate) fn edit_marks(&self, scope: CacheScope, edit: MarkEdit, at_ms: u64) {
-        self.send(Job::Marks(scope, MarksJob::Edit(edit, at_ms)));
-    }
-    pub(crate) fn save_endpoint(&self, key: &str, base_url: &str, at_ms: u64) {
-        self.send(Job::Endpoint(key.to_owned(), base_url.to_owned(), at_ms));
-    }
-    pub(crate) fn save_conversation(&self, scope: &CacheScope, id: &str, saved: SavedConversation) {
-        self.send(Job::Conversation(
-            scope.clone(),
-            id.to_owned(),
-            Box::new(saved),
-        ));
-    }
-    pub(crate) fn save_list(&self, scope: &CacheScope, list: SavedSessionList) {
-        self.send(Job::List(scope.clone(), list));
-    }
-    pub(crate) fn save_last_account(&self, scope: &CacheScope, at_ms: u64) {
-        self.send(Job::LastAccount(scope.clone(), at_ms));
-    }
-    pub(crate) fn touch_conversation(&self, scope: &CacheScope, id: &str, at_ms: u64) {
-        self.send(Job::Touch(scope.clone(), id.to_owned(), at_ms));
-    }
-    pub(crate) fn discard(&self, path: String, failure: CacheFailureScope, what: &'static str) {
-        self.send(Job::Discard(path, failure, what));
-    }
-    pub(crate) fn forget_account(&self, scope: &CacheScope) {
-        self.send(Job::ForgetAccount(scope.clone()));
-    }
-    pub(crate) fn forget_server(&self, server_key: String) {
-        self.send(Job::ForgetServer(server_key));
     }
 
     #[cfg(test)]
@@ -356,6 +320,11 @@ impl Writer {
         self.outcome(scope, res);
     }
 
+    fn reset_outcome(&mut self, failure: CacheFailureScope, result: Result<(), CacheError>) {
+        self.total = None;
+        self.outcome(failure, result);
+    }
+
     fn handle_locked(&mut self, job: Job) {
         match job {
             Job::Marks(scope, job) => self.handle_marks(&scope, job),
@@ -387,19 +356,16 @@ impl Writer {
             }
             Job::Discard(path, failure, what) => {
                 let res = remove_file(&self.root.join(path)).map_err(|e| io_err(true, what, &e));
-                self.total = None;
-                self.outcome(failure, res);
+                self.reset_outcome(failure, res);
             }
             Job::ForgetAccount(scope) => {
                 let res = self.forget_account(&scope);
-                self.total = None;
-                self.outcome(CacheFailureScope::Connection, res);
+                self.reset_outcome(CacheFailureScope::Connection, res);
             }
             Job::ForgetServer(key) => {
                 let res = ignore_missing(fs::remove_dir_all(self.root.join(&key)), ())
                     .map_err(|e| io_err(true, "this server's sessions", &e));
-                self.total = None;
-                self.outcome(CacheFailureScope::Connection, res);
+                self.reset_outcome(CacheFailureScope::Connection, res);
             }
             #[cfg(test)]
             Job::Flush(done) => done.send(()).unwrap_or(()),
@@ -436,9 +402,7 @@ impl Writer {
 
     fn load_marks(&self, path: &str) -> Result<Marks, CacheError> {
         let path = self.root.join(path);
-        let Some(bytes) = ignore_missing(fs::read(&path).map(Some), None)
-            .map_err(|e| io_err(false, MARKS_ROLE, &e))?
-        else {
+        let Some(bytes) = read_optional(&path, MARKS_ROLE)? else {
             return Ok(Marks::new());
         };
         serde_json::from_slice(&bytes).or_else(|e| {
@@ -457,6 +421,7 @@ impl Writer {
         mut saved: SavedConversation,
     ) {
         let path = scope.conversation_path(session_id);
+        let fail = || CacheFailureScope::Session(session_id.to_owned());
         let covers_prior = self.last_frontier.as_ref().is_some_and(|(file, first)| {
             file == &path && saved.items().any(|item| &item.id == first)
         });
@@ -464,17 +429,14 @@ impl Writer {
             && !covers_prior
             && saved.items().count() < cache::MAX_SAVED_ITEMS
         {
-            match ignore_missing(fs::read(self.root.join(&path)).map(Some), None) {
+            match read_optional(&self.root.join(&path), cache::CONVERSATION_ROLE) {
                 Ok(Some(bytes)) => match cache::decode_conversation(&bytes, session_id) {
                     Ok(prior) => saved.retain_older_from(&prior),
-                    Err(e) => self.report(CacheFailureScope::Session(session_id.to_owned()), e),
+                    Err(e) => self.report(fail(), e),
                 },
                 Ok(None) => {}
                 Err(e) => {
-                    self.report(
-                        CacheFailureScope::Session(session_id.to_owned()),
-                        io_err(false, cache::CONVERSATION_ROLE, &e),
-                    );
+                    self.report(fail(), e);
                     return;
                 }
             }
@@ -488,7 +450,7 @@ impl Writer {
                 self.account_for(&path, prev, written);
                 self.last_frontier = saved.items().next().map(|i| (path, i.id.clone()));
             }
-            Err(e) => self.report(CacheFailureScope::Session(session_id.to_owned()), e),
+            Err(e) => self.report(fail(), e),
         }
     }
 
@@ -552,11 +514,9 @@ impl Writer {
         ignore_missing(fs::remove_dir_all(self.root.join(scope.account_dir())), ())
             .map_err(|e| io_err(true, "this account's sessions", &e))?;
         let record = self.root.join(cache::last_account_path(scope.server_key()));
-        let names_it = ignore_missing(fs::read(&record).map(Some), None)
-            .map_err(|e| io_err(false, cache::ACCOUNT_ROLE, &e))?
-            .is_some_and(|b| {
-                cache::decode_last_account(&b).map_or(true, |a| a == scope.account_key())
-            });
+        let names_it = read_optional(&record, cache::ACCOUNT_ROLE)?.is_some_and(|b| {
+            cache::decode_last_account(&b).map_or(true, |a| a == scope.account_key())
+        });
         if names_it {
             remove_file(&record).map_err(|e| io_err(true, cache::ACCOUNT_ROLE, &e))?;
         }

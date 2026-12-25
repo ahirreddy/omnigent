@@ -89,32 +89,28 @@ ffi_enums! {
     }
 }
 
-struct_from!(core::PullRequestDetail => PullRequestDetail {
-    same: [
-        number, title, url, status, condition, author, base_ref, head_ref, head_sha,
-        base_sha, body, checks, checks_supported, comments, comments_partial,
-        timeline_events, timeline_partial, reviewers, labels, merge_state_status,
-        reports_merge_state, head_repository_url,
-    ],
-    set(d): { auto_merge_method: d.auto_merge.map(|a| a.merge_method.unwrap_or_default()) },
-});
-struct_from!(core::PullRequestInfo => PullRequestInfo {
-    same: [
-        availability, provider_name, number_prefix, branch, repository, workspace_host,
-        base_ref, selected_url, tracking_available, linked, warnings, capabilities,
-        polling, provider, accounts, selected_account, base_remotes, request_name,
-    ],
-    opt_into: [pull_request],
-});
-struct_from!(edits::Capped<PullRequestLabel> => RepositoryLabels {
-    same: [has_more], set(c): { labels: c.items },
-});
-struct_from!(edits::Capped<ReviewCandidate> => ReviewCandidates {
-    same: [has_more], set(c): { candidates: c.items },
-});
-struct_from!(edits::Capped<DiscoveredPullRequest> => BranchPullRequests {
-    same: [has_more], set(c): { candidates: c.items },
-});
+struct_from! {
+    core::PullRequestDetail => PullRequestDetail {
+        same: [
+            number, title, url, status, condition, author, base_ref, head_ref, head_sha,
+            base_sha, body, checks, checks_supported, comments, comments_partial,
+            timeline_events, timeline_partial, reviewers, labels, merge_state_status,
+            reports_merge_state, head_repository_url,
+        ],
+        set(d): { auto_merge_method: d.auto_merge.map(|a| a.merge_method.unwrap_or_default()) },
+    };
+    core::PullRequestInfo => PullRequestInfo {
+        same: [
+            availability, provider_name, number_prefix, branch, repository, workspace_host,
+            base_ref, selected_url, tracking_available, linked, warnings, capabilities,
+            polling, provider, accounts, selected_account, base_remotes, request_name,
+        ],
+        opt_into: [pull_request],
+    };
+    edits::Capped<PullRequestLabel> => RepositoryLabels { same: [has_more], set(c): { labels: c.items } };
+    edits::Capped<ReviewCandidate> => ReviewCandidates { same: [has_more], set(c): { candidates: c.items } };
+    edits::Capped<DiscoveredPullRequest> => BranchPullRequests { same: [has_more], set(c): { candidates: c.items } };
+}
 
 export_fns! {
     #[allow(clippy::missing_const_for_fn, reason = "UniFFI exports plain functions")]
@@ -156,9 +152,6 @@ session_methods! {
     fwd disable_pull_request_auto_merge(session_id: String = r, pr_url: String = r) -> ();
     fwd update_pull_request_details(session_id: String = r, pr_url: String = r, title: Option<String> = d, body: Option<String> = d) -> PullRequestText;
     fwd post_pull_request_comment(session_id: String = r, pr_url: String = r, body: String = r) -> PullRequestComment;
-}
-
-session_methods! {
     async fn pull_request_changes(session_id: String, pr_url: Option<String>, base_sha: Option<String>, head_sha: Option<String>) -> PullRequestChanges
         => |s| s.pull_request_changes(&session_id, pr_url.as_deref(), revision(base_sha.as_deref(), head_sha.as_deref()));
     async fn pull_request_patch(session_id: String, pr_url: Option<String>, base_sha: Option<String>, head_sha: Option<String>) -> PullRequestPatch

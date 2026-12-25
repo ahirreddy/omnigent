@@ -35,9 +35,9 @@ public final class NativeSpinner: NativeLayoutView {
     #endif
     super.init(frame: .zero)
     #if os(macOS)
-      indicator.style = .spinning
-      indicator.controlSize = size == .mini ? .mini : (size == .small ? .small : .regular)
-      indicator.isDisplayedWhenStopped = false
+      (indicator.style, indicator.controlSize, indicator.isDisplayedWhenStopped) = (
+        .spinning, size == .mini ? .mini : (size == .small ? .small : .regular), false
+      )
       indicator.sizeToFit()
     #else
       indicator.hidesWhenStopped = true
@@ -50,8 +50,8 @@ public final class NativeSpinner: NativeLayoutView {
   private var preferredDimension: CGFloat {
     let raw = indicator.intrinsicContentSize.width
     #if os(macOS)
-      if raw > 0 && raw.isFinite { return ceil(raw) }
-      return spinnerSize == .mini ? 12 : (spinnerSize == .small ? 16 : 32)
+      return raw > 0 && raw.isFinite
+        ? ceil(raw) : (spinnerSize == .mini ? 12 : (spinnerSize == .small ? 16 : 32))
     #else
       let base = raw > 0 && raw.isFinite ? raw : (spinnerSize == .regular ? 37 : 20)
       return ceil(spinnerSize == .mini ? base * 0.75 : base)
@@ -143,10 +143,10 @@ public final class HostReconnectView: NativeLayoutView {
     hitTestBehavior = .passThroughBackground
     button.onPress = { [weak self] in self?.retry() }
     addSubview(capsule)
-    if wasAttached {
-      capsule.isHidden = true
-      delay = Task { [weak self] in
-        do { try await Task.sleep(for: HostReconnectNotice.gracePeriod) } catch { return }
+    guard wasAttached else { return }
+    capsule.isHidden = true
+    delay = Task { [weak self] in
+      if (try? await Task.sleep(for: HostReconnectNotice.gracePeriod)) != nil {
         self?.capsule.isHidden = false
       }
     }

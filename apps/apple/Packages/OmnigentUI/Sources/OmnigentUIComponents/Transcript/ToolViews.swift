@@ -22,7 +22,6 @@ struct DiffView {
   }
   var patchText: String { diff.lines.map(\.text).joined(separator: "\n") }
 }
-
 extension DiffView: NativeControlConfiguration {
   typealias Control = NativeToolDiffPanel
   typealias Coordinator = Void
@@ -34,7 +33,6 @@ extension DiffView: NativeControlConfiguration {
     -> CGSize?
   { panel.size(fitting: proposal.width) }
 }
-
 struct ToolGroupView: Equatable {
   let entries: [ToolEntry]
   var summarizesSingleCall = false
@@ -55,14 +53,12 @@ struct ToolGroupView: Equatable {
     isRunning ? "Working with \(entries.count) tools" : ToolRunSummary.text(for: entries)
   }
 }
-
 struct ToolRowView {
   let entry: ToolEntry
   func makeView(in context: NativeViewContext) -> NativeView {
     TranscriptInlineStep(.tool(TranscriptToolMember(entry)), in: context)
   }
 }
-
 extension ToolTitle {
   func fileAction(using fileLinks: WorkspaceFileLinks?) -> ToolFileAction? {
     guard let file, let fileLinks, let target = fileLinks.toolFileTarget(file.path) else {
@@ -74,7 +70,6 @@ extension ToolTitle {
     }
   }
 }
-
 extension ToolEntry {
   nonisolated enum SpecializedCard {
     case outbound(OutboundSessionMessage)
@@ -116,7 +111,6 @@ extension ToolEntry {
     return output.flatMap(DiffSummary.find(in:)).map { ($0, false) }
   }
 }
-
 struct ToolRowDetails {
   let entry: ToolEntry
   let found: (summary: DiffSummary, isInput: Bool)?
@@ -124,7 +118,6 @@ struct ToolRowDetails {
     NativeToolBody(self, context: context)
   }
 }
-
 private final class NativeToolBody: NativeLayoutView {
   private let model: ToolRowDetails
   private let panel: TranscriptToolDetails
@@ -145,7 +138,6 @@ private final class NativeToolBody: NativeLayoutView {
     return CGSize(width: width, height: panel.idealHeight)
   }
 }
-
 nonisolated struct ToolTitle {
   let body: String
   var lineCountLabel: String?
@@ -366,7 +358,6 @@ nonisolated struct ToolTitle {
     "poll", "post", "query", "reply", "resolve", "run", "search", "submit",
   ]
 }
-
 nonisolated extension Activity {
   var displayTitle: String { formattedTitle.label }
   var formattedTitle: ToolTitle {
@@ -375,7 +366,6 @@ nonisolated extension Activity {
       : ToolTitle(body: title)
   }
 }
-
 nonisolated enum ToolRunFragment: Hashable, Sendable {
   case summary([ToolEntry])
   case execution(ToolEntry)
@@ -392,7 +382,6 @@ nonisolated enum ToolRunFragment: Hashable, Sendable {
     }
   }
 }
-
 nonisolated struct ToolRunPresentation {
   private var watched: Set<String> = []
   private var starts: [String: Date] = [:]
@@ -468,7 +457,6 @@ nonisolated struct ToolRunPresentation {
     return result
   }
 }
-
 extension ToolEntry {
   nonisolated fileprivate var isPersistent: Bool {
     guard let name = call?.activity?.title else { return false }
@@ -478,7 +466,6 @@ extension ToolEntry {
     return OutboundSessionMessage(entry: self) != nil
   }
 }
-
 struct ToolRunFragmentView {
   let fragment: ToolRunFragment
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -489,7 +476,6 @@ struct ToolRunFragmentView {
     }
   }
 }
-
 extension TranscriptView {
   static func segments(for state: ConversationViewState) -> [TurnSegment] {
     var toolRuns = ToolRunPresentation()
@@ -497,7 +483,6 @@ extension TranscriptView {
       for: state.rows, timestamps: state.timestamps, isRunning: state.header.status == .running)
   }
 }
-
 nonisolated enum ToolFieldValue: Hashable, Sendable {
   case scalar(String)
   case empty
@@ -541,13 +526,11 @@ nonisolated enum ToolFieldValue: Hashable, Sendable {
     }
   }
 }
-
 nonisolated struct ToolField: Hashable, Sendable, Identifiable {
   let key: String
   let value: ToolFieldValue
   var id: String { key }
 }
-
 nonisolated enum ToolFieldOutput: Equatable {
   case grid([ToolField])
   case empty
@@ -567,7 +550,6 @@ nonisolated enum ToolFieldOutput: Equatable {
     }
   }
 }
-
 nonisolated enum ToolExecutionTime {
   static func duration(of entry: ToolEntry, now: Date) -> TimeInterval? {
     guard let start = entry.call?.createdAt, start.timeIntervalSince1970 > 0,
@@ -588,7 +570,6 @@ nonisolated enum ToolExecutionTime {
     return "\(total / 3_600)h \(total / 60 % 60)m"
   }
 }
-
 nonisolated struct ToolGroupTiming {
   let start: Date
   let lastResult: Date?
@@ -617,7 +598,6 @@ nonisolated struct ToolGroupTiming {
     return ToolExecutionTime.label(end.timeIntervalSince(start))
   }
 }
-
 nonisolated enum ToolEditDiff {
   private static let writeTools: Set = ["write", "sys_os_write"]
   private static let createdPrefixes = [
@@ -634,11 +614,8 @@ nonisolated enum ToolEditDiff {
     return name.components(separatedBy: "__").last ?? name
   }
   private static func writeDiff(arguments: String, output: String?) -> DiffSummary? {
-    guard let data = arguments.data(using: .utf8) else { return nil }
-    let object: Any
-    do { object = try JSONSerialization.jsonObject(with: data) } catch { return nil }
-    guard let dictionary = object as? [String: Any], let content = dictionary["content"] as? String
-    else { return nil }
+    let dictionary = ToolTitle.object(arguments)
+    guard let content = dictionary["content"] as? String else { return nil }
     let path = ["file_path", "path", "filePath"].lazy.compactMap { dictionary[$0] as? String }.first
     let lines = content.isEmpty ? [] : content.components(separatedBy: "\n")
     let created = output.map(writeCreated) ?? false
@@ -661,7 +638,6 @@ nonisolated enum ToolEditDiff {
       && (trimmed.contains("\"created\": true") || trimmed.contains("\"created\":true"))
   }
 }
-
 nonisolated struct OutboundSessionMessage {
   enum Status {
     case sending, sent, refused, unconfirmed
@@ -765,7 +741,6 @@ nonisolated struct OutboundSessionMessage {
     return try? decoder.decode(type, from: Data(source.utf8))
   }
 }
-
 nonisolated struct SmartRoutingPlan: Hashable, Sendable {
   struct Task: Hashable, Sendable {
     let title: String

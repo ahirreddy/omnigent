@@ -5,19 +5,8 @@ internal import os
 
 /// Mouse buttons for synthetic agent input.
 nonisolated public enum AgentMouseButton: Sendable, Hashable {
-  /// Primary button.
-  case left
-  /// Middle button.
-  case middle
-  /// Secondary button.
-  case right
-  var wire: PointerButton {
-    switch self {
-    case .left: .left
-    case .middle: .middle
-    case .right: .right
-    }
-  }
+  case left, middle, right
+  var wire: PointerButton { self == .left ? .left : (self == .middle ? .middle : .right) }
 }
 /// Modifier keys held during synthetic agent input.
 nonisolated public struct AgentModifiers: OptionSet, Sendable, Hashable {
@@ -34,9 +23,8 @@ nonisolated public struct AgentModifiers: OptionSet, Sendable, Hashable {
   /// Command key.
   public static let command = Self(rawValue: 1 << 3)
   var wire: InputModifiers {
-    let pairs: [(Self, InputModifiers)] = [
-      (.shift, .shift), (.control, .control), (.option, .alt), (.command, .command)]
-    return pairs.reduce(into: []) { if contains($1.0) { $0.insert($1.1) } }
+    [(Self.shift, InputModifiers.shift), (.control, .control), (.option, .alt), (.command, .command)]
+      .reduce(into: InputModifiers()) { if contains($1.0) { $0.insert($1.1) } }
   }
 }
 /// Forwards user NSEvents and isolated synthetic agent input into a view's renderer.
@@ -68,12 +56,8 @@ public final class WebContentRenderer {
       return
     }
     let template = lastKeyDown.removeValue(forKey: keyCode)
-    let event = InputTranslator.unhandledKeyEvent(UnhandledKey(
-        keyCode: keyCode, modifiers: InputModifiers(rawValue: fields.u64(.modifiers) ?? 0),
-        character: UInt16(truncatingIfNeeded: fields.u64(.character) ?? 0),
-        unmodifiedCharacter: UInt16(truncatingIfNeeded: fields.u64(.unmodifiedCharacter) ?? 0)),
-      template: template, windowNumber: template?.windowNumber ?? 0)
-    forwardUnhandledKey(event, keyCode: keyCode)
+    let key = UnhandledKey(keyCode: keyCode, modifiers: InputModifiers(rawValue: fields.u64(.modifiers) ?? 0), character: UInt16(truncatingIfNeeded: fields.u64(.character) ?? 0), unmodifiedCharacter: UInt16(truncatingIfNeeded: fields.u64(.unmodifiedCharacter) ?? 0))
+    forwardUnhandledKey(InputTranslator.unhandledKeyEvent(key, template: template, windowNumber: template?.windowNumber ?? 0), keyCode: keyCode)
   }
   func forwardUnhandledKey(_ event: NSEvent?, keyCode: UInt16) {
     guard let event else {
@@ -87,90 +71,60 @@ public final class WebContentRenderer {
     onUnhandledKeyEvent(event)
   }
   /// Clicks at `point` in top-left view coordinates.
-  public func agentClick(at point: CGPoint, button: AgentMouseButton = .left, clickCount: Int = 1,
-    modifiers: AgentModifiers = []) throws(WebLayerError) {
+  public func agentClick(at point: CGPoint, button: AgentMouseButton = .left, clickCount: Int = 1, modifiers: AgentModifiers = []) throws(WebLayerError) {
     try agentMove(to: point, modifiers: modifiers)
     for kind in [PointerEventKind.press, .release] {
-      try sendAgentMessage(.inputMouse,
-        PointerInput(kind: kind, location: point, button: button.wire, clickCount: clickCount,
-          modifiers: modifiers.wire).encoded(origin: .agent), as: .click)
+      try sendAgentMessage(.inputMouse, PointerInput(kind: kind, location: point, button: button.wire, clickCount: clickCount, modifiers: modifiers.wire).encoded(origin: .agent), as: .click)
     }
   }
   /// Moves the pointer to `point` in top-left view coordinates.
   public func agentMove(to point: CGPoint, modifiers: AgentModifiers = []) throws(WebLayerError) {
-    try sendAgentMessage(.inputMouse,
-      PointerInput(kind: .move, location: point, modifiers: modifiers.wire).encoded(origin: .agent),
-      as: .move)
+    try sendAgentMessage(.inputMouse, PointerInput(kind: .move, location: point, modifiers: modifiers.wire).encoded(origin: .agent), as: .move)
   }
   /// Scrolls at `point` by the given point deltas (positive `deltaY` scrolls up).
   public func agentScroll(at point: CGPoint, deltaX: Double, deltaY: Double) throws(WebLayerError) {
-    try sendAgentMessage(.inputMouse,
-      PointerInput(kind: .wheel, location: point, deltaX: deltaX, deltaY: deltaY).encoded(
-        origin: .agent), as: .wheel)
+    try sendAgentMessage(.inputMouse, PointerInput(kind: .wheel, location: point, deltaX: deltaX, deltaY: deltaY).encoded(origin: .agent), as: .wheel)
   }
   /// Types `text` into the focused element, one key press per character.
-  public func agentType(_ text: String) throws(WebLayerError) {
-    for character in text { try agentPress(character == "\n" ? .enter : .character(character)) }
-  }
+  public func agentType(_ text: String) throws(WebLayerError) { for char in text { try agentPress(char == "\n" ? .enter : .character(char)) } }
   /// Presses and releases one key with optional modifiers.
   public func agentPress(_ key: AgentKey, modifiers: AgentModifiers = []) throws(WebLayerError) {
-    for input in key.keyInputs(modifiers: modifiers.wire) {
-      try sendAgentMessage(.inputKey, input.encoded(origin: .agent), as: Self.inputClass(of: input))
-    }
+    for input in key.keyInputs(modifiers: modifiers.wire) { try sendAgentMessage(.inputKey, input.encoded(origin: .agent), as: Self.inputClass(of: input)) }
   }
   /// Updates active IME marked text and selection/replacement ranges.
   public func setComposition(_ text: String, selectedRange: NSRange, replacementRange: NSRange?) {
-    sendUser(.imeSetComposition, Self.withReplacement(
-        WireEncoder().string(.text, text).i64(.rangeStart, Int64(selectedRange.location))
-          .i64(.rangeEnd, Int64(NSMaxRange(selectedRange))), replacementRange))
+    sendUser(.imeSetComposition, Self.withReplacement(WireEncoder().string(.text, text).i64(.rangeStart, Int64(selectedRange.location)).i64(.rangeEnd, Int64(NSMaxRange(selectedRange))), replacementRange))
   }
   /// Commits text and ends any active composition.
-  public func commitText(_ text: String, replacementRange: NSRange?) {
-    sendUser(.imeCommitText, Self.commitFields(text, replacementRange: replacementRange))
-  }
+  public func commitText(_ text: String, replacementRange: NSRange?) { sendUser(.imeCommitText, Self.commitFields(text, replacementRange: replacementRange)) }
   /// Commits the current composition in place.
-  public func finishComposing(keepSelection: Bool) {
-    sendUser(.imeFinishComposing, WireEncoder().bool(.keepSelection, keepSelection))
-  }
+  public func finishComposing(keepSelection: Bool) { sendUser(.imeFinishComposing, WireEncoder().bool(.keepSelection, keepSelection)) }
   /// Cancels the active IME composition.
   public func cancelComposition() { sendUser(.imeCancelComposition) }
   /// Inserts `text` as a single agent-originated input event (falling back to `agentType` before 1.1).
   public func agentInsertText(_ text: String) throws(WebLayerError) {
     guard let webView else { throw .viewClosed }
-    guard webView.session.supportsBrowserUI else {
-      try agentType(text)
-      return
-    }
-    try sendAgentMessage(
-      .imeCommitText, Self.commitFields(text, replacementRange: nil).bool(.agentInput, true),
-      as: .text)
+    if webView.session.supportsBrowserUI { try sendAgentMessage(.imeCommitText, Self.commitFields(text, replacementRange: nil).bool(.agentInput, true), as: .text) }
+    else { try agentType(text) }
   }
   /// Reports an incoming drag entering the page.
-  public func dragEntered(_ data: WebDragData, at point: CGPoint, operations: WebDragOperations,
-    modifiers: NSEvent.ModifierFlags = []) {
-    sendUser(.dragEnter, Self.dragFields(point, modifiers).u64(.dragOperations, operations.rawValue)
-        .string(.dragData, WireJSON.encode(data)))
+  public func dragEntered(_ data: WebDragData, at point: CGPoint, operations: WebDragOperations, modifiers: NSEvent.ModifierFlags = []) {
+    sendUser(.dragEnter, Self.dragFields(point, modifiers).u64(.dragOperations, operations.rawValue).string(.dragData, WireJSON.encode(data)))
   }
   /// Reports an incoming drag moving over the page.
-  public func dragUpdated(
-    at point: CGPoint, operations: WebDragOperations, modifiers: NSEvent.ModifierFlags = []) {
+  public func dragUpdated(at point: CGPoint, operations: WebDragOperations, modifiers: NSEvent.ModifierFlags = []) {
     sendUser(.dragOver, Self.dragFields(point, modifiers).u64(.dragOperations, operations.rawValue))
   }
   /// Reports an incoming drag leaving the page.
   public func dragExited() { sendUser(.dragLeave) }
   /// Reports a drop onto the page.
-  public func performDrop(at point: CGPoint, modifiers: NSEvent.ModifierFlags = []) {
-    sendUser(.dragDrop, Self.dragFields(point, modifiers))
-  }
+  public func performDrop(at point: CGPoint, modifiers: NSEvent.ModifierFlags = []) { sendUser(.dragDrop, Self.dragFields(point, modifiers)) }
   /// Reports completion of a page-initiated drag.
-  public func dragSourceEnded(at point: CGPoint, operation: WebDragOperations) {
-    sendUser(.dragSourceEnded, Self.dragFields(point, []).u64(.dragOperations, operation.rawValue))
-  }
+  public func dragSourceEnded(at point: CGPoint, operation: WebDragOperations) { sendUser(.dragSourceEnded, Self.dragFields(point, []).u64(.dragOperations, operation.rawValue)) }
   private static func inputClass(of input: NativeKeyInput) -> OWLInputClass {
     owl_input_class(OWLMessageKind.inputKey.rawValue, 0, input.kind.rawValue, UInt64(input.nativeKeyCode))
   }
-  private func sendAgentMessage(
-    _ kind: OWLMessageKind, _ fields: WireEncoder, as input: OWLInputClass) throws(WebLayerError) {
+  private func sendAgentMessage(_ kind: OWLMessageKind, _ fields: WireEncoder, as input: OWLInputClass) throws(WebLayerError) {
     guard let webView else { throw .viewClosed }
     webView.noteInput(input)
     try webView.requireLive()
@@ -184,8 +138,7 @@ public final class WebContentRenderer {
     withReplacement(WireEncoder().string(.text, text).i64(.cursorPosition, 0), replacementRange)
   }
   private static func dragFields(_ point: CGPoint, _ modifiers: NSEvent.ModifierFlags) -> WireEncoder {
-    WireEncoder().double(.X, point.x).double(.Y, point.y)
-      .u64(.modifiers, InputTranslator.modifiers(modifiers).rawValue)
+    WireEncoder().double(.X, point.x).double(.Y, point.y).u64(.modifiers, InputTranslator.modifiers(modifiers).rawValue)
   }
   private func sendUser(_ kind: OWLMessageKind, _ fields: WireEncoder = WireEncoder()) {
     guard let webView, webView.session.supportsBrowserUI else { return }
@@ -207,29 +160,18 @@ nonisolated public struct WebDragData: Sendable, Hashable, Codable {
   public var fileName: String?
   /// Absolute file paths for dragged files.
   public var paths: [String]
-  private enum CodingKeys: String, CodingKey {
-    case text
-    case html
-    case url
-    case urlTitle
-    case fileName
-    case paths
-  }
+  private enum CodingKeys: String, CodingKey { case text, html, url, urlTitle, fileName, paths }
   /// Creates drag payload data.
-  public init(text: String? = nil, html: String? = nil, url: String? = nil, urlTitle: String? = nil,
-    fileName: String? = nil, paths: [String] = []) {
-    (self.text, self.html, self.url, self.urlTitle, self.fileName, self.paths) = (
-      text, html, url, urlTitle, fileName, paths)
+  public init(text: String? = nil, html: String? = nil, url: String? = nil, urlTitle: String? = nil, fileName: String? = nil, paths: [String] = []) {
+    (self.text, self.html, self.url, self.urlTitle, self.fileName, self.paths) = (text, html, url, urlTitle, fileName, paths)
   }
   /// Decodes DragData JSON where every key is optional.
   public init(from decoder: any Decoder) throws {
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    text = try container.decodeIfPresent(String.self, forKey: .text)
-    html = try container.decodeIfPresent(String.self, forKey: .html)
-    url = try container.decodeIfPresent(String.self, forKey: .url)
-    urlTitle = try container.decodeIfPresent(String.self, forKey: .urlTitle)
-    fileName = try container.decodeIfPresent(String.self, forKey: .fileName)
-    paths = try container.decodeIfPresent([String].self, forKey: .paths) ?? []
+    let box = try decoder.container(keyedBy: CodingKeys.self)
+    (text, html, url, urlTitle, fileName, paths) = (
+      try box.decodeIfPresent(String.self, forKey: .text), try box.decodeIfPresent(String.self, forKey: .html),
+      try box.decodeIfPresent(String.self, forKey: .url), try box.decodeIfPresent(String.self, forKey: .urlTitle),
+      try box.decodeIfPresent(String.self, forKey: .fileName), try box.decodeIfPresent([String].self, forKey: .paths) ?? [])
   }
 }
 /// Bitmask of drag operations matching Chromium's drag mask.
@@ -248,57 +190,37 @@ nonisolated public struct WebDragOperations: OptionSet, Sendable, Hashable {
   public static let move = Self(rawValue: OWLDragOperation.move.rawValue)
   /// Delete operation.
   public static let delete = Self(rawValue: OWLDragOperation.delete.rawValue)
-  private static let flagPairs: [(Self, NSDragOperation)] = [
-    (.copy, .copy), (.link, .link), (.generic, .generic), (.move, .move), (.delete, .delete)]
+  private static let flagPairs: [(Self, NSDragOperation)] = [(.copy, .copy), (.link, .link), (.generic, .generic), (.move, .move), (.delete, .delete)]
   /// AppKit `NSDragOperation` equivalent.
-  public var dragOperation: NSDragOperation {
-    Self.flagPairs.reduce(into: []) { if contains($1.0) { $0.insert($1.1) } }
-  }
+  public var dragOperation: NSDragOperation { Self.flagPairs.reduce(into: []) { if contains($1.0) { $0.insert($1.1) } } }
   /// Converts an AppKit `NSDragOperation` mask.
-  public init(_ operation: NSDragOperation) {
-    self = Self.flagPairs.reduce(into: []) { if operation.contains($1.1) { $0.insert($1.0) } }
-  }
+  public init(_ operation: NSDragOperation) { self = Self.flagPairs.reduce(into: []) { if operation.contains($1.1) { $0.insert($1.0) } } }
 }
-extension WireEncoder {
-  func eventTime(_ time: TimeInterval?) -> Self {
-    if let time, time.isFinite, time > 0 { double(.eventTime, time) } else { self }
-  }
-}
+extension WireEncoder { func eventTime(_ time: TimeInterval?) -> Self { if let time, time.isFinite, time > 0 { double(.eventTime, time) } else { self } } }
 extension PointerInput {
   func encoded(origin: OWLInputOrigin, eventTime: TimeInterval? = nil) -> WireEncoder {
-    WireEncoder().u64(.inputOrigin, origin.rawValue).u64(.mouseKind, kind.rawValue)
-      .double(.X, location.x).double(.Y, location.y).u64(.button, button.rawValue)
-      .u64(.clickCount, UInt64(max(1, clickCount))).u64(.modifiers, modifiers.rawValue)
+    WireEncoder().u64(.inputOrigin, origin.rawValue).u64(.mouseKind, kind.rawValue).double(.X, location.x).double(.Y, location.y)
+      .u64(.button, button.rawValue).u64(.clickCount, UInt64(max(1, clickCount))).u64(.modifiers, modifiers.rawValue)
       .double(.deltaX, deltaX).double(.deltaY, deltaY).eventTime(eventTime)
   }
 }
 extension NativeKeyInput {
   func encoded(origin: OWLInputOrigin, eventTime: TimeInterval? = nil) -> WireEncoder {
-    WireEncoder().u64(.inputOrigin, origin.rawValue).u64(.keyKind, kind.rawValue)
-      .u64(.nativeKeyCode, UInt64(nativeKeyCode)).u64(.modifiers, modifiers.rawValue)
-      .u64(.character, UInt64(character)).u64(.unmodifiedCharacter, UInt64(unmodifiedCharacter))
-      .eventTime(eventTime)
+    WireEncoder().u64(.inputOrigin, origin.rawValue).u64(.keyKind, kind.rawValue).u64(.nativeKeyCode, UInt64(nativeKeyCode))
+      .u64(.modifiers, modifiers.rawValue).u64(.character, UInt64(character)).u64(.unmodifiedCharacter, UInt64(unmodifiedCharacter)).eventTime(eventTime)
   }
 }
 extension InputTranslator {
-  static func unhandledKeyEvent(_ key: UnhandledKey, template: NSEvent?, windowNumber: Int)
-    -> NSEvent? {
-    let modifiers = key.modifiers
-    let flagPairs: [(InputModifiers, NSEvent.ModifierFlags)] = [
-      (.shift, .shift), (.control, .control), (.alt, .option), (.command, .command),
-      (.capsLock, .capsLock)]
-    var flags = flagPairs.reduce(into: NSEvent.ModifierFlags()) {
-      if modifiers.contains($1.0) { $0.insert($1.1) }
-    }
+  static func unhandledKeyEvent(_ key: UnhandledKey, template: NSEvent?, windowNumber: Int) -> NSEvent? {
+    let mods = key.modifiers
+    var flags = [(.shift, .shift), (.control, .control), (.alt, .option), (.command, .command), (.capsLock, .capsLock)]
+      .reduce(into: NSEvent.ModifierFlags()) { (out: inout NSEvent.ModifierFlags, pair: (InputModifiers, NSEvent.ModifierFlags)) in
+        if mods.contains(pair.0) { out.insert(pair.1) }
+      }
     if template?.modifierFlags.contains(.function) == true { flags.insert(.function) }
-    let characters =
-      template?.characters ?? String(decoding: key.character == 0 ? [] : [key.character], as: UTF16.self)
-    let unmodified = template?.charactersIgnoringModifiers
-      ?? String(decoding: key.unmodifiedCharacter == 0 ? [] : [key.unmodifiedCharacter], as: UTF16.self)
-    return NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
-      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber, context: nil,
-      characters: characters, charactersIgnoringModifiers: unmodified,
-      isARepeat: modifiers.contains(.isRepeat), keyCode: key.keyCode)
+    let chars = template?.characters ?? String(decoding: key.character == 0 ? [] : [key.character], as: UTF16.self)
+    let unmod = template?.charactersIgnoringModifiers ?? String(decoding: key.unmodifiedCharacter == 0 ? [] : [key.unmodifiedCharacter], as: UTF16.self)
+    return NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: unmod, isARepeat: mods.contains(.isRepeat), keyCode: key.keyCode)
   }
 }
 nonisolated struct UnhandledKey: Equatable, Sendable {
@@ -309,99 +231,49 @@ nonisolated struct UnhandledKey: Equatable, Sendable {
 }
 /// Keys an agent can press via ``WebContentRenderer/agentPress(_:modifiers:)``.
 nonisolated public enum AgentKey: Sendable, Hashable {
-  /// Return key.
-  case enter
-  /// Tab key.
-  case tab
-  /// Escape key.
-  case escape
-  /// Backward delete key.
-  case backspace
-  /// Forward delete key.
-  case delete
-  /// Left arrow key.
-  case arrowLeft
-  /// Right arrow key.
-  case arrowRight
-  /// Up arrow key.
-  case arrowUp
-  /// Down arrow key.
-  case arrowDown
-  /// Home key.
-  case home
-  /// End key.
-  case end
-  /// Page Up key.
-  case pageUp
-  /// Page Down key.
-  case pageDown
-  /// Printable character key.
+  case enter, tab, escape, backspace, delete, arrowLeft, arrowRight, arrowUp, arrowDown, home, end, pageUp, pageDown
   case character(Character)
+  private static let specialSpecs: [Self: (UInt16, UInt16)] = [
+    .enter: (36, 0x0D), .tab: (48, 0x09), .escape: (53, 0x1B), .backspace: (51, 0x7F), .delete: (117, 0xF728),
+    .arrowLeft: (123, 0xF702), .arrowRight: (124, 0xF703), .arrowDown: (125, 0xF701), .arrowUp: (126, 0xF700),
+    .home: (115, 0xF729), .end: (119, 0xF72B), .pageUp: (116, 0xF72C), .pageDown: (121, 0xF72D),
+  ]
   private var keySpec: (code: UInt16, unit: UInt16) {
-    switch self {
-    case .enter: (36, 0x0D)
-    case .tab: (48, 0x09)
-    case .escape: (53, 0x1B)
-    case .backspace: (51, 0x7F)
-    case .delete: (117, 0xF728)
-    case .arrowLeft: (123, 0xF702)
-    case .arrowRight: (124, 0xF703)
-    case .arrowDown: (125, 0xF701)
-    case .arrowUp: (126, 0xF700)
-    case .home: (115, 0xF729)
-    case .end: (119, 0xF72B)
-    case .pageUp: (116, 0xF72C)
-    case .pageDown: (121, 0xF72D)
-    case .character(let char): (Self.keyCode(for: char) ?? 0, char.utf16.first ?? 0)
-    }
+    if case .character(let char) = self { return (Self.keyCode(for: char) ?? 0, char.utf16.first ?? 0) }
+    return Self.specialSpecs[self] ?? (0, 0)
   }
   var nativeKeyCode: UInt16 { keySpec.code }
   var characterUnit: UInt16 { keySpec.unit }
-  static func keyCode(for character: Character) -> UInt16? {
-    let table: [Character: UInt16] = [
-      "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11,
-      "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21,
-      "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31,
-      "u": 32, "[": 33, "i": 34, "p": 35, "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42,
-      ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, " ": 49, "`": 50]
-    return table[Character(character.lowercased())]
-  }
+  private static let charCodes: [Character: UInt16] = [
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
+    "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25,
+    "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "l": 37, "j": 38,
+    "'": 39, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, " ": 49, "`": 50,
+  ]
+  static func keyCode(for character: Character) -> UInt16? { charCodes[Character(character.lowercased())] }
   func keyInputs(modifiers: InputModifiers) -> [NativeKeyInput] {
     let (code, unit) = keySpec
-    let make: (KeyEventKind) -> NativeKeyInput = {
-      NativeKeyInput(kind: $0, nativeKeyCode: code, modifiers: modifiers, character: unit,
-        unmodifiedCharacter: unit)
-    }
-    var inputs = [make(.rawKeyDown)]
-    if !modifiers.contains(.command), InputTranslator.insertsText(unit) { inputs.append(make(.char)) }
-    inputs.append(make(.keyUp))
-    return inputs
+    let make: (KeyEventKind) -> NativeKeyInput = { NativeKeyInput(kind: $0, nativeKeyCode: code, modifiers: modifiers, character: unit, unmodifiedCharacter: unit) }
+    return !modifiers.contains(.command) && InputTranslator.insertsText(unit) ? [make(.rawKeyDown), make(.char), make(.keyUp)] : [make(.rawKeyDown), make(.keyUp)]
   }
 }
 enum UnhandledKeyRouting {
   private static let chordFlags: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
-  static func isModifierKey(_ event: NSEvent) -> Bool {
-    InputTranslator.modifierFlag(forKeyCode: event.keyCode) != nil
-  }
+  static func isModifierKey(_ event: NSEvent) -> Bool { InputTranslator.modifierFlag(forKeyCode: event.keyCode) != nil }
   static func typesText(_ event: NSEvent) -> Bool {
-    guard event.modifierFlags.isDisjoint(with: [.command, .control, .function]),
-      let unit = event.characters?.utf16.first else { return false }
+    guard event.modifierFlags.isDisjoint(with: [.command, .control, .function]), let unit = event.characters?.utf16.first else { return false }
     return unit != 0x0D && InputTranslator.insertsText(unit)
   }
-  static func mayOffer(_ event: NSEvent, to menu: NSMenu) -> Bool {
-    event.modifierFlags.contains(.function) || !hasGlobeItem(in: menu, matching: event)
-  }
+  static func mayOffer(_ event: NSEvent, to menu: NSMenu) -> Bool { event.modifierFlags.contains(.function) || !hasGlobeItem(in: menu, matching: event) }
   static func hasGlobeItem(in menu: NSMenu, matching event: NSEvent) -> Bool {
     guard let key = event.charactersIgnoringModifiers?.lowercased(), !key.isEmpty else { return false }
     return hasGlobeItem(in: menu, key: key, chord: event.modifierFlags.intersection(chordFlags))
   }
-  private static func hasGlobeItem(in menu: NSMenu, key: String, chord: NSEvent.ModifierFlags)
-    -> Bool {
+  private static func hasGlobeItem(in menu: NSMenu, key: String, chord: NSEvent.ModifierFlags) -> Bool {
     menu.items.contains { item in
-      if let submenu = item.submenu, hasGlobeItem(in: submenu, key: key, chord: chord) { return true }
+      if let sub = item.submenu, hasGlobeItem(in: sub, key: key, chord: chord) { return true }
       let mask = item.keyEquivalentModifierMask
-      return mask.contains(.function) && item.keyEquivalent.lowercased() == key
-        && mask.intersection(chordFlags) == chord
+      return mask.contains(.function) && item.keyEquivalent.lowercased() == key && mask.intersection(chordFlags) == chord
     }
   }
 }

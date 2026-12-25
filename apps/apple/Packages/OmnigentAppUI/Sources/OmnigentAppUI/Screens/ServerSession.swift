@@ -306,10 +306,7 @@ public enum DeclaredTerminals: Hashable, Sendable {
   case unknown
   case names([String])
   var choices: [String] {
-    switch self {
-    case .unknown: [ServerSession.defaultTerminalName]
-    case .names(let names): names
-    }
+    if case .names(let names) = self { names } else { [ServerSession.defaultTerminalName] }
   }
 }
 private final class ServerReconnectWatch {
@@ -407,21 +404,20 @@ private final class ServerRootHost: NativeSlot {
   private var attached = false
   override init(frame: CGRect) {
     super.init(frame: frame)
-    attachmentDidChange = { [weak self] visible in self?.mounted(visible) }
-  }
-  isolated deinit { brandingLoad?.cancel() }
-  private func mounted(_ visible: Bool) {
-    guard attached != visible else { return }
-    attached = visible
-    if let input, visible {
-      reconnect.start(input.session)
-      if input.session.showsSessions { present() }
-    } else {
-      reconnect.stop()
-      imports?.stop()
-      approvals = nil
+    attachmentDidChange = { [weak self] visible in
+      guard let self, attached != visible else { return }
+      attached = visible
+      if let input, visible {
+        reconnect.start(input.session)
+        if input.session.showsSessions { present() }
+      } else {
+        reconnect.stop()
+        imports?.stop()
+        approvals = nil
+      }
     }
   }
+  isolated deinit { brandingLoad?.cancel() }
   func apply(_ root: ServerRootView, in values: NativeViewContext) {
     let session = root.session
     if input?.session !== session {
@@ -435,29 +431,31 @@ private final class ServerRootHost: NativeSlot {
     (input, context) = (root, values)
     context.presentationAnchor = self
     if attached { reconnect.start(session) }
-    route.bind {
-      session.showsSessions
-    } update: { [weak self] connected in
-      if connected { self?.showWorkspace(root) } else { self?.showAuthentication(root) }
-    }
-  }
-  private func showAuthentication(_ root: ServerRootView) {
-    brand.cancel()
-    imports?.stop()
-    approvals = nil
-    context.workspaceCommands?(nil)
-    let (options, signIn) = (AppPlatform.authOptions(in: context), root.session.signIn)
-    (content as? AuthView)?.options = options
-    self.signIn.start {
-      AuthFlowView(state: signIn.state, actions: signIn.actions, validator: .app)
-    } deliver: { [weak self] auth in
-      guard let self else { return }
-      if let view = content as? AuthView {
-        auth.update(view)
-      } else {
-        content = auth.makeView(options: options).named("auth.flow")
-      }
-    }
+    route.bind(
+      { session.showsSessions },
+      update: { [weak self] connected in
+        guard let self else { return }
+        if connected {
+          showWorkspace(root)
+        } else {
+          brand.cancel()
+          imports?.stop()
+          approvals = nil
+          context.workspaceCommands?(nil)
+          let (options, signIn) = (AppPlatform.authOptions(in: context), root.session.signIn)
+          (content as? AuthView)?.options = options
+          self.signIn.start(
+            { AuthFlowView(state: signIn.state, actions: signIn.actions, validator: .app) },
+            deliver: { [weak self] auth in
+              guard let self else { return }
+              if let view = content as? AuthView {
+                auth.update(view)
+              } else {
+                content = auth.makeView(options: options).named("auth.flow")
+              }
+            })
+        }
+      })
   }
   private func showWorkspace(_ root: ServerRootView) {
     signIn.cancel()

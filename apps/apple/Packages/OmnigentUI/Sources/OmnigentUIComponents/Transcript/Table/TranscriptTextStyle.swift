@@ -6,13 +6,10 @@ import OmnigentPlatform
 #if os(macOS)
   import AppKit
   typealias TranscriptTableTextStyle = TranscriptNativeTextStyle
-  typealias TranscriptTableAvatarView = TranscriptAvatarView
 #else
   import UIKit
   typealias TranscriptCollectionTextStyle = TranscriptNativeTextStyle
-  typealias TranscriptCollectionAvatar = TranscriptAvatarView
 #endif
-
 @MainActor final class TranscriptNativeTextStyle {
   let environment: TranscriptTableEnvironment
   let disclosures: TranscriptDisclosures
@@ -64,7 +61,6 @@ import OmnigentPlatform
       limit: 256)
     static let tallestDrawing: CGFloat = 16_384
   #endif
-
   init(environment: TranscriptTableEnvironment, disclosures: TranscriptDisclosures = .init()) {
     (self.environment, self.disclosures) = (environment, disclosures)
   }
@@ -128,7 +124,6 @@ import OmnigentPlatform
       codeRadius: Theme.Radius.large, codeChrome: codeChrome, tableChrome: tableChrome)
   }
 }
-
 #if os(macOS)
   extension TranscriptNativeTextStyle {
     var codeWrapBinding: NativeValue<Bool> { environment.toolCodeWrapBinding }
@@ -206,7 +201,6 @@ import OmnigentPlatform
       return raster?.overflows == false ? raster : nil
     }
   }
-
   enum TranscriptTableTextRun {
     case live(MessageTextContentView)
     case raster(MessageTextRasterView)
@@ -280,7 +274,6 @@ import OmnigentPlatform
       }
     }
   }
-
   struct TranscriptAwaitingPrompt: Equatable {
     let state: PromptRunState
     let title: String
@@ -314,9 +307,7 @@ import OmnigentPlatform
       return button
     }
     static func configure(_ button: NSButton) {
-      button.isBordered = true
-      button.controlSize = .small
-      button.bezelStyle = .rounded
+      (button.isBordered, button.controlSize, button.bezelStyle) = (true, .small, .rounded)
       button.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
     }
     static func makeLabel() -> NSTextField {
@@ -371,7 +362,6 @@ import OmnigentPlatform
         width: buttonWidth, height: buttonHeight)
     }
   }
-
   struct TranscriptTableTextFrames: Equatable {
     var entries: [CGRect] = []
     var bubble: CGRect?
@@ -448,7 +438,6 @@ import OmnigentPlatform
       }
     }
   }
-
   extension TranscriptTableTextCell {
     static func measuredHeight(
       of message: TranscriptTableTextMessage, style: TranscriptTableTextStyle, width: CGFloat,
@@ -519,13 +508,13 @@ import OmnigentPlatform
       let renderer = TranscriptTableAccessoryRenderer(accessory, style: style, width: width)
       switch (renderer, accessory) {
       case (.fileAttachments, .attachments(let files)):
-        return TranscriptTableFileCards.measure(
+        return TranscriptFileCards.measure(
           files, width: width, previews: style.environment.values?.attachmentPreviews)
       case (.sessionOrigin, _):
         return TranscriptTableSessionOrigin.measure(
           accessory, width: width, environment: style.environment)
       case (.mentions, .mentions(let mentions)):
-        return TranscriptTableMentionChips.measure(mentions, width: width)
+        return TranscriptMentionChips.measure(mentions, width: width)
       default: break
       }
       if let measuring { return measuring(accessory, rowID, width) }
@@ -544,7 +533,6 @@ import OmnigentPlatform
       return size
     }
   }
-
   final class TranscriptAvatarView: TranscriptFlippedView {
     static let size: CGFloat = 24
     static let minimumScale: CGFloat = 0.8
@@ -619,7 +607,6 @@ import OmnigentPlatform
       configureAccessibility(label: author)
     }
   }
-
   extension TranscriptNativeTextStyle {
     var codeWrapBinding: NativeValue<Bool> {
       NativeValue(get: { self.wrapsCode }, set: { self.setCodeWrap($0) })
@@ -871,7 +858,6 @@ import OmnigentPlatform
       return (fold == .expanded) != (disclosures.madeChoice(message.row.id) == true)
     }
   }
-
   struct TranscriptCollectionTextFrames: Equatable {
     var run: CGRect = .zero
     var bubble: CGRect?
@@ -932,7 +918,6 @@ import OmnigentPlatform
       height = (bottom + Theme.Spacing.row).rounded(.up)
     }
   }
-
   extension TranscriptTableTextMessage {
     var usesProseEditor: Bool {
       promptFold != nil || row.isStreaming
@@ -978,7 +963,6 @@ import OmnigentPlatform
       return messageAccessory != nil
     }
   }
-
   extension MessageTextSelectionView {
     func configureForTranscript(delegate: any UITextViewDelegate) {
       (isEditable, isSelectable, isScrollEnabled, backgroundColor) = (false, true, false, .clear)
@@ -1007,7 +991,6 @@ import OmnigentPlatform
       if insets != textContainerInset { textContainerInset = insets }
     }
   }
-
   final class TranscriptCollectionLiveProse: UIView, UITextViewDelegate {
     let textView = MessageTextSelectionView(usingTextLayoutManager: true)
     private weak var owner: TranscriptCollectionTextView?
@@ -1097,26 +1080,16 @@ import OmnigentPlatform
       footer?.frame = CGRect(x: 0, y: footerY, width: width, height: height)
       frame.size = CGSize(width: width, height: footerY + height)
     }
-    func endSelecting() {
-      textView.selectedRange = NSRange(location: 0, length: 0)
-      if textView.isFirstResponder { textView.resignFirstResponder() }
-    }
+    func endSelecting() { textView.clearSelection() }
     func textView(
       _ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction
     ) -> UIAction? {
-      guard case .link(let url) = textItem.content else { return defaultAction }
-      return UIAction { [weak self] _ in self?.owner?.openLink(url) }
+      owner?.linkPrimaryAction(for: textItem, defaultAction: defaultAction) ?? defaultAction
     }
     func textView(
       _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
     ) -> UIMenu? {
-      guard let owner, let document, range.length > 0 else { return nil }
-      let actions = owner.selectionMenu(for: document.text.messageCopyText(in: range), range: range)
-      guard !actions.isEmpty else { return nil }
-      return UIMenu(
-        children: Array(suggestedActions.prefix(1)) + [
-          UIMenu(options: .displayInline, children: actions)
-        ] + suggestedActions.dropFirst())
+      owner?.selectionEditMenu(for: range, in: document?.text, suggestedActions: suggestedActions)
     }
   }
 #endif

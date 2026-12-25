@@ -1,5 +1,4 @@
 #if os(iOS)
-  import Observation
   import OmnigentCoreFFI
   import OmnigentPlatform
   import UIKit
@@ -40,7 +39,7 @@
     var prewarmDeferred: [String: CFTimeInterval] = [:]
     var awaitsTextStyle = false
     var textKindsChanged = false
-    var awaitsFlash = false
+    let flashObserver = TranscriptObservation()
     var follow = TranscriptFollow() {
       didSet { if follow.pill != oldValue.pill { schedulePill() } }
     }
@@ -213,7 +212,6 @@
         height: max(1, offsets.height(of: index)))
     }
   }
-
   extension TranscriptCollectionController {
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int)
       -> Int
@@ -269,14 +267,11 @@
       case .smartRouting, .sentMessage, .toolSummary, .native(.tools): return makeToolHost(kind)
       case .text(let row): return makeTextRow(row)
       case .native(.header):
-        view = TranscriptCollectionHistoryView(style: textStyle) { [weak self] in
-          self?.requestOlder()
-        }
+        view = TranscriptHistoryCell(style: textStyle) { [weak self] in self?.requestOlder() }
       case .native(.footer): view = TranscriptWorkingFooterView(style: textStyle)
       case .native(.activity):
-        view = TranscriptCollectionNoticeView(style: textStyle, disclosures: disclosures)
-      case .native(.worked):
-        view = TranscriptCollectionFoldView(style: textStyle, disclosures: disclosures)
+        view = TranscriptSystemNoticeCell(style: textStyle, disclosures: disclosures)
+      case .native(.worked): view = TranscriptFoldCell(style: textStyle, disclosures: disclosures)
       case .native(.answer): view = TranscriptCollectionImageCell(style: textStyle)
       default: return makeHost()
       }
@@ -479,14 +474,8 @@
       return true
     }
     func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { checkOlderHistory() }
-    func cancelSeekingTop() {
-      guard position.seeksTop else { return }
-      position.endSeekingTop()
-      releaseRows()
-    }
     func moveToTop() { if let first = model.rows.first { show(first.id, at: .top) } }
   }
-
   extension TranscriptCollectionController {
     func willLayout() -> Bool {
       guard !isAdjusting, isShown else { return false }
@@ -613,8 +602,7 @@
       if animated {
         collectionView.setContentOffset(point, animated: true)
       } else if collectionView.isDragging || collectionView.isDecelerating {
-        collectionView.contentOffset = point
-        laidOutOffset = target
+        (collectionView.contentOffset, laidOutOffset) = (point, target)
       } else {
         collectionView.setContentOffset(point, animated: false)
         (isJumpingToEnd, laidOutOffset) = (false, target)
@@ -713,7 +701,6 @@
       schedulePrefetch()
     }
   }
-
   extension TranscriptCollectionTextStyle {
     func readyToMeasure(_ message: TranscriptTableTextMessage, width: CGFloat) -> Bool {
       guard let key = documentKey(for: message),
@@ -734,7 +721,6 @@
         == message.textWidth(metrics, layoutWidth: layoutWidth)
     }
   }
-
   extension TranscriptCollectionController {
     func textMessage(at index: Int) -> TranscriptTableTextMessage? {
       model.rows.indices.contains(index)
@@ -966,7 +952,6 @@
       }
     }
   }
-
   struct TranscriptQuoteAnchor {
     let text: String
     let selection: NSRange
@@ -977,7 +962,6 @@
       selection = NSRange(location: prefix.utf16.count, length: picked.utf16.count)
     }
   }
-
   struct SelectTranscriptMessages: Equatable {
     weak var controller: TranscriptCollectionController?
     let session: String
@@ -990,7 +974,6 @@
       lhs.controller === rhs.controller && lhs.session == rhs.session
     }
   }
-
   extension NativeViewContext {
     var selectAcrossMessages: SelectTranscriptMessages? {
       get { self[SelectAcrossMessagesOption.self] }
@@ -1000,7 +983,6 @@
       static let defaultValue: SelectTranscriptMessages? = nil
     }
   }
-
   extension TranscriptCollectionController {
     func quoteEnvironment(_ original: NativeViewContext, session: String?, isCLI: Bool)
       -> NativeViewContext

@@ -79,8 +79,9 @@ public nonisolated enum HangTrace {
       + "changes: \(current.changes.suffix(keptChanges).joined(separator: " | "))"
   }
   private static func top(_ counts: [(name: String, count: Int)]) -> String {
-    counts.sorted { ($0.count, $1.name) > ($1.count, $0.name) }
-      .prefix(reportedPasses).map { "\($0.name) +\($0.count)" }.joined(separator: ", ")
+    counts.sorted { ($0.count, $1.name) > ($1.count, $0.name) }.prefix(reportedPasses).map {
+      "\($0.name) +\($0.count)"
+    }.joined(separator: ", ")
   }
   static func reset() {
     state.withLock { $0 = State(tallies: Tallies(restarts: $0.tallies.restarts + 1)) }
@@ -147,10 +148,15 @@ nonisolated enum MainRunLoop {
     CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue, block)
     CFRunLoopWakeUp(CFRunLoopGetMain())
   }
+  static func onMain(_ block: @escaping @MainActor @Sendable () -> Void) {
+    perform { MainActor.assumeIsolated(block) }
+  }
+  static func onMainAfterDisplay(_ block: @escaping @MainActor @Sendable () -> Void) {
+    performAfterDisplay { MainActor.assumeIsolated(block) }
+  }
   static func perform(after seconds: TimeInterval, _ block: @escaping @Sendable () -> Void) {
-    let timer = CFRunLoopTimerCreateWithHandler(
-      nil, CFAbsoluteTimeGetCurrent() + seconds, 0, 0, 0
-    ) { _ in block() }
+    let timer = CFRunLoopTimerCreateWithHandler(nil, CFAbsoluteTimeGetCurrent() + seconds, 0, 0, 0)
+    { _ in block() }
     CFRunLoopAddTimer(CFRunLoopGetMain(), timer, .commonModes)
   }
   static let afterDisplayOrder: CFIndex = 2_500_000

@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
-use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use futures::channel::mpsc::{self, UnboundedSender};
 use omnigent_core::realtime::{AttemptId, SplitMix64};
 use omnigent_core::remote_browser as core;
 use omnigent_protocol::remote_browser as wire;
@@ -11,14 +11,16 @@ use super::{
     ChromeBrowserAction, ChromeBrowserFrame, ImeInput, KeyInput, KeyframeReason, MouseInput,
     MouseKind, NavOp, RemoteBrowserCapabilities, RemoteBrowserCursor, RemoteBrowserListener,
     RemoteBrowserNotice, RemoteBrowserSettingsUpdate, RemoteBrowserSnapshot, RemoteEditOp,
-    RemoteViewport, RemoteViewportRequest, RemoteViewportScope, SandboxChromeTransport, StillImage,
-    StillKind, TouchInput, invalid_input, mode_of,
+    RemoteViewportRequest, RemoteViewportScope, SandboxChromeTransport, StillImage, StillKind,
+    TouchInput, invalid_input, mode_of,
 };
 use crate::engine::lock;
 use crate::errors::CoreError;
 use crate::host::WebSocketTransport;
-use crate::macros::{debug_name, export_impl};
-use crate::runtime::{AttachMsg, Host, Sessions, SocketIo, post, socket_callbacks};
+use crate::macros::export_impl;
+use crate::runtime::{
+    AttachMsg, Host, Sessions, SocketIo, attach_driver, post, run_attach, socket_callbacks,
+};
 
 const VIDEO_QUEUE_FRAMES: usize = 4;
 type BrowserMsg = AttachMsg<core::AttachInput>;
@@ -59,19 +61,6 @@ pub(crate) struct Loop {
 }
 
 impl Loop {
-    pub(crate) async fn run(mut self, mut rx: UnboundedReceiver<BrowserMsg>) {
-        while let Some(msg) = rx.next().await {
-            match msg {
-                AttachMsg::Input(input) => self.handle(input),
-                AttachMsg::Shutdown => {
-                    self.handle(core::AttachInput::Stop);
-                    self.io.clear_timers();
-                    return;
-                }
-            }
-        }
-    }
-
     fn handle(&mut self, input: core::AttachInput) {
         match &input {
             core::AttachInput::Ended { attempt, .. } => self.io.ended(*attempt),
@@ -320,27 +309,23 @@ pub(crate) fn describe(notice: &core::Notice) -> RemoteBrowserNotice {
                 format!("browser host error {}: {}", e.code, e.message),
             ),
         },
-        N::InputDropped { reason, input } => match reason {
-            D::ReadOnly => (true, "This browser tab is view-only.".to_owned()),
-            D::NotInControl => (
-                true,
-                format!("{} not sent: take control first", input_name(*input)),
-            ),
-            D::Unsupported => (
-                true,
-                format!(
-                    "The agent's browser is too old for {}; update it on the agent's machine.",
-                    input_name(*input)
+        N::InputDropped { reason, input } => {
+            let name = input_name(*input);
+            match reason {
+                D::ReadOnly => (true, "This browser tab is view-only.".to_owned()),
+                D::NotInControl => (true, format!("{name} not sent: take control first")),
+                D::Unsupported => (
+                    true,
+                    format!(
+                        "The agent's browser is too old for {name}; update it on the agent's machine."
+                    ),
                 ),
-            ),
-            D::NotAttached => (
-                false,
-                format!(
-                    "{} not sent: the browser is not connected",
-                    input_name(*input)
+                D::NotAttached => (
+                    false,
+                    format!("{name} not sent: the browser is not connected"),
                 ),
-            ),
-        },
+            }
+        }
         N::UnknownMessage { message_type } => (
             false,
             format!("ignored an unknown browser message {message_type:?}"),
@@ -366,18 +351,7 @@ pub(crate) fn describe(notice: &core::Notice) -> RemoteBrowserNotice {
     }
 }
 
-#[derive(uniffi::Object)]
-pub struct RemoteBrowserDriver {
-    tx: UnboundedSender<BrowserMsg>,
-}
-
-debug_name!(RemoteBrowserDriver);
-
-impl Drop for RemoteBrowserDriver {
-    fn drop(&mut self) {
-        post(&self.tx, AttachMsg::Shutdown);
-    }
-}
+attach_driver!(RemoteBrowserDriver, BrowserMsg);
 
 impl RemoteBrowserDriver {
     fn send(&self, input: core::AttachInput) {
@@ -396,7 +370,7 @@ impl RemoteBrowserDriver {
     }
 }
 
-export_impl!(RemoteBrowserDriver {
+export_impl! { RemoteBrowserDriver {
     fn start() -> () => |this| this.send(core::AttachInput::Start);
     fn chrome_tab(action: ChromeBrowserAction) -> () => |this| this.send(core::AttachInput::ChromeTab(action));
     fn stop() -> () => |this| this.send(core::AttachInput::Stop);
@@ -407,8 +381,7 @@ export_impl!(RemoteBrowserDriver {
     fn request_still(kind: StillKind) -> () => |this|
         this.send(core::AttachInput::RequestStill { kind: kind.into() });
     fn mouse(input: MouseInput) -> Result<(), CoreError> => |this| {
-        let discrete = matches!(input.kind, MouseKind::Down | MouseKind::Up);
-        let wheel = input.kind == MouseKind::Wheel;
+        let (discrete, wheel) = (matches!(input.kind, MouseKind::Down | MouseKind::Up), input.kind == MouseKind::Wheel);
         this.send_validated(
             wire::MouseEvent {
                 kind: input.kind.into(), x: input.x, y: input.y, button: input.button.map(Into::into),
@@ -440,8 +413,6 @@ export_impl!(RemoteBrowserDriver {
     fn nav(op: NavOp, url: Option<String>) -> Result<(), CoreError> => |this| this.send_validated(
         wire::NavCommand { op: op.into(), url }, core::input::validate_nav, core::AttachInput::Nav,
     );
-    fn resize(viewport: RemoteViewport) -> Result<(), CoreError> => |this|
-        this.send_validated(viewport, core::input::validate_viewport, core::AttachInput::Resize);
     fn set_viewport(request: Option<RemoteViewportRequest>) -> Result<(), CoreError> => |this| {
         let request = request.map(|r| core::ViewportRequest { viewport: r.viewport, mobile: r.mobile.into() });
         if let Some(r) = &request {
@@ -463,11 +434,9 @@ export_impl!(RemoteBrowserDriver {
     );
     fn take_control() -> () => |this| this.send(core::AttachInput::TakeControl);
     fn release_control() -> () => |this| this.send(core::AttachInput::ReleaseControl);
-    fn reply_dialog(id: String, accept: bool, text: Option<String>) -> () => |this|
-        this.send(core::AttachInput::DialogReply(wire::DialogReply { id, accept, text }));
     fn update_settings(update: RemoteBrowserSettingsUpdate) -> () => |this|
         this.send(core::AttachInput::UpdateSettings(update.into()));
-});
+} }
 
 pub(super) fn spawn(
     host: Host,
@@ -510,12 +479,19 @@ pub(super) fn spawn(
             let Some(pipe) = pipe.upgrade() else { return };
             pipe.armed.store(false, Ordering::Release);
             loop {
-                let frame = lock(&pipe.queue).pop();
-                let Some(frame) = frame else { break };
+                let Some(frame) = lock(&pipe.queue).pop() else {
+                    break;
+                };
                 listener.on_video(frame);
             }
         }
     });
-    host.spawn(attach.run(rx));
+    host.spawn(run_attach(
+        rx,
+        attach,
+        || core::AttachInput::Stop,
+        Loop::handle,
+        |a| a.io.clear_timers(),
+    ));
     Arc::new(RemoteBrowserDriver { tx })
 }

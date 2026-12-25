@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import Observation
 import OmnigentCoreFFI
 import OmnigentPlatform
 
@@ -28,7 +27,6 @@ enum TranscriptTableAccessory: Hashable {
     }
   }
 }
-
 #if os(macOS)
   struct TranscriptTableAccessoryRoot: TranscriptTablePieceContent {
     var accessory: TranscriptTableAccessory?
@@ -63,7 +61,6 @@ enum TranscriptTableAccessory: Hashable {
       }
     }
   }
-
   @MainActor protocol TranscriptTableAccessorySurface: NSView {
     var accessory: TranscriptTableAccessory? { get }
     var idealSize: CGSize { get }
@@ -71,7 +68,6 @@ enum TranscriptTableAccessory: Hashable {
     var sizeChanged: (() -> Void)? { get set }
     func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat)
   }
-
   final class TranscriptTableAccessoryView: TranscriptTablePieceView<TranscriptTableAccessoryRoot>,
     TranscriptTableAccessorySurface
   {
@@ -93,7 +89,6 @@ enum TranscriptTableAccessory: Hashable {
           environment: root.environment))
     }
   }
-
   enum TranscriptTableAccessoryRenderer: Hashable {
     case hosted
     case promptToggle
@@ -120,8 +115,8 @@ enum TranscriptTableAccessory: Hashable {
       switch self {
       case .annotation: view is MacMessageAnnotation
       case .sessionOrigin: view is TranscriptTableSessionOrigin
-      case .mentions: view is TranscriptTableMentionChips
-      case .fileAttachments: view is TranscriptTableFileCards
+      case .mentions: view is TranscriptMentionChips
+      case .fileAttachments: view is TranscriptFileCards
       case .hosted: view is TranscriptTableAccessoryView
       case .promptToggle: view is TranscriptTablePromptToggle
       case .status: view is TranscriptTableStatusLabel
@@ -143,8 +138,8 @@ enum TranscriptTableAccessory: Hashable {
       switch self {
       case .annotation: MacMessageAnnotation(style: style)
       case .sessionOrigin: TranscriptTableSessionOrigin(style: style)
-      case .mentions: TranscriptTableMentionChips(style: style)
-      case .fileAttachments: TranscriptTableFileCards(style: style)
+      case .mentions: TranscriptMentionChips(style: style)
+      case .fileAttachments: TranscriptFileCards(style: style)
       case .hosted: TranscriptTableAccessoryView.make(environment: style.environment)
       case .promptToggle: TranscriptTablePromptToggle(environment: style.environment)
       case .status: TranscriptTableStatusLabel(environment: style.environment)
@@ -152,7 +147,6 @@ enum TranscriptTableAccessory: Hashable {
       }
     }
   }
-
   final class MacMessageAccessory: NativeLayoutView {
     private let surface: any TranscriptTableAccessorySurface
     private let accessory: TranscriptTableAccessory
@@ -193,7 +187,6 @@ enum TranscriptTableAccessory: Hashable {
       return surface.idealSize
     }
   }
-
   extension NSAttributedString {
     fileprivate func accessorySize(width: CGFloat) -> CGSize {
       let measured = boundingRect(
@@ -202,7 +195,6 @@ enum TranscriptTableAccessory: Hashable {
       return CGSize(width: min(max(0, width), ceil(measured.width)), height: ceil(measured.height))
     }
   }
-
   final class TranscriptTablePromptToggle: NSButton, TranscriptTableAccessorySurface {
     private(set) var accessory: TranscriptTableAccessory?
     var onToggle: (@MainActor () -> Void)?
@@ -242,7 +234,6 @@ enum TranscriptTableAccessory: Hashable {
     }
     @objc private func toggle() { onToggle?() }
   }
-
   final class TranscriptTableStatusLabel: TranscriptFlippedView, TranscriptTableAccessorySurface {
     private(set) var accessory: TranscriptTableAccessory?
     var onToggle: (@MainActor () -> Void)?
@@ -309,7 +300,6 @@ enum TranscriptTableAccessory: Hashable {
         width: imageSpan, height: interrupted ? height : symbol.imageFrame.height)
     }
   }
-
   final class TranscriptTableSessionOrigin: TranscriptFlippedView, TranscriptTableAccessorySurface {
     private static let font = TranscriptTableCaptionLabel.font
     private static let rightImage = TranscriptTableFoldButton.chevronImage?.withSymbolConfiguration(
@@ -340,7 +330,7 @@ enum TranscriptTableAccessory: Hashable {
     private var displayedWidth: CGFloat = -1
     private var displayedStyle = -1
     private var watchingID: String?
-    private var observation = 0
+    private let observer = TranscriptObservation()
     init(style: TranscriptTableTextStyle) {
       self.style = style
       super.init(frame: .zero)
@@ -443,7 +433,7 @@ enum TranscriptTableAccessory: Hashable {
     }
     override func attachmentChanged() {
       watchingID = nil
-      observation += 1
+      observer.reset()
       if isAttachedToWindow { refresh() }
     }
     private func refresh() {
@@ -452,24 +442,18 @@ enum TranscriptTableAccessory: Hashable {
       case .origin(let sessionID), .collapsedOrigin(let sessionID, _): id = sessionID
       default: return
       }
-      let content: Content?
-      if isAttachedToWindow && watchingID != id {
+      if isAttachedToWindow, watchingID != id {
         watchingID = id
-        observation += 1
-        let token = observation
-        content = withObservationTracking {
-          Content(accessory, environment: style.environment)
-        } onChange: { [weak self] in
-          MainRunLoop.onMain {
-            guard let self, self.observation == token else { return }
-            self.watchingID = nil
-            let previous = self.idealSize
-            self.refresh()
-            if previous != self.idealSize { self.sizeChanged?() }
-          }
-        }
-      } else {
-        content = Content(accessory, environment: style.environment)
+        observer.reset()
+      }
+      let content = observer.track(when: isAttachedToWindow) {
+        Content(accessory, environment: style.environment)
+      } onChange: { [weak self] in
+        guard let self else { return }
+        watchingID = nil
+        let previous = idealSize
+        refresh()
+        if previous != idealSize { sizeChanged?() }
       }
       guard let content,
         displayed != content || displayedWidth != offeredWidth || displayedStyle != style.serial
@@ -530,7 +514,6 @@ enum TranscriptTableAccessory: Hashable {
     }
     @objc private func toggle() { if style.environment.values?.isEnabled != false { onToggle?() } }
   }
-
   final class TranscriptLinkButton: MacPressButton {
     private func activates(_ event: NSEvent) -> Bool {
       guard event.keyCode == 49,

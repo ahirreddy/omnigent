@@ -11,18 +11,11 @@ use crate::config::approval::{
     CODEX_BYPASS_LABEL, is_codex_bypass, launch_approval_args, launch_approval_mode_menu,
 };
 use crate::config::session::{ModelChoice, canonical_harness, harness_label, is_sdk_harness};
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{pub_enums, pub_structs, table};
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum HarnessReadiness => "What a host reports for one harness in `configured_harnesses`." {
-        Ready => "`true`.",
-        NotReady => "`false`.",
-        NeedsAuthentication => "`\"needs-auth\"`: the harness needs a sign-in on the host.",
-        Unknown => "Any other value. Never treated as ready.",
-        BinaryMissing => "The CLI is not installed on the host.",
-        VersionTooLow => "The installed CLI version is too old.",
-        TmuxUnavailable => "The terminal multiplexer is unavailable on the host.",
-        CliUnresponsive => "The CLI did not respond to its version check.",
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum HarnessReadiness {
+        Ready, NotReady, NeedsAuthentication, Unknown, BinaryMissing, VersionTooLow, TmuxUnavailable, CliUnresponsive
     }
 }
 
@@ -88,13 +81,7 @@ pub(crate) fn configured_harnesses(
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct CreationHost => "One `GET /v1/hosts` row." {
-        pub host_id: String => "Host id.",
-        pub name: String => "Display name.",
-        pub status: String => "`online`, `offline`, ...",
-        pub sandbox_provider: Option<String> => "Set for managed sandbox hosts, which this client cannot create sessions on.",
-        pub configured_harnesses: Option<BTreeMap<String, HarnessReadiness>> => "Per-harness readiness, when reported.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct CreationHost { pub host_id: String, pub name: String, pub status: String, pub sandbox_provider: Option<String>, pub configured_harnesses: Option<BTreeMap<String, HarnessReadiness>> }
 }
 
 impl CreationHost {
@@ -131,53 +118,22 @@ impl CreationHost {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct CreationAgent => "One `GET /v1/agents` row." {
-        pub id: String => "Durable agent id.",
-        pub name: String => "Display name.",
-        pub harness: Option<String> => "Harness as sent (aliases included).",
-        pub description: Option<String> => "Description.",
-        pub builtin: Option<bool> => "The server's `builtin` flag; `None` from servers that predate it.",
-        pub mine: bool => "One of the caller's own agents (`GET /v1/agents?scope=user`).",
-        pub changed_at: Option<u64> => "Last change, in seconds: `updated_at`, else `created_at`.",
-    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct CreationAgent { pub id: String, pub name: String, pub harness: Option<String>, pub description: Option<String>, pub builtin: Option<bool>, pub mine: bool, pub changed_at: Option<u64> }
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AgentPickerSection => "Where the new-session picker lists an agent, as the web groups it." {
-        Harness => "A native coding CLI or an ACP harness (\"Harnesses\"), never one of the caller's own agents.",
-        Agent => "A built-in composed agent such as Polly (\"Agents\").",
-        #[default] Custom => "A user-registered or uploaded agent (\"Agents\", under \"Other…\").",
-    }
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AgentPickerSection { Harness, Agent, #[default] Custom }
 }
 
-const BUILTIN_AGENT_NAMES: [&str; 13] = [
-    "claude-native-ui",
-    "codex-native-ui",
-    "opencode-native-ui",
-    "pi-native-ui",
-    "cursor-native-ui",
-    "kiro-native-ui",
-    "antigravity-native-ui",
-    "goose-native-ui",
-    "qwen-native-ui",
-    "kimi-native-ui",
-    "devin-native-ui",
-    "polly",
-    "debby",
-];
-
+const BUILTIN_AGENT_NAMES: [&str; 13] = table! {
+    "claude-native-ui", "codex-native-ui", "opencode-native-ui", "pi-native-ui",
+    "cursor-native-ui", "kiro-native-ui", "antigravity-native-ui", "goose-native-ui",
+    "qwen-native-ui", "kimi-native-ui", "devin-native-ui", "polly", "debby"
+};
 const PRIMARY_HARNESSES: [&str; 3] = ["claude-native", "cursor-native", "codex-native"];
-
 const LEGACY_ACP_HARNESSES: [&str; 2] = ["devin", "grok"];
-
-const WRAPPED_NATIVE: [&str; 5] = [
-    "codex-native",
-    "cursor-native",
-    "kiro-native",
-    "pi-native",
-    "opencode-native",
-];
-
+const WRAPPED_NATIVE: [&str; 5] =
+    table! { "codex-native", "cursor-native", "kiro-native", "pi-native", "opencode-native" };
 const CREATABLE: [&str; 5] = ["codex", "claude-sdk", "openai-agents", "pi", "antigravity"];
 
 impl CreationAgent {
@@ -273,31 +229,32 @@ impl CreationAgent {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CreationWorkspace => "A directory offered as a session workspace." {
-        pub path: String => "Absolute path.",
-        pub name: String => "Display name.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CreationWorkspace { pub path: String, pub name: String }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CreationSelection {
+        pub host_id: String, pub agent_id: String, pub workspace: String, pub model: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub reasoning_effort: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub approval_mode: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub git: Option<CreationGit>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub plan_mode: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub project_id: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub smart_routing: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub mcp_registry_services: Vec<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub workflow_id: Option<String>,
     }
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CreationSelection => "What the user chose in the new-session form." {
-        pub host_id: String => "Host id.",
-        pub agent_id: String => "Agent id.",
-        pub workspace: String => "Workspace path, as typed.",
-        pub model: Option<String> => "The model's wire value, or `None` for the harness default.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub reasoning_effort: Option<String> => "The reasoning effort, or `None` for the model default.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub approval_mode: Option<String> => "The approval mode to launch in (a value of [`launch_approval_mode_menu`]), or `None` for the harness default.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub git: Option<CreationGit> => "A git worktree to create or start in, or `None` to start in the workspace itself.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub plan_mode: bool => "Start a Codex session in Plan mode (see [`CreationCatalog::starts_in_plan_mode`]).",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub project_id: Option<String> => "The first-class project the session is filed in from its creation (`project_id`).",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub smart_routing: bool => "Smart Routing picks the model and effort each turn (see [`CreationCatalog::offers_smart_routing`]); no model or effort is pinned with it.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub mcp_registry_services: Vec<String> => "Server-configured MCP services the session starts with (`mcp_registry_services`), from [`launch_mcp_services`]; empty sends none.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub workflow_id: Option<String> => "The saved workflow the session runs (`workflow_id`), so it lists among the workflow's runs.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CreationGit {
+        pub branch_name: String, #[cfg_attr(feature = "uniffi", uniffi(default))] pub base_branch: Option<String>, #[cfg_attr(feature = "uniffi", uniffi(default))] pub existing_worktree: bool,
     }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct SandboxTarget { pub provider: Option<String>, pub profile: Option<(String, String)>, pub workspaces: Vec<String>, pub host_id: Option<String> }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HostWorktree { pub path: String, pub branch: Option<String>, pub is_main: bool }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HostEntry { pub path: String, pub name: String, pub is_directory: bool }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HostDirectoryListing { pub path: Option<String>, pub parent: Option<String>, pub directories: Vec<CreationWorkspace> }
 }
 
 /// The MCP services a launch sends (the web's `servicesForLaunch`).
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn launch_mcp_services(selected: &[String], offered: &[String]) -> Vec<String> {
-    let mut sent: Vec<String> = Vec::new();
+    let mut sent = Vec::new();
     for id in selected {
         if offered.contains(id) && !sent.contains(id) {
             sent.push(id.clone());
@@ -306,7 +263,7 @@ pub fn launch_mcp_services(selected: &[String], offered: &[String]) -> Vec<Strin
     sent
 }
 
-/// Why a launch with MCP services `selected` waits (the web's `selectionError`): the registry is still loading, or could not be read.
+/// Why a launch with MCP services `selected` waits: registry loading or failure.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn launch_mcp_problem(
@@ -317,30 +274,11 @@ pub fn launch_mcp_problem(
     if selected.is_empty() {
         None
     } else if registry_loading {
-        Some("Loading MCP services\u{2026}".to_owned())
+        Some("Loading MCP services\u{2026}".into())
     } else if registry_failed {
-        Some("Could not load MCP services. Open MCPs to retry or turn them off.".to_owned())
+        Some("Could not load MCP services. Open MCPs to retry or turn them off.".into())
     } else {
         None
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CreationGit => "The `git` block of a new external-host session." {
-        pub branch_name: String => "The branch: a new worktree's, or an existing worktree's.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub base_branch: Option<String> => "What a new worktree branches from; `None` for the repository default.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub existing_worktree: bool => "Start in an existing worktree (records its branch) instead of creating one.",
-    }
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct SandboxTarget => "A new sandbox the server provisions for a session (`host_type: \"managed\"`)." {
-        pub provider: Option<String> => "The provider; `None` takes the server's default.",
-        pub profile: Option<(String, String)> => "The profile to launch with, by id and the revision the user chose.",
-        pub workspaces: Vec<String> => "`<url>[#<branch>]` repositories to clone; empty for an empty sandbox.",
-        pub host_id: Option<String> => "A fresh 32-hex id for the sandbox host, sent when the server asks clients to name it (`request_managed_sandbox_host_id`).",
-    }
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HostWorktree => "One git worktree of a repository on a host (`GET /v1/hosts/{id}/worktrees`)." {
-        pub path: String => "Absolute path.",
-        pub branch: Option<String> => "Checked-out branch; `None` when detached.",
-        pub is_main: bool => "The repository's main worktree.",
     }
 }
 
@@ -358,19 +296,6 @@ impl HostWorktree {
     }
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HostEntry => "A file or folder on a host, for the new-session `@` menu." {
-        pub path: String => "Absolute path.",
-        pub name: String => "Display name.",
-        pub is_directory: bool => "A folder rather than a file.",
-    }
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HostDirectoryListing => "A directory on a host and the directories in it, for the folder browser." {
-        pub path: Option<String> => "The listed directory; `None` when the host's home was listed and it held nothing.",
-        pub parent: Option<String> => "Its parent; `None` at `/`.",
-        pub directories: Vec<CreationWorkspace> => "Directories in it, by name.",
-    }
-}
-
 /// The parent of an absolute `path`; `None` at `/`.
 #[must_use]
 pub fn parent_directory(path: &str) -> Option<String> {
@@ -384,36 +309,24 @@ pub fn parent_directory(path: &str) -> Option<String> {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum CreationError => "Why a session cannot be created, or what happened to a creation request." {
-        #[error("{0}")] Unavailable(String) => "The selection cannot be created; nothing was sent.",
-        #[error("{message}")] Rejected { status: u16 => "HTTP status.", message: String => "The server's explanation, or a generic one.", } => "The server rejected the request (400, 415 or 422) and created nothing.",
-        #[error("The server may have created this session, but confirmation was lost. Close this form and refresh Sessions before starting another. Your first message has not been sent.")] Uncertain => "The server may have created the session, but confirmation was lost. Never retried.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum CreationError {
+        #[error("{0}")] Unavailable(String),
+        #[error("{message}")] Rejected { status: u16, message: String },
+        #[error("The server may have created this session, but confirmation was lost. Close this form and refresh Sessions before starting another. Your first message has not been sent.")] Uncertain
     }
 }
 
 pub_structs! {
-    #[allow(clippy::struct_excessive_bools, reason = "independent server capability flags, mirrored one to one from /v1/info")] #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct CreationCapabilities => "What `GET /v1/info` says the server offers for session creation." {
-        pub agent_install: bool => "`agent_install`: the caller's own agents are listed with `GET /v1/agents?scope=user`.",
-        pub managed_sandboxes: bool => "`managed_sandboxes_enabled`: sessions can start on a new sandbox the server provisions.",
-        pub sandbox_providers: Vec<String> => "`sandbox_providers`: the configured sandbox providers, the default first.",
-        pub codex_plan_at_launch: bool => "`features.codex_plan_at_launch`: a Codex session can start in Plan mode.",
-        pub default_sandbox_provider: Option<String> => "`sandbox_provider`: the default sandbox provider; `None` when the server names none.",
-        pub sandbox_moves: SandboxMoves => "Which sandboxes a session on a host can move into.",
-        pub multi_repo_providers: Vec<String> => "Providers whose `sandbox_provider_capabilities` report `multi_repo`.",
-        pub model_preview_providers: Vec<String> => "Providers whose sandboxes preview a model catalog (`default_models` or `inference_models`).",
-        pub default_model_providers: Vec<String> => "Providers whose catalog is the gateway's default list (`default_models` without `inference_models`): any harness takes a model there, with the model's own efforts.",
-        pub sandbox_profiles: bool => "`features.sandbox_profiles`: sandboxes launch with a server-defined profile.",
-        pub mints_sandbox_host_id: bool => "`request_managed_sandbox_host_id`: a sandbox create names its new host's id.",
-        pub github_connection: bool => "`enabled_connections` has `github`: the repository picker lists the caller's repos.",
-        pub fork_workspaces: bool => "`session_fork_workspaces`: a sandbox fork can change several repositories.",
-        pub agent_detail: bool => "`agent_detail`: an agent's configuration can be read.",
-        pub smart_routing: bool => "`smart_routing_enabled`, with a router that answers for native Claude Code and Codex panes (`smart_routing_sources`).",
-        pub sibling_sessions: bool => "`sibling_sessions`: the caller can add nested agents to a session family.",
-        pub sibling_destinations: crate::session_families::SiblingDestinations => "`sibling_session_destinations`: where a nested agent may start.",
-        pub mcp_registry: bool => "`enabled_connections` has `mcp`: sessions can start with server-configured MCP services (the web's `McpRegistryLaunchPicker`).",
-        pub automation_notice: Option<String> => "The default sandbox provider's `sandbox_provider_automation_notices` entry: what an automation running in its sandboxes should know.",
-        pub restrict_to_agent_names: Vec<String> => "`picker.restrict_to_agent_names`: the only agents the deployment offers, in its order; empty offers every agent.",
-        pub default_agent_name: Option<String> => "`picker.default_agent_name`: the agent a new session starts with when the user picked none; never one the restriction leaves out.",
+    #[allow(clippy::struct_excessive_bools, reason = "independent server capability flags, mirrored one to one from /v1/info")] #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct CreationCapabilities {
+        pub agent_install: bool, pub managed_sandboxes: bool, pub sandbox_providers: Vec<String>,
+        pub codex_plan_at_launch: bool, pub default_sandbox_provider: Option<String>,
+        pub sandbox_moves: SandboxMoves, pub multi_repo_providers: Vec<String>,
+        pub model_preview_providers: Vec<String>, pub default_model_providers: Vec<String>,
+        pub sandbox_profiles: bool, pub mints_sandbox_host_id: bool, pub github_connection: bool,
+        pub fork_workspaces: bool, pub agent_detail: bool, pub smart_routing: bool,
+        pub sibling_sessions: bool, pub sibling_destinations: crate::session_families::SiblingDestinations,
+        pub mcp_registry: bool, pub automation_notice: Option<String>,
+        pub restrict_to_agent_names: Vec<String>, pub default_agent_name: Option<String>,
     }
 }
 
@@ -573,10 +486,7 @@ impl CreationCapabilities {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct SandboxMoves => "Which sandboxes a session on a host can move into (Switch Host's sandbox rows)." {
-        pub enabled: bool => "`move_to_managed_sandbox`: the server moves sessions into new sandboxes.",
-        pub providers: Vec<String> => "Providers whose `sandbox_provider_capabilities` report `accepts_session_move`.",
-    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct SandboxMoves { pub enabled: bool, pub providers: Vec<String> }
 }
 
 impl SandboxMoves {
@@ -652,11 +562,7 @@ const CODEX_NATIVE: &str = "codex-native";
 const CODEX_COLLABORATION_MODE_LABEL: &str = "omnigent.codex_native.collaboration_mode";
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct CreationCatalog => "The hosts and agents a session can be created with." {
-        pub hosts: Vec<CreationHost> => "Hosts, de-duplicated by id.",
-        pub agents: Vec<CreationAgent> => "Agents, de-duplicated by id: the server's catalog, then the caller's own.",
-        pub capabilities: CreationCapabilities => "What the server offers.",
-    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct CreationCatalog { pub hosts: Vec<CreationHost>, pub agents: Vec<CreationAgent>, pub capabilities: CreationCapabilities }
 }
 
 /// The caller's own agents to list after `catalog`: one per root name, the one changed last, skipping names and ids the catalog already has (the web's `mergeAvailableAgents`).
@@ -900,14 +806,17 @@ impl CreationCatalog {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct CreationReceipt => "What a successful `POST /v1/sessions` returned." {
-        pub session_id: String => "The created session. A usable id is the acknowledgement, whatever else the body holds.",
-        pub summary: Option<SessionSummary> => "The created session's summary, when the body is a snapshot this client can read.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct CreationReceipt { pub session_id: String, pub summary: Option<SessionSummary> }
 }
 
 fn put_str(map: &mut Map<String, Value>, key: &str, value: impl Into<String>) {
     map.insert(key.into(), Value::String(value.into()));
+}
+
+fn put_opt_str(map: &mut Map<String, Value>, key: &str, value: Option<&str>) {
+    if let Some(v) = value {
+        put_str(map, key, v);
+    }
 }
 
 fn put_strs(map: &mut Map<String, Value>, key: &str, values: impl IntoIterator<Item = String>) {
@@ -924,30 +833,36 @@ pub(crate) fn creation_body(
     first_message: Option<&str>,
 ) -> Value {
     let mut body = Map::new();
-    put_str(&mut body, "agent_id", selection.agent_id.clone());
-    put_str(&mut body, "host_id", selection.host_id.clone());
-    put_str(&mut body, "host_type", "external");
-    put_str(&mut body, "workspace", selection.workspace.trim());
-    if !title.is_empty() {
-        put_str(&mut body, "title", title);
+    for (k, v) in [
+        ("agent_id", selection.agent_id.as_str()),
+        ("host_id", selection.host_id.as_str()),
+        ("host_type", "external"),
+        ("workspace", selection.workspace.trim()),
+    ] {
+        put_str(&mut body, k, v);
     }
+    put_opt_str(&mut body, "title", (!title.is_empty()).then_some(title));
     insert_run_configuration(&mut body, selection, agent);
-    // A native pane launches with the row, so Smart Routing picks its model from the first
-    // message at creation or not at all.
-    if let Some(message) =
-        first_message.filter(|text| selection.smart_routing && !text.trim().is_empty())
-    {
-        put_str(&mut body, "smart_routing_message", message);
-    }
+    // Smart Routing picks the native pane model from the first message at creation or not at all.
+    put_opt_str(
+        &mut body,
+        "smart_routing_message",
+        first_message.filter(|t| selection.smart_routing && !t.trim().is_empty()),
+    );
     if let Some(git) = &selection.git {
         let mut block = Map::new();
         put_str(&mut block, "branch_name", git.branch_name.trim());
         if git.existing_worktree {
             block.insert("existing_worktree".into(), Value::Bool(true));
-        } else if let Some(base) = git.base_branch.as_deref().map(str::trim)
-            && !base.is_empty()
-        {
-            put_str(&mut block, "base_branch", base);
+        } else {
+            put_opt_str(
+                &mut block,
+                "base_branch",
+                git.base_branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|b| !b.is_empty()),
+            );
         }
         body.insert("git".into(), Value::Object(block));
     }
@@ -959,12 +874,8 @@ pub(crate) fn insert_run_configuration(
     selection: &CreationSelection,
     agent: &CreationAgent,
 ) {
-    if let Some(project) = &selection.project_id {
-        put_str(body, "project_id", project.clone());
-    }
-    if let Some(workflow) = &selection.workflow_id {
-        put_str(body, "workflow_id", workflow.clone());
-    }
+    put_opt_str(body, "project_id", selection.project_id.as_deref());
+    put_opt_str(body, "workflow_id", selection.workflow_id.as_deref());
     if !selection.mcp_registry_services.is_empty() {
         put_strs(
             body,
@@ -973,15 +884,14 @@ pub(crate) fn insert_run_configuration(
         );
     }
     if selection.smart_routing {
-        // The router owns the model: a pinned one would turn routing off for the session.
         put_str(body, "cost_control_mode_override", "on");
     } else {
-        if let Some(model) = &selection.model {
-            put_str(body, "model_override", model.clone());
-        }
-        if let Some(effort) = &selection.reasoning_effort {
-            put_str(body, "reasoning_effort", effort.clone());
-        }
+        put_opt_str(body, "model_override", selection.model.as_deref());
+        put_opt_str(
+            body,
+            "reasoning_effort",
+            selection.reasoning_effort.as_deref(),
+        );
     }
     let wrapper = agent.wrapper();
     if let Some(args) = selection
@@ -1012,25 +922,17 @@ pub(crate) fn sandbox_creation_body(
     agent: &CreationAgent,
 ) -> Value {
     let mut body = Map::new();
-    put_str(&mut body, "agent_id", selection.agent_id.clone());
+    put_str(&mut body, "agent_id", &selection.agent_id);
     put_str(&mut body, "host_type", "managed");
     put_strs(&mut body, "workspaces", target.workspaces.iter().cloned());
-    if let Some(provider) = &target.provider {
-        put_str(&mut body, "sandbox_provider", provider.clone());
-    }
+    put_opt_str(&mut body, "sandbox_provider", target.provider.as_deref());
     if let Some((id, revision)) = &target.profile {
-        put_str(&mut body, "sandbox_profile_id", id.clone());
-        put_str(&mut body, "sandbox_profile_revision", revision.clone());
+        put_str(&mut body, "sandbox_profile_id", id);
+        put_str(&mut body, "sandbox_profile_revision", revision);
     }
-    if let Some(host_id) = &target.host_id {
-        put_str(&mut body, "host_id", host_id.clone());
-    }
-    if !title.is_empty() {
-        put_str(&mut body, "title", title);
-    }
+    put_opt_str(&mut body, "host_id", target.host_id.as_deref());
+    put_opt_str(&mut body, "title", (!title.is_empty()).then_some(title));
     if selection.project_id.is_some() {
-        // A project's configured path workspace or git block would be filled in otherwise, and
-        // a managed create refuses both.
         body.insert("workspace".into(), Value::Null);
         body.insert("git".into(), Value::Null);
     }

@@ -432,19 +432,17 @@ public import OmnigentCoreFFI
     let query = target == nil ? nil : ComposerStore.mentionQuery(in: draft)
     updateMentionSearch(query: query, errorPrefix: "Could not list the folder") { query in
       guard let target else { return [] }
-      return try await self.listMentions(query, target: target)
+      let root = target.folder.hasSuffix("/") ? String(target.folder.dropLast()) : target.folder
+      let folder = query.lastIndex(of: "/").map { String(query[..<$0]) } ?? ""
+      let entries = try await self.core.hostEntries(
+        hostId: target.hostID, path: folder.isEmpty ? root : "\(root)/\(folder)")
+      return ComposerStore.mentionRows(
+        query: query,
+        listing: entries.map {
+          MentionEntry(
+            path: Self.relative($0.path, to: root), name: $0.name, isDirectory: $0.isDirectory)
+        })
     }
-  }
-  private func listMentions(_ query: String, target: Target) async throws -> [String] {
-    let root = target.folder.hasSuffix("/") ? String(target.folder.dropLast()) : target.folder
-    let folder = query.lastIndex(of: "/").map { String(query[..<$0]) } ?? ""
-    let entries = try await core.hostEntries(
-      hostId: target.hostID, path: folder.isEmpty ? root : "\(root)/\(folder)")
-    let listing = entries.map {
-      MentionEntry(
-        path: Self.relative($0.path, to: root), name: $0.name, isDirectory: $0.isDirectory)
-    }
-    return ComposerStore.mentionRows(query: query, listing: listing)
   }
   static func relative(_ path: String, to root: String) -> String {
     let prefix = root == "/" ? "/" : root + "/"
@@ -630,35 +628,35 @@ public struct BrowserActionRecord: Identifiable, Equatable, Sendable {
         return
       }
       update(request.actionId) { $0.phase = .performing }
-      let resultJSON = try await performedJSON(of: request, performer: performer).get()
+      let resultJSON: String
+      if !isDevTools, let advancedToolsEnabled,
+        let refusal = try await core.browserRelayRefusal(
+          sessionId: request.sessionId, action: request.action, argsJson: request.argsJson,
+          advancedEnabled: advancedToolsEnabled())
+      {
+        resultJSON = try Self.failureJSON(FailureResult(error: refusal)).get()
+      } else {
+        let output: Data
+        do { output = try await performer.perform(request) } catch {
+          let message = "The browser could not run \(request.action): \(error)"
+          update(request.actionId) { $0.performerError = message }
+          output = Data(try Self.failureJSON(FailureResult(error: message)).get().utf8)
+        }
+        guard let decoded = String(bytes: output, encoding: .utf8) else {
+          throw CoreError.Decode(message: "The browser action result is not UTF-8 JSON.")
+        }
+        resultJSON = decoded
+      }
       update(request.actionId) { $0.phase = .posting }
       let delivery = try await core.postBrowserActionResult(
         sessionId: request.sessionId, actionId: request.actionId, claimToken: token,
         resultJson: resultJSON)
       update(request.actionId) { $0.phase = .delivered(delivery) }
-    } catch { fail(request.actionId, coreError(error)) }
-  }
-  private func performedJSON(
-    of request: BrowserActionRequest, performer: any BrowserActionPerforming
-  ) async -> Result<String, CoreError> {
-    let result: Data
-    do {
-      if !request.action.hasPrefix(Self.devToolsActionPrefix), let advancedToolsEnabled,
-        let refusal = try await core.browserRelayRefusal(
-          sessionId: request.sessionId, action: request.action, argsJson: request.argsJson,
-          advancedEnabled: advancedToolsEnabled())
-      {
-        return Self.failureJSON(FailureResult(error: refusal))
-      }
-      result = try await performer.perform(request)
     } catch {
-      let message = "The browser could not run \(request.action): \(error)"
-      update(request.actionId) { $0.performerError = message }
-      return Self.failureJSON(FailureResult(error: message))
+      let failure = coreError(error)
+      update(request.actionId) { $0.phase = .failed(failure) }
+      lastError = failure
     }
-    guard let resultJSON = String(bytes: result, encoding: .utf8)
-    else { return .failure(.Decode(message: "The browser action result is not UTF-8 JSON.")) }
-    return .success(resultJSON)
   }
   static func failureJSON(_ failure: some Encodable) -> Result<String, CoreError> {
     do {
@@ -674,10 +672,6 @@ public struct BrowserActionRecord: Identifiable, Equatable, Sendable {
   }
   private func update(_ actionID: String, _ change: (inout BrowserActionRecord) -> Void) {
     if let index = actions.lastIndex(where: { $0.id == actionID }) { change(&actions[index]) }
-  }
-  private func fail(_ actionID: String, _ error: CoreError) {
-    update(actionID) { $0.phase = .failed(error) }
-    lastError = error
   }
 }
 extension ConnectionStore {

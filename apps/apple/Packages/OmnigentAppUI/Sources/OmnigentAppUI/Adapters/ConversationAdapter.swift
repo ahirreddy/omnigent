@@ -432,10 +432,10 @@ enum SessionToolsAdapter {
   ) {
     let (tools, readOnly) = (store.tools, ComposerAdapter.isReadOnly(store))
     extras.newSideChat = sideChat(store, routes: routes)
-    switch goalControl(store, summary: summary) {
-    case .managed: extras.setGoal = routes.showGoal
-    case .command: if !readOnly || tools.goal != nil { extras.setGoal = routes.showGoal }
-    case nil: break
+    if let control = goalControl(store, summary: summary),
+      control == .managed || !readOnly || tools.goal != nil
+    {
+      extras.setGoal = routes.showGoal
     }
     if let isOn = codexPlanMode(
       wrapper: store.header?.settings?.wrapper,
@@ -539,12 +539,12 @@ enum SessionToolsAdapter {
     )
   }
   static func pullRequestLabel(_ panel: SessionPanelStore?) -> String? {
-    guard case .loaded(let list) = panel?.pullRequests else { return nil }
-    return switch list.pullRequests.count {
-    case 0: nil
-    case 1: list.pullRequests.first.map { "\($0.numberPrefix)\($0.number)" }
-    case let count: "\(count) PRs"
+    guard case .loaded(let list) = panel?.pullRequests, !list.pullRequests.isEmpty else {
+      return nil
     }
+    return list.pullRequests.count == 1
+      ? list.pullRequests.first.map { "\($0.numberPrefix)\($0.number)" }
+      : "\(list.pullRequests.count) PRs"
   }
   static func goal(_ goal: SessionGoal) -> ComposerGoal {
     ComposerGoal(
@@ -558,10 +558,10 @@ enum SessionToolsAdapter {
   {
     let tools = store.tools
     guard let control = goalControl(store, summary: summary) else { return nil }
+    let shown = tools.goal.map(goal)
     let mode: GoalSheetState.Mode =
-      switch control {
-      case .managed: .managed(goal: tools.goal.map(goal))
-      case .command(let backend): .command(backend: backend, goal: tools.goal.map(goal))
+      if case .command(let backend) = control { .command(backend: backend, goal: shown) } else {
+        .managed(goal: shown)
       }
     return GoalSheetState(
       mode: mode, isBusy: tools.isBusy, errorMessage: tools.lastError?.message,
@@ -682,27 +682,27 @@ final class SessionGoalObservation {
           }
         }, attached: true, in: context)
     }
-    form.observe { [weak self] in self?.show(input, in: context) }
-  }
-  private func show(_ input: SessionGoalPresenter, in context: NativeViewContext) {
-    let (store, summary) = (input.conversation, input.currentSummary)
-    guard input.isPresented, let state = SessionToolsAdapter.goalSheet(store, summary: summary)
-    else {
-      loading?.cancel()
-      loading = nil
-      presentation.dismiss()
-      return
-    }
-    let dismiss = { @MainActor in input.isPresented = false }
-    presentation.show(
-      GoalSheet(
-        state: state,
-        actions: SessionToolsAdapter.goalActions(
-          store, summary: summary, dismiss: dismiss, report: input.report)),
-      id: ObjectIdentifier(store), layout: ("Session Goal", CGSize(width: 490, height: 470)),
-      in: context, onDismiss: dismiss)
-    if input.control == .managed, loading == nil {
-      loading = Task { await store.tools.refreshGoal(quietly: false) }
+    form.observe { [weak self] in
+      guard let self else { return }
+      let (store, summary) = (input.conversation, input.currentSummary)
+      guard input.isPresented, let state = SessionToolsAdapter.goalSheet(store, summary: summary)
+      else {
+        loading?.cancel()
+        loading = nil
+        presentation.dismiss()
+        return
+      }
+      let dismiss = { @MainActor in input.isPresented = false }
+      presentation.show(
+        GoalSheet(
+          state: state,
+          actions: SessionToolsAdapter.goalActions(
+            store, summary: summary, dismiss: dismiss, report: input.report)),
+        id: ObjectIdentifier(store), layout: ("Session Goal", CGSize(width: 490, height: 470)),
+        in: context, onDismiss: dismiss)
+      if input.control == .managed, loading == nil {
+        loading = Task { await store.tools.refreshGoal(quietly: false) }
+      }
     }
   }
   func stop() {
@@ -728,16 +728,12 @@ final class SessionRewindPresenter {
       guard let self else { return }
       guard let picker = composer.rewindPicker else { return close() }
       let phase: RewindPickerState.Phase =
-        switch picker.phase {
-        case .loading: .loading
-        case .loaded: .loaded
-        case .failed(let message): .failed(message)
+        if case .failed(let message) = picker.phase { .failed(message) } else {
+          picker.phase == .loading ? .loading : .loaded
         }
       let older: RewindPickerState.Older =
-        switch picker.older {
-        case .loading: .loading
-        case .failed(let message): .failed(message)
-        case .idle: picker.olderCursor == nil ? .none : .available
+        if case .failed(let message) = picker.older { .failed(message) } else {
+          picker.older == .loading ? .loading : (picker.olderCursor == nil ? .none : .available)
         }
       let sheet = RewindPickerSheet(
         state: RewindPickerState(

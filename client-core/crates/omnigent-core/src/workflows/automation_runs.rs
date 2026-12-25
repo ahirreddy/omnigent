@@ -10,16 +10,8 @@ use crate::session_journal::{
 };
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AutomationRunSteps => "The latest plan one automation run wrote within its invocation, with each step's newest status." {
-        pub run_id: String => "The automation run.",
-        pub plan_id: Option<String> => "The plan entry that started the run; `None` on older servers, which take no actions.",
-        pub plan_graph_revision: Option<GraphRevision> => "The graph's id or legacy position; `None` on older servers.",
-        pub is_current: bool => "The plan is its session's current run, so it shows the session's activity and acts.",
-        pub workflow_id: Option<String> => "The saved workflow the plan runs, when it named one.",
-        pub plan_name: Option<String> => "The plan's name.",
-        pub steps: Vec<PlanStep> => "The latest plan's steps.",
-        pub statuses: Vec<JournalEntry> => "Each step's newest status entry.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct AutomationRunSteps { pub run_id: String, pub plan_id: Option<String>, pub plan_graph_revision: Option<GraphRevision>, pub is_current: bool, pub workflow_id: Option<String>, pub plan_name: Option<String>, pub steps: Vec<PlanStep>, pub statuses: Vec<JournalEntry> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct StatusText { pub status: StepStatus, pub text: String }
 }
 
 impl AutomationRunSteps {
@@ -85,13 +77,6 @@ impl AutomationRunSteps {
             descendant_runs_cursor: None,
             descendant_runs_active: false,
         }
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct StatusText => "What a run's agent last wrote about its work: the status and the few words it gave." {
-        pub status: StepStatus => "The status it wrote.",
-        pub text: String => "Its words, e.g. \"Opened 2 PRs\".",
     }
 }
 

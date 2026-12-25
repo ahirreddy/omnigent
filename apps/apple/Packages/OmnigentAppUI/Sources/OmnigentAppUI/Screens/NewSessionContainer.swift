@@ -26,10 +26,7 @@ struct NewSessionContainer: PageAdapter {
   var local: NewSessionLifecycle
   var form: NewSessionForm { local.form }
   var identity: AnyHashable {
-    [
-      AnyHashable(ObjectIdentifier(connection)), AnyHashable(nestedSourceID),
-      AnyHashable(project?.name),
-    ]
+    [ObjectIdentifier(connection), nestedSourceID, project?.name] as [AnyHashable]
   }
   private var draft: String {
     get { local.draft.value }
@@ -69,7 +66,20 @@ struct NewSessionContainer: PageAdapter {
         form.nested = NestedComposer(sourceID: nestedSourceID)
       }
     }
-    page.load("open", key: ObjectIdentifier(creation)) { await begin(creation) }
+    page.load("open", key: ObjectIdentifier(creation)) {
+      guard let nestedSourceID else {
+        if let handed = creation.composerDrafts.removeValue(forKey: "") { draft = handed }
+        if let prompt = form.takeWorkflowLaunch(creation) { draft = prompt }
+        await form.load(creation)
+        if let project { await form.applyProject(project, creation) }
+        return
+      }
+      nestedDrafts?.arrive(nestedSourceID, creation: creation)
+      draft = creation.composerDrafts[nestedSourceID] ?? ""
+      if await form.resumeNested(nestedSourceID, creation) { return }
+      form.nested = NestedComposer(sourceID: nestedSourceID)
+      await form.loadNested(creation)
+    }
     if let nested = form.nested, nested.source == nil {
       let action: (title: String, run: @MainActor () -> Void)? =
         if nested.phase == .sourceUnavailable, let continueInNewSession {
@@ -98,6 +108,20 @@ struct NewSessionContainer: PageAdapter {
       }
     }
     let context = page.context
+    let list = connection.sessionList
+    let importSessions: (@MainActor () -> Void)? =
+      if list.isLoaded, list.sessionsByID.isEmpty {
+        if let openSettingsAt = context.openSettingsAt {
+          {
+            openSettingsAt(
+              .server(url: connection.supervisedServerURL ?? serverURLText, pane: .importSessions))
+          }
+        } else if let url = URL(string: serverURLText)?.appending(path: "settings/import") {
+          { context.openURL(url) }
+        } else {
+          nil
+        }
+      } else { nil }
     page.show(
       NewSessionPage(
         draft: local.draft,
@@ -106,9 +130,8 @@ struct NewSessionContainer: PageAdapter {
           submitWithCommandReturn: local.preferences.value.submitWithCommandReturn),
         actions: actions(creation),
         heading: form.heading(branded: connection.pages?.offered?.branding?.heading),
-        subtitle: form.nested?.subtitle ?? form.workflowSubtitle,
-        importSessions: importSessions(context.openURL, context.openSettingsAt),
-        options: form.options(creation, projects: connection.sessionList.projects),
+        subtitle: form.nested?.subtitle ?? form.workflowSubtitle, importSessions: importSessions,
+        options: form.options(creation, projects: list.projects),
         optionActions: optionActions(creation), isFloating: isFloating,
         workflow: form.workflowControls(clearDraft: { draft = "" }, openWorkflow: openWorkflow)))
     local.handleCompletion(
@@ -166,30 +189,46 @@ struct NewSessionContainer: PageAdapter {
     let (form, allowsCustom) = (form, !form.isSandbox && form.nested == nil)
     let offersConnect = form.nestedChoices(creation)?.offersConnectHost ?? (form.nested == nil)
     let connectHost: (@MainActor () -> Void)? =
-      if offersConnect { { presentHost(creation) } } else { nil }
+      offersConnect ? { @MainActor in presentHost(creation) } : nil
     let createAgent: (@MainActor () -> Void)? =
-      if allowsCustom { { presentAgent(creation) } } else { nil }
-    let importAgentBundleAction: (@MainActor () -> Void)? =
-      if allowsCustom && creation.catalog.value?.agentInstall == true {
-        {
-          if let context = local.page?.context {
-            importAgentBundle(
-              in: context, store: local.customAgents,
-              imported: asyncAction { await form.agentInstalled($0, creation) })
-          }
+      allowsCustom
+      ? { @MainActor in
+        guard let store = local.customAgents else { return }
+        local.page?.present(
+          CreateAgentContainer(
+            store: store, allowsImport: creation.catalog.value?.agentInstall == true,
+            created: { agent in
+              local.page?.dismissSheet()
+              Task { await form.agentInstalled(agent, creation) }
+            },
+            drafted: {
+              local.page?.dismissSheet()
+              form.adoptPendingAgent($0)
+            }, cancel: { local.page?.dismissSheet() }), id: "create-agent",
+          title: "Create Custom Agent", size: CGSize(width: 600, height: 600), onDismiss: {})
+      } : nil
+    let importBundle: (@MainActor () -> Void)? =
+      allowsCustom && creation.catalog.value?.agentInstall == true
+      ? { @MainActor in
+        if let context = local.page?.context {
+          importAgentBundle(
+            in: context, store: local.customAgents,
+            imported: asyncAction { await form.agentInstalled($0, creation) })
         }
-      } else { nil }
+      } : nil
     var extras = ComposerExtraActions(
-      selectHost: { form.chooseHostRow($0.id, creation) }, connectHost: connectHost,
+      selectHost: { form.chooseHostRow($0.id, creation) },
+      connectHost: connectHost,
       selectApprovalMode: {
         form.selection.approvalMode = $0.id == NewSessionForm.inheritMode ? nil : $0.id
       }, togglePlan: form.planToggle(creation), isPlanOn: form.isPlanOn,
-      createAgent: createAgent, importAgentBundle: importAgentBundleAction)
+      createAgent: createAgent, importAgentBundle: importBundle)
     extras.pasteTarget = ComposerPasteTarget(owner: creation) {
       creation.stagePastedFile(filename: $0, mediaType: $1, data: $2, isTextPaste: $3)?.uuidString
     }
-    extras.stagePastedText = { creation.stagePastedText(filename: $0, data: $1) }
-    extras.setSmartRouting = { form.selection.smartRouting = $0 }
+    (extras.stagePastedText, extras.setSmartRouting) = (
+      { creation.stagePastedText(filename: $0, data: $1) }, { form.selection.smartRouting = $0 }
+    )
     if let launch = local.launch {
       extras.attachMention = { launch.addMention($0) }
       extras.setMentionRemoval(launch.removeMention)
@@ -211,7 +250,19 @@ struct NewSessionContainer: PageAdapter {
       repositories: SandboxChoices.repositoryActions(form.sandboxes) { form.sandbox.repos = $0 },
       profiles: SandboxChoices.profileActions(
         form.sandbox.profileProvider(creation.catalog.value), sandboxes: form.sandboxes
-      ) { form.sandbox.profile = $0 }, setUpHarness: { presentSetup(creation) })
+      ) { form.sandbox.profile = $0 },
+      setUpHarness: {
+        guard let harness = form.setupHarness(creation),
+          let store = local.harnessSetup ?? connection.harnessSetup()
+        else { return }
+        local.harnessSetup = store
+        Task { await store.load() }
+        let target = HarnessSetupTarget(harness: harness, hostID: form.selection.hostId)
+        local.page?.present(
+          HarnessSetupContainer(store: store, target: target) { local.page?.dismissSheet() },
+          id: target, title: "Set Up Harness", size: CGSize(width: 640, height: 560),
+          onDismiss: asyncAction { await form.reloadCatalog(creation) })
+      })
     if form.nestedChoices(creation)?.offersConnectHost ?? (form.nested == nil) {
       actions.connectHost = { presentHost(creation) }
     }
@@ -233,20 +284,6 @@ struct NewSessionContainer: PageAdapter {
     }
     return actions
   }
-  private func begin(_ creation: CreationStore) async {
-    guard let nestedSourceID else {
-      if let handed = creation.composerDrafts.removeValue(forKey: "") { draft = handed }
-      if let prompt = form.takeWorkflowLaunch(creation) { draft = prompt }
-      await form.load(creation)
-      if let project { await form.applyProject(project, creation) }
-      return
-    }
-    nestedDrafts?.arrive(nestedSourceID, creation: creation)
-    draft = creation.composerDrafts[nestedSourceID] ?? ""
-    if await form.resumeNested(nestedSourceID, creation) { return }
-    form.nested = NestedComposer(sourceID: nestedSourceID)
-    await form.loadNested(creation)
-  }
   private func finish(_ creation: CreationStore) {
     if let sourceID = form.nested?.sourceID {
       creation.composerDrafts[sourceID] = nil
@@ -254,47 +291,6 @@ struct NewSessionContainer: PageAdapter {
     }
     (form.workflow, draft) = (nil, "")
     local.launch?.clearMentions()
-  }
-  private func importSessions(
-    _ openURL: @escaping @MainActor (URL) -> Void, _ openSettingsAt: OpenSettingsDestinationAction?
-  ) -> (@MainActor () -> Void)? {
-    let list = connection.sessionList
-    guard list.isLoaded, list.sessionsByID.isEmpty else { return nil }
-    if let openSettingsAt {
-      let server = connection.supervisedServerURL ?? serverURLText
-      return { openSettingsAt(.server(url: server, pane: .importSessions)) }
-    }
-    guard let url = URL(string: serverURLText)?.appending(path: "settings/import") else {
-      return nil
-    }
-    return { openURL(url) }
-  }
-  private func presentSetup(_ creation: CreationStore) {
-    guard let harness = form.setupHarness(creation),
-      let store = local.harnessSetup ?? connection.harnessSetup()
-    else { return }
-    local.harnessSetup = store
-    Task { await store.load() }
-    let target = HarnessSetupTarget(harness: harness, hostID: form.selection.hostId)
-    local.page?.present(
-      HarnessSetupContainer(store: store, target: target) { local.page?.dismissSheet() },
-      id: target, title: "Set Up Harness", size: CGSize(width: 640, height: 560),
-      onDismiss: asyncAction { await form.reloadCatalog(creation) })
-  }
-  private func presentAgent(_ creation: CreationStore) {
-    guard let store = local.customAgents else { return }
-    local.page?.present(
-      CreateAgentContainer(
-        store: store, allowsImport: creation.catalog.value?.agentInstall == true,
-        created: { agent in
-          local.page?.dismissSheet()
-          Task { await form.agentInstalled(agent, creation) }
-        },
-        drafted: {
-          local.page?.dismissSheet()
-          form.adoptPendingAgent($0)
-        }, cancel: { local.page?.dismissSheet() }), id: "create-agent",
-      title: "Create Custom Agent", size: CGSize(width: 600, height: 600), onDismiss: {})
   }
   private func presentHost(_ creation: CreationStore) {
     guard let context = local.page?.context else { return }

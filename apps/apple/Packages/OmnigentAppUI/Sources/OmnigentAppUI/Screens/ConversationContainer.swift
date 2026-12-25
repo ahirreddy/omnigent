@@ -129,23 +129,6 @@ struct ConversationContainer: PageContent {
     return next
   }
   func screen(_ screen: ConversationViewState) -> ConversationScreen {
-    ConversationScreen(
-      state: screen, composer: composerState(screen),
-      draft: local.draft(for: conversation.composer), showsInspector: showsInspector,
-      inspectorTab: local.inspectorTab,
-      mode: modeRoute.mode(tabRoutes?.viewChoice, .constant(modeRoute)),
-      fork: NativeValue.bind(forkFlow, \.sheet), actions: routed(forkable(actions)),
-      composerActions: composerActions, extras: extras(sharing: local.shareStore),
-      liveRows: ConversationAdapter.liveRows(conversation, projection: local.rowProjection),
-      updateTerminal: { harnessTerminal.update($0, in: $1) },
-      terminal: { harnessTerminal.makeView(in: $0) })
-  }
-  var showsInspector: NativeValue<Bool> {
-    local.panelRoute.isShown(
-      default: local.panelDefault, isSheet: !AppPlatform.isMac && context.layoutWidth == .compact,
-      .constant(local.panelRoute))
-  }
-  private func composerState(_ screen: ConversationViewState) -> ComposerViewState {
     var composer = ComposerAdapter.state(
       conversation, isStopping: local.isStopping, dismissedError: local.dismissedSendError,
       server: server,
@@ -170,7 +153,20 @@ struct ConversationContainer: PageContent {
       SessionToolsAdapter.setPullRequests(filePanel, label: pullRequest, on: &tray)
       composer.tray = tray
     }
-    return composer
+    return ConversationScreen(
+      state: screen, composer: composer, draft: local.draft(for: conversation.composer),
+      showsInspector: showsInspector, inspectorTab: local.inspectorTab,
+      mode: modeRoute.mode(tabRoutes?.viewChoice, .constant(modeRoute)),
+      fork: NativeValue.bind(forkFlow, \.sheet), actions: routed(forkable(actions)),
+      composerActions: composerActions, extras: extras(sharing: local.shareStore),
+      liveRows: ConversationAdapter.liveRows(conversation, projection: local.rowProjection),
+      updateTerminal: { harnessTerminal.update($0, in: $1) },
+      terminal: { harnessTerminal.makeView(in: $0) })
+  }
+  var showsInspector: NativeValue<Bool> {
+    local.panelRoute.isShown(
+      default: local.panelDefault, isSheet: !AppPlatform.isMac && context.layoutWidth == .compact,
+      .constant(local.panelRoute))
   }
   func makeToolRoutes(
     open: @escaping @MainActor (String) -> Void,
@@ -214,12 +210,14 @@ struct ConversationContainer: PageContent {
     return actions
   }
   var actions: ConversationActions {
-    let (conversation, opener) = (conversation, opener)
+    let (conversation, openURL) = (
+      conversation, openURLAction(with: opener, report: { failures.append($0) })
+    )
     var actions = ConversationActions(
       openSession: openSession,
       openAttachment: {
-        if let url = $0.reference.flatMap(URL.init(string:)) { open(url, with: opener) }
-      }, openURL: { open($0, with: opener) },
+        if let url = $0.reference.flatMap(URL.init(string:)) { openURL(url) }
+      }, openURL: openURL,
       respond: asyncAction { card, response in
         if let original = conversation.decisions.cards.first(where: { $0.id == card.id }) {
           await conversation.decisions.resolve(original, with: response)
@@ -233,26 +231,37 @@ struct ConversationContainer: PageContent {
     )
     if !ComposerAdapter.isReadOnly(conversation) {
       let composer = conversation.composer
-      actions.editSentMessage = { composer.editSentMessage($0.text) }
-      actions.pendingSubmission = { pendingSubmission(for: $0) }
-      actions.viewerID = server?.userId
+      (actions.editSentMessage, actions.pendingSubmission, actions.viewerID) = (
+        { composer.editSentMessage($0.text) }, { pendingSubmission(for: $0) }, server?.userId
+      )
     }
     let link = SidebarAdapter.webURL(server: server, sessionID: conversation.sessionID)
-    actions.messageURL = { Self.messageURL($0, in: link) }
-    actions.retryFailedTurn = { row in
-      guard let recovery = row.activity?.recovery else { return }
-      guard !conversation.isRunning else {
-        failures.append("Wait for the current turn to finish before retrying.")
-        return
+    (actions.messageURL, actions.retryFailedTurn) = (
+      { Self.messageURL($0, in: link) },
+      { row in
+        guard let recovery = row.activity?.recovery else { return }
+        guard !conversation.isRunning else {
+          failures.append("Wait for the current turn to finish before retrying.")
+          return
+        }
+        Task { await conversation.recoverTurn(recovery == .continue ? .continue : .resume) }
       }
-      Task { await conversation.recoverTurn(recovery == .continue ? .continue : .resume) }
-    }
+    )
     return actions
   }
   var composerActions: ComposerActions {
     let (conversation, composer) = (conversation, conversation.composer)
     return ComposerActions(
-      send: { [livenessSheets] in if !holdsSendForResume(livenessSheets) { sendDraft() } },
+      send: { [livenessSheets] in
+        if let header = conversation.header, LivenessAdapter.resumesOnMachine(header),
+          LivenessAdapter.liveness(header, runnerUnavailable: conversation.runnerUnavailable != nil)
+            == .stranded
+        {
+          (livenessSheets.sendsDraftOnResume, livenessSheets.shown) = (true, .resume)
+          return
+        }
+        sendDraft()
+      },
       interrupt: asyncAction {
         local.isStopping = true
         await conversation.interrupt()
@@ -284,8 +293,7 @@ struct ConversationContainer: PageContent {
     let (conversation, newSession, routes) = (conversation, sessionActions.newSession, toolRoutes)
     Task { await SessionToolsAdapter.send(conversation, newSession: newSession, routes: routes) }
   }
-  func addHostMoves(to actions: inout SessionLivenessActions, sheets: SessionLivenessSheets)
-  {
+  func addHostMoves(to actions: inout SessionLivenessActions, sheets: SessionLivenessSheets) {
     actions.sheets = sheets
     guard let header = conversation.header else { return }
     let liveness = LivenessAdapter.liveness(
@@ -314,16 +322,25 @@ struct ConversationContainer: PageContent {
       actions.resume = HostMoveRoute(
         kind: .resume(
           preferredHostID: nil, workspace: workspace?.hasPrefix("/") == true ? workspace : nil),
-        actions: hostMoveActions { await resumeOnHost($0, sheets: sheets) })
+        actions: hostMoveActions { choice in
+          let git =
+            choice.branch.isEmpty
+            ? nil
+            : CreationGit(
+              branchName: choice.branch,
+              baseBranch: choice.baseBranch.isEmpty ? nil : choice.baseBranch,
+              existingWorktree: false)
+          do throws(CoreError) {
+            try await conversation.resume(
+              onHost: choice.hostID, workspace: choice.workspace, git: git)
+          } catch { return .failed(error.message) }
+          if sheets.sendsDraftOnResume {
+            sheets.sendsDraftOnResume = false
+            sendDraft()
+          }
+          return .moved
+        })
     }
-  }
-  private func holdsSendForResume(_ sheets: SessionLivenessSheets) -> Bool {
-    guard let header = conversation.header, LivenessAdapter.resumesOnMachine(header),
-      LivenessAdapter.liveness(header, runnerUnavailable: conversation.runnerUnavailable != nil)
-        == .stranded
-    else { return false }
-    (sheets.sendsDraftOnResume, sheets.shown) = (true, .resume)
-    return true
   }
   private func hostMoveActions(
     offersSandboxes: Bool = false,
@@ -378,24 +395,6 @@ struct ConversationContainer: PageContent {
           + "it came from \u{2014} and try again.\n\(error.message)")
     }
   }
-  private func resumeOnHost(_ choice: HostMoveChoice, sheets: SessionLivenessSheets) async
-    -> HostMoveOutcome
-  {
-    let git =
-      choice.branch.isEmpty
-      ? nil
-      : CreationGit(
-        branchName: choice.branch, baseBranch: choice.baseBranch.isEmpty ? nil : choice.baseBranch,
-        existingWorktree: false)
-    do throws(CoreError) {
-      try await conversation.resume(onHost: choice.hostID, workspace: choice.workspace, git: git)
-    } catch { return .failed(error.message) }
-    if sheets.sendsDraftOnResume {
-      sheets.sendsDraftOnResume = false
-      sendDraft()
-    }
-    return .moved
-  }
   var openSignIn: @MainActor () async -> SignInOutcome {
     let conversation = conversation
     return {
@@ -443,29 +442,30 @@ struct ConversationContainer: PageContent {
         composer: conversation.composer, store: workflows.store, sharing: workflows.sharing,
         blockedReason: { TasksAdapter.blockedReason(conversation) })
     }
-    extras.designRequests = DesignRequestAdapter.actions(designOutbox)
-    let fork = forkSession
-    extras.liveness.fork = fork
+    (extras.designRequests, extras.liveness.fork, extras.dismissQuickAnswer) = (
+      DesignRequestAdapter.actions(designOutbox), forkSession,
+      ComposerAdapter.dismissQuickAnswer(conversation)
+    )
     if !conversation.isClosed, !conversation.isOffline, let header = conversation.header,
       !header.isPlaceholder, header.settings?.closed != true, header.readOnly,
       (header.permissionLevel ?? 1) >= 1
     {
-      extras.forkToContinue = fork
+      extras.forkToContinue = extras.liveness.fork
     }
     addHostMoves(to: &extras.liveness, sheets: livenessSheets)
     let (signInOpener, serverURL) = (signInOpener, server?.baseUrl)
-    extras.dismissQuickAnswer = ComposerAdapter.dismissQuickAnswer(conversation)
     extras.shellHint = {
       conversation.composer.shellInput(
         text: $0, permissionLevel: conversation.header?.permissionLevel)
     }
-    let openSettings: (@MainActor (ServerSettingsPane) -> Void)? =
-      if let open = openSettingsAt { { open(.server(url: serverURL, pane: $0)) } } else { nil }
-    let openHarness: (@MainActor (HarnessSettingsFocus) -> Void)? =
-      if let open = openSettingsAt { { open(.harness(url: serverURL, focus: $0)) } } else { nil }
     extras.mcp = ComposerAdapter.mcpActions(
       conversation.composer.mcp, signIn: { await signInOpener.open($0) },
-      openSettings: openSettings, openHarness: openHarness)
+      openSettings: openSettingsAt.map { open in
+        { @MainActor pane in open(.server(url: serverURL, pane: pane)) }
+      },
+      openHarness: openSettingsAt.map { open in
+        { @MainActor focus in open(.harness(url: serverURL, focus: focus)) }
+      })
     return extras
   }
   private var harnessTerminal: ConversationHarnessTerminal {
@@ -501,10 +501,9 @@ extension ConversationContainer {
   }
   func keptTerminalSplit(isRegularWidth: Bool) -> TerminalSplitPanes? {
     guard offersTerminalSplit, isRegularWidth, let terminals, isSessionOwner else { return nil }
-    switch terminals.terminals.harness {
-    case .notTerminalFirst, .ready: return nil
-    case .startingUp, .unavailable: break
-    }
+    let harness = terminals.terminals.harness
+    if case .notTerminalFirst = harness { return nil }
+    if case .ready = harness { return nil }
     let panes = terminalSplits.panes(of: conversation.sessionID)
     let listed = Set(terminals.terminals.rows.map(\.terminal.id))
     let shells = panes.state?.layout.keys.compactMap(\.shellID) ?? []
@@ -637,23 +636,14 @@ extension ConversationContainer {
     return state
   }
   func workspaceSlots(routes: SessionToolsAdapter.Routes) -> WorkspaceSlots {
-    let adapter = AgentTreePanelHost(conversation: conversation, open: routes.openSession)
-    let agents =
-      workspaceViews.agents.map {
-        adapter.update($0, in: context)
-        return $0
-      } ?? adapter.makeView(in: context)
+    let agents = AgentTreePanelHost(conversation: conversation, open: routes.openSession).mount(
+      in: workspaceViews.agents, context: context)
     workspaceViews.agents = agents
+    let sandbox = PullRequestSandbox.of(conversation.header)
     let fileSandbox: WorkspaceListSandbox =
       if let launch = SandboxAdapter.launchNote(conversation.header?.sandboxLaunch) {
         launch.standing == .progress ? .starting : .available
-      } else {
-        switch PullRequestSandbox.of(conversation.header) {
-        case .awake: .available
-        case .asleep: .asleep
-        case .starting: .starting
-        }
-      }
+      } else { sandbox == .awake ? .available : sandbox == .asleep ? .asleep : .starting }
     let (tasks, conversation, summary, workflows, focus) = (
       tasks, conversation, summary, workflows, transcriptFocus
     )
@@ -748,8 +738,9 @@ extension ConversationContainer {
       TasksAdapter.preview(tasks: tasks, conversation: conversation, summary: summary)
     }
     if let panel = tabRoutes?.windowPanel {
-      extras.showPanelTab = panel.show
-      extras.togglePanel = { [route = panel.chrome.panel] in route.isShown.toggle() }
+      (extras.showPanelTab, extras.togglePanel) = (
+        panel.show, { [route = panel.chrome.panel] in route.isShown.toggle() }
+      )
     }
     return extras
   }
@@ -810,9 +801,6 @@ extension ConversationContainer {
     }
     return actions
   }
-  private func open(_ url: URL, with opener: ExternalURLOpener) {
-    openURLAction(with: opener, report: { failures.append($0) })(url)
-  }
   func openURLAction(
     with opener: ExternalURLOpener? = nil, report: @escaping @MainActor (String) -> Void
   ) -> @MainActor (URL) -> Void {
@@ -853,34 +841,29 @@ final class ConversationDialogs {
     _ chat: ConversationContainer, kept: SessionChromeState? = nil, in context: NativeViewContext
   ) {
     let (failures, sessionID) = (kept?.failures ?? chat.failureList, chat.conversation.sessionID)
-    exports.start {
-      kept.map(\.export) ?? chat.export
-    } deliver: { document in
-      guard let document else { return }
-      if let kept { kept.export = nil } else { chat.export = nil }
-      document.save("\(sessionID).jsonl", in: context) {
-        TranscriptExport.finished($0) { failures.messages.append($0) }
-      }
-    }
-    alerts.bind {
-      failures.messages
-    } update: { [weak self] _ in
-      self?.present(failures, in: context)
-    }
+    exports.start(
+      { kept.map(\.export) ?? chat.export },
+      deliver: { document in
+        guard let document else { return }
+        if let kept { kept.export = nil } else { chat.export = nil }
+        document.save("\(sessionID).jsonl", in: context) {
+          TranscriptExport.finished($0) { failures.messages.append($0) }
+        }
+      })
+    alerts.bind(
+      { failures.messages },
+      update: { [weak self] _ in
+        guard let self, !presenting, !failures.messages.isEmpty else { return }
+        let shown = failures.messages
+        presenting = context.acknowledge(
+          "Something Went Wrong", message: shown.joined(separator: "\n")
+        ) { [weak self] in
+          self?.presenting = false
+          if failures.messages.starts(with: shown) { failures.messages.removeFirst(shown.count) }
+        }
+      })
   }
-  private func present(_ failures: ConversationFailures, in context: NativeViewContext) {
-    guard !presenting, !failures.messages.isEmpty else { return }
-    let shown = failures.messages
-    presenting = context.acknowledge("Something Went Wrong", message: shown.joined(separator: "\n"))
-    { [weak self] in
-      self?.presenting = false
-      if failures.messages.starts(with: shown) { failures.messages.removeFirst(shown.count) }
-    }
-  }
-  func stop() {
-    alerts.cancel()
-    exports.cancel()
-  }
+  func stop() { for observer in [alerts, exports] { observer.cancel() } }
 }
 final class ConversationRead<Key: Equatable> {
   private var key: Key?
@@ -975,52 +958,50 @@ final class ConversationPanelEffects {
     store = chat.conversation
     let choice = kept?.panelChoice ?? NativeValue.bind(chat.local.panelRoute, \.choice)
     reader.update(chat: chat, kept: kept)
-    workspaces.bind {
-      chat.showsWorkspaceFiles
-    } update: { [weak self] showsFiles in
-      guard let self else { return }
-      let workspace = showsFiles ? chat.workspace : nil
-      defaults.update(
-        workspace: kept == nil ? workspace : chat.workspace, choice: choice,
-        defaults: chat.context.settingsDefaults)
-      if workspace !== watchedWorkspace {
-        fileChanges.cancel()
-        fileRefresh.stop()
-        (previousRevision, watchedWorkspace) = (nil, workspace)
-      }
-      if let workspace {
-        fileChanges.bind(chat.changedFilesRevision) { [weak self] value in
-          guard let self else { return }
-          defer { previousRevision = value }
-          if let previousRevision, previousRevision != value {
-            fileRefresh.update(value) { _ in await workspace.changedFilesInvalidated() }
+    workspaces.bind(
+      { chat.showsWorkspaceFiles },
+      update: { [weak self] showsFiles in
+        guard let self else { return }
+        let workspace = showsFiles ? chat.workspace : nil
+        defaults.update(
+          workspace: kept == nil ? workspace : chat.workspace, choice: choice,
+          defaults: chat.context.settingsDefaults)
+        if workspace !== watchedWorkspace {
+          fileChanges.cancel()
+          fileRefresh.stop()
+          (previousRevision, watchedWorkspace) = (nil, workspace)
+        }
+        if let workspace {
+          fileChanges.bind(chat.changedFilesRevision) { [weak self] value in
+            guard let self else { return }
+            defer { previousRevision = value }
+            if let previousRevision, previousRevision != value {
+              fileRefresh.update(value) { _ in await workspace.changedFilesInvalidated() }
+            }
           }
         }
-      }
-    }
+      })
     browser.update(chat.panel.map(ObjectIdentifier.init)) { _ in
       if let kept, kept.shareStore == nil { kept.shareStore = chat.makeShareStore?() }
       await chat.panel?.loadBrowserTarget()
     }
-    turns.bind {
-      chat.conversation.isRunning
-    } update: { [weak self] running in
-      guard let self else { return }
-      if wasRunning, !running {
-        if chat.showsWorkspaceFiles { Task { await chat.panel?.refreshPullRequestsIfShown() } }
-        Task { await chat.panel?.loadBrowserTarget() }
-      }
-      wasRunning = running
-    }
+    turns.bind(
+      { chat.conversation.isRunning },
+      update: { [weak self] running in
+        guard let self else { return }
+        if wasRunning, !running {
+          if chat.showsWorkspaceFiles { Task { await chat.panel?.refreshPullRequestsIfShown() } }
+          Task { await chat.panel?.loadBrowserTarget() }
+        }
+        wasRunning = running
+      })
   }
   func stop() {
     reader.stop()
-    fileChanges.cancel()
     fileRefresh.stop()
     defaults.stop()
-    workspaces.cancel()
     browser.stop()
-    turns.cancel()
+    for observer in [fileChanges, workspaces, turns] { observer.cancel() }
     (previousRevision, watchedWorkspace, wasRunning, store) = (nil, nil, false, nil)
   }
 }
@@ -1074,9 +1055,7 @@ nonisolated struct StoredComposerPreferences: Equatable {
       case "sidechat.open": openSideChat?("", false)
       case "sidechat.ask": openSideChat?("What does a side chat see?", true)
       default:
-        if let tab = InspectorTab(rawValue: String(hook.dropFirst("panel.".count))) {
-          showPanel(tab)
-        }
+        if let tab = hook.strippingPrefix("panel.").flatMap(InspectorTab.init) { showPanel(tab) }
       }
     }
   }

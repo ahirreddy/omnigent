@@ -8,12 +8,7 @@ use crate::macros::{enum_table, pub_enums};
 use crate::session_attention::{AttentionState, SessionAttention};
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SessionFilter => "Which sessions a list shows." {
-        #[default] All => "Every session that is not archived.",
-        Running => "Working ([`AttentionState::Working`]), not archived.",
-        NeedsResponse => "Needs you ([`AttentionState::NeedsYou`]), archived or not.",
-        Archived => "Archived.",
-    }
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SessionFilter { #[default] All, Running, NeedsResponse, Archived }
 }
 
 enum_table! {
@@ -117,8 +112,8 @@ pub(crate) fn matches(session: &SessionSummary, query: &str, filter: SessionFilt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::sessions::test_support::wire;
-    use crate::client::sessions::{SummaryStatus, decode_list_row};
+    use crate::client::sessions::{SummaryStatus, decode_list_row, test_support::wire};
+    use crate::testing::{eqs, for_cases};
     use serde_json::{Value, json};
     fn session(id: &str, title: &str, preview: &str, updated_at: i64) -> SessionSummary {
         let mut s = SessionSummary::new(id, title, preview);
@@ -132,15 +127,13 @@ mod tests {
     #[test]
     fn search_folding_pins_children_and_tiebreak() {
         let mut child = session("child", "Research", "", 1);
-        let cfg = child.configuration.get_or_insert_with(Default::default);
-        cfg.parent_id = Some("parent".into());
+        child
+            .configuration
+            .get_or_insert_with(Default::default)
+            .parent_id = Some("parent".into());
         for f in SessionFilter::ALL {
             assert_eq!(matching(std::slice::from_ref(&child), "", f), []);
         }
-        assert_eq!(
-            fold("ÀÇÈÌÑÒÙÝŠŽ àçèìñòùýšž Straße"),
-            "aceinouysz aceinouysz straße"
-        );
         let mut pin = session("pin", "Café design", "Review", 1);
         (pin.workspace, pin.agent_name, pin.is_pinned) =
             ("Omni / iOS".into(), "Codex".into(), true);
@@ -149,46 +142,37 @@ mod tests {
             session("new", "Build", "Fix keyboard", 3),
             pin,
         ];
-        assert_eq!(
-            ids(&matching(&rows, "", SessionFilter::All)),
-            ["pin", "new", "old"]
-        );
-        for q in [" café ", "iOS", "Codex", "review", "cafe"] {
-            assert_eq!(ids(&matching(&rows, q, SessionFilter::All)), ["pin"], "{q}");
-        }
-        assert_eq!(
-            ids(&matching(&rows, "keyboard", SessionFilter::All)),
-            ["new"]
-        );
-        assert_eq!(matching(&rows, "unmatched", SessionFilter::All), []);
         let tied: Vec<_> = ["z", "a", "b"]
             .into_iter()
             .map(|id| session(id, id, "", 10))
             .collect();
-        assert_eq!(
-            ids(&matching(&tied, "", SessionFilter::All)),
-            ["a", "b", "z"]
-        );
+        eqs! {
+            fold("ÀÇÈÌÑÒÙÝŠŽ àçèìñòùýšž Straße") => "aceinouysz aceinouysz straße";
+            ids(&matching(&rows, "", SessionFilter::All)) => ["pin", "new", "old"];
+            ids(&matching(&rows, "keyboard", SessionFilter::All)) => ["new"];
+            matching(&rows, "unmatched", SessionFilter::All) => [];
+            ids(&matching(&tied, "", SessionFilter::All)) => ["a", "b", "z"];
+        }
+        for q in [" café ", "iOS", "Codex", "review", "cafe"] {
+            assert_eq!(ids(&matching(&rows, q, SessionFilter::All)), ["pin"], "{q}");
+        }
     }
 
     #[test]
     fn filters_archived_decisions_and_list_rows() {
         use SessionFilter as F;
         let mut archived = session("archive", "Waiting", "", 0);
-        archived.status = SummaryStatus::NeedsResponse;
-        (archived.pending_requests, archived.is_archived) = (1, true);
+        (
+            archived.status,
+            archived.pending_requests,
+            archived.is_archived,
+        ) = (SummaryStatus::NeedsResponse, 1, true);
         let mut running = session("running", "Busy", "", 0);
         running.status = SummaryStatus::Running;
         let pair = [archived, running];
-        for (f, want) in [
-            (F::All, "running"),
-            (F::Running, "running"),
-            (F::NeedsResponse, "archive"),
-            (F::Archived, "archive"),
-        ] {
+        for_cases! { (f, want) in { (F::All, "running"); (F::Running, "running"); (F::NeedsResponse, "archive"); (F::Archived, "archive"); } {
             assert_eq!(ids(&matching(&pair, "", f)), [want]);
-        }
-        assert_eq!(F::ALL.map(F::title)[2], "Needs you");
+        } }
         let row = |v: Value| {
             decode_list_row(wire(&v, true))
                 .unwrap()
@@ -203,7 +187,6 @@ mod tests {
             ),
             row(json!({"id": "done", "created_at": 4, "background_work_running": false})),
         ];
-        assert_eq!(ids(&matching(&rows, "", F::Running)), ["shell", "turn"]);
-        assert_eq!(ids(&matching(&rows, "", F::NeedsResponse)), ["prompt"]);
+        eqs! { F::ALL.map(F::title)[2] => "Needs you"; ids(&matching(&rows, "", F::Running)) => ["shell", "turn"]; ids(&matching(&rows, "", F::NeedsResponse)) => ["prompt"]; }
     }
 }

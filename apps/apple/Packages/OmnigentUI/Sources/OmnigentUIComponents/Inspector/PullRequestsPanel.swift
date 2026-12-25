@@ -9,7 +9,6 @@ import UniformTypeIdentifiers
 #else
   public import UIKit
 #endif
-
 /// The Pull Requests tab showing linked pull requests or the opened detail view.
 public struct PullRequestsPanel {
   let state: PullRequestsPanelState
@@ -342,13 +341,10 @@ final class LinkedPullRequestFace: NativeLayoutView {
       return result
     }
   }
-  private let stack = prCol(spacing: Theme.Spacing.extraSmall)
-  private let title = NativeLabel(lines: 2)
-  private let metadata = NativeLabel(lines: 0)
-  private let detail = NativeLabel(lines: 0)
+  private let (stack, title) = (prCol(spacing: Theme.Spacing.extraSmall), NativeLabel(lines: 2))
+  private let (metadata, detail) = (NativeLabel(lines: 0), NativeLabel(lines: 0))
   private let badges = NativeLabel(lines: 0)
-  private var request: PullRequestSummary?
-  private var badgeValues: [LinkedPullRequestBadge] = []
+  private var (request, badgeValues): (PullRequestSummary?, [LinkedPullRequestBadge]) = (nil, [])
   private var currentStyle: Appearance?
   private(set) var spoken = ""
   private(set) var hints = ""
@@ -448,8 +444,7 @@ final class LinkedPullRequestListView: NativeLayoutView {
 }
 private final class LinkedRequestRowView: InspectorMeasuredRow {
   private static let menuSide: CGFloat = platformValue(mac: 26, ios: 44)
-  let face = LinkedPullRequestFace()
-  let primary = ContentButton(frame: .zero)
+  let (face, primary) = (LinkedPullRequestFace(), ContentButton(frame: .zero))
   let more = NativeMenuButton()
   private let rowStack = prRow(insets: .init(Theme.Spacing.small), alignment: .start)
   private var open: (() -> Void)?
@@ -481,11 +476,6 @@ private final class LinkedRequestRowView: InspectorMeasuredRow {
       help: [item.url, face.hints].filter { !$0.isEmpty }.joined(separator: "\n"))
     more.identify("pr-actions-\(item.id)", label: "Actions for \(item.numberLabel)")
     invalidateMeasurement()
-  }
-  func measure(width: CGFloat) {
-    guard width > 0 else { return }
-    setMeasuredHeight(preferredSize(in: .init(width: width)).height)
-    requestLayout()
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let size = rowStack.preferredSize(in: limit)
@@ -622,8 +612,6 @@ private final class RequestDescriptionEditor: NativeSlot {
     content = prCol([tools, field, preview, error, buttons])
     enableFileDrop()
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   private static func text(_ draft: NativeValue<PullRequestDescriptionDraft?>) -> NativeValue<
     String
   > {
@@ -858,8 +846,7 @@ public final class PullRequestMarkdownField: NativeLayoutView {
   public let editor: ContentField
   private var text: NativeValue<String>
   private var ctx: NativeViewContext
-  private let column = NativeStack(spacing: 3)
-  private let suggestions = NativeStack(spacing: 3)
+  private let (column, suggestions) = (NativeStack(spacing: 3), NativeStack(spacing: 3))
   private var selection: NSRange?
   private(set) var lastSelection: NSRange?
   private var (pending, request): (Task<Void, Never>?, Request?) = (nil, nil)
@@ -889,9 +876,6 @@ public final class PullRequestMarkdownField: NativeLayoutView {
       self?.search()
     }
   }
-  /// The field requires a draft binding and cannot be loaded from an archive.
-  @available(*, unavailable)
-  public required init?(coder: NSCoder) { nil }
   isolated deinit { pending?.cancel() }
   /// Rebinds the draft and refreshes completions for the current pull request.
   public func update(text: NativeValue<String>, in context: NativeViewContext) {

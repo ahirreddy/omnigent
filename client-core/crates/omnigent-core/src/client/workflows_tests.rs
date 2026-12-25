@@ -1,11 +1,9 @@
 //! Workflow calls: pagination, draft/clone/delete, plan fallback, run messages, and grants.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
-use super::super::SessionError::{HttpStatus, InvalidInput, MessageDenied};
-use super::super::test_support::{RouteTransport, connected, json_str, path_of, query_value, run};
+use super::super::test_support::prelude::*;
 use crate::session_journal::PlanStep;
-use crate::testing::{chk, eqs};
 use crate::workflows::proposal::DescriptionWrite;
+use SessionError::{HttpStatus, InvalidInput, MessageDenied};
 const ID: &str = "0123456789abcdef0123456789abcdef";
 const SESSION: &str = "fedcba9876543210fedcba9876543210";
 fn workflow(name: &str) -> String {
@@ -16,7 +14,7 @@ fn workflow(name: &str) -> String {
 
 #[test]
 fn run_messages_journal_and_paginated_reads() {
-    let core = connected(RouteTransport::local());
+    let core = core_local();
     let api = core.transport();
     let rid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     api.queue_ok(
@@ -91,7 +89,7 @@ fn run_messages_journal_and_paginated_reads() {
 
 #[test]
 fn draft_clone_delete_plan_patches_and_grants() {
-    let core = connected(RouteTransport::local());
+    let core = core_local();
     let api = core.transport();
     let path = format!("/v1/workflows/{ID}");
     api.ok(&path, workflow("Triage")).queue(

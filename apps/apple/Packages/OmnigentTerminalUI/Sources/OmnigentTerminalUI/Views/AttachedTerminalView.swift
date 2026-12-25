@@ -18,11 +18,7 @@ private func makeTerminalActionButton(
 }
 
 final class AttachedTerminalView: NativeLayoutView {
-  private enum NoticeSlot {
-    case readOnly
-    case consent
-    case error
-  }
+  private enum NoticeSlot { case readOnly, consent, error }
   private weak var controller: TerminalSurfaceController?
   private let links = TerminalLinkHandler()
   private var notices: [NoticeSlot: TerminalNoticeBanner] = [:]
@@ -70,15 +66,13 @@ final class AttachedTerminalView: NativeLayoutView {
   func unmount() {
     links.unbind(from: controller)
     if let surface = controller?.view, surface.parentView === self { surface.removeFromSuperview() }
-    controller = nil
     status?.show(.idle, wasAttached: false, retry: {})
     finder?.detach()
     for view in notices.values { view.removeFromSuperview() }
     notices.removeAll()
     finder?.removeFromSuperview()
     status?.removeFromSuperview()
-    finder = nil
-    status = nil
+    (controller, finder, status) = (nil, nil, nil)
   }
   override func arrange(in rect: CGRect) {
     guard let surface = controller?.view, surface.parentView === self else { return }
@@ -121,7 +115,6 @@ final class AttachedTerminalView: NativeLayoutView {
     view.enableButtons(enabled)
     insert(view, below: status)
     notices[slot] = view
-    requestLayout()
   }
   private func showFind(_ controller: TerminalSurfaceController, enabled: Bool) {
     guard controller.search != nil else {
@@ -171,9 +164,7 @@ final class AttachedTerminalView: NativeLayoutView {
       view.isRetryEnabled = enabled
       view.show(controller.state, wasAttached: controller.wasAttached) { [weak self] in
         guard let self, let ctl = self.controller, ctl.view.parentView === self else { return }
-        if case .reconnecting = ctl.state {
-          ctl.connection?.foreground()
-        } else {
+        if case .reconnecting = ctl.state { ctl.connection?.foreground() } else {
           ctl.connection?.start()
         }
       }
@@ -193,16 +184,14 @@ final class TerminalNoticeBanner: NativeBlurSurface {
   private let label = NativeLabel(font: .preferredFont(forTextStyle: .callout), lines: 3)
   private var buttons: [NativeButton] = []
   init(kind: Kind, controller: TerminalSurfaceController) {
-    self.kind = kind
-    self.controller = controller
+    (self.kind, self.controller) = (kind, controller)
     super.init(style: .popover, cornerRadius: 10)
     contentView.addSubview(icon)
     contentView.addSubview(label)
     switch kind {
     case .readOnly:
       icon.show(symbol: "eye", pointSize: 13)
-      label.value = String(localized: "Read-only")
-      label.font = .preferredFont(forTextStyle: .caption1)
+      (label.value, label.font) = (String(localized: "Read-only"), .preferredFont(forTextStyle: .caption1))
       label.configureAccessibility(label: String(localized: "Read-only terminal"))
     case .clipboard(let req):
       icon.show(symbol: "doc.on.clipboard", pointSize: 13)
@@ -213,30 +202,22 @@ final class TerminalNoticeBanner: NativeBlurSurface {
       icon.show(symbol: "exclamationmark.triangle.fill", pointSize: 13, tintColor: .systemOrange)
       label.value = msg
       addAction("Dismiss") { [weak self] in
-        if self?.isMounted == true, self?.controller?.lastError == msg {
-          self?.controller?.clearError()
-        }
+        if self?.isMounted == true, self?.controller?.lastError == msg { self?.controller?.clearError() }
       }
     }
   }
   private var isMounted: Bool {
-    guard let page = parentView, let surface = controller?.view else { return false }
-    return surface.parentView === page
+    parentView.flatMap { page in controller?.view.parentView === page } ?? false
   }
   private func handleClipboard(_ id: PendingClipboardWrite.ID, _ accept: Bool) {
     guard isMounted, controller?.pendingClipboard?.id == id else { return }
-    if accept {
-      controller?.acceptPendingClipboard()
-    } else {
-      controller?.declinePendingClipboard()
-    }
+    if accept { controller?.acceptPendingClipboard() } else { controller?.declinePendingClipboard() }
   }
   private func addAction(
     _ title: LocalizedStringResource, prominent: Bool = false,
     perform: @escaping @MainActor () -> Void
   ) {
-    let button = makeTerminalActionButton(
-      String(localized: title), prominent: prominent, perform: perform)
+    let button = makeTerminalActionButton(String(localized: title), prominent: prominent, perform: perform)
     buttons.append(button)
     contentView.addSubview(button)
   }
@@ -252,9 +233,9 @@ final class TerminalNoticeBanner: NativeBlurSurface {
   }
   private func arrange(width available: CGFloat, place: Bool) -> CGSize {
     let badge = kind == .readOnly
-    let inset: CGFloat = badge ? 6 : 10
-    let gap: CGFloat = 6
-    let glyph: CGFloat = 14
+    let (inset, gap, glyph, vPad): (CGFloat, CGFloat, CGFloat, CGFloat) = (
+      badge ? 6 : 10, 6, 14, badge ? 3 : 8
+    )
     let width = badge ? min(available, 2 * inset + glyph + gap + label.lineWidth) : available
     let inner = max(0, width - 2 * inset)
     let sizes = buttons.map { $0.contentSizeThatFits() }
@@ -265,7 +246,6 @@ final class TerminalNoticeBanner: NativeBlurSurface {
     let textH = min(label.height(for: textW), 3 * ceil(label.font?.lineHeight ?? 16))
     let btnsH = sizes.map(\.height).max() ?? 0
     let rowH = max(glyph, textH, wrap ? 0 : btnsH)
-    let vPad: CGFloat = badge ? 3 : 8
     if place {
       let rtl = isLayoutRightToLeft
       func set(_ view: NativeView, _ lead: CGFloat, _ top: CGFloat, _ size: CGSize) {
@@ -273,8 +253,7 @@ final class TerminalNoticeBanner: NativeBlurSurface {
           x: rtl ? width - lead - size.width : lead, y: top, width: size.width, height: size.height)
       }
       set(icon, inset, vPad + (rowH - glyph) / 2, CGSize(width: glyph, height: glyph))
-      let labelSize = CGSize(width: textW, height: textH)
-      set(label, inset + glyph + gap, vPad + (rowH - textH) / 2, labelSize)
+      set(label, inset + glyph + gap, vPad + (rowH - textH) / 2, CGSize(width: textW, height: textH))
       var btnX = max(inset, width - inset - actions)
       for (button, size) in zip(buttons, sizes) {
         set(button, btnX, wrap ? vPad + rowH + gap : vPad + (rowH - size.height) / 2, size)
@@ -287,24 +266,23 @@ final class TerminalNoticeBanner: NativeBlurSurface {
 
 final class TerminalStatusOverlay: NativeLayoutView {
   private enum Presentation: Equatable {
-    case quiet
-    case connecting
+    case quiet, connecting
     case reconnecting(wasAttached: Bool)
     case card(TerminalStatusCard)
     init(_ state: TerminalConnectionState, wasAttached: Bool) {
-      switch state {
-      case .idle, .attached: self = .quiet
-      case .connecting: self = .connecting
-      case .reconnecting: self = .reconnecting(wasAttached: wasAttached)
-      case .closed, .failed: self = TerminalStatusCard(state).map(Self.card) ?? .quiet
-      }
+      self =
+        switch state {
+        case .idle, .attached: .quiet
+        case .connecting: .connecting
+        case .reconnecting: .reconnecting(wasAttached: wasAttached)
+        case .closed, .failed: TerminalStatusCard(state).map(Self.card) ?? .quiet
+        }
     }
   }
   private var presentation = Presentation.quiet
   private var grace: Task<Void, Never>?
   private var panel: NativeBlurSurface?
-  private var atBottom = false
-  private var isCard = false
+  private var (atBottom, isCard) = (false, false)
   private var retryAction: (() -> Void)?
   private weak var retryButton: NativeButton?
   var isRetryEnabled = true {
@@ -331,16 +309,15 @@ final class TerminalStatusOverlay: NativeLayoutView {
     let maxW = max(0, min(360, rect.width - 16))
     let width = isCard ? maxW : min(maxW, panel.contentSizeThatFits(width: nil).width)
     let height = panel.contentSizeThatFits(width: width).height
-    let top =
-      atBottom
-      ? max(rect.minY, rect.maxY - height - 12) : floor(rect.minY + (rect.height - height) / 2)
-    let left = floor(rect.minX + (rect.width - width) / 2)
-    panel.place(x: left, y: top, width: width, height: height)
+    panel.place(
+      x: floor(rect.minX + (rect.width - width) / 2),
+      y: atBottom
+        ? max(rect.minY, rect.maxY - height - 12) : floor(rect.minY + (rect.height - height) / 2),
+      width: width, height: height)
   }
   #if os(macOS)
     override func hitTest(_ point: NSPoint) -> NSView? {
-      guard let hit = super.hitTest(point), hit is NSButton else { return nil }
-      return hit
+      if let hit = super.hitTest(point), hit is NSButton { hit } else { nil }
     }
   #else
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -350,33 +327,34 @@ final class TerminalStatusOverlay: NativeLayoutView {
   #endif
   private func updatePresentation() {
     grace?.cancel()
-    grace = nil
     panel?.removeFromSuperview()
-    panel = nil
-    retryButton = nil
+    (grace, panel, retryButton) = (nil, nil, nil)
     switch presentation {
     case .quiet: break
     case .connecting:
-      let stack = NativeStack(
-        .vertical, spacing: 8, insets: .init(14), alignment: .center,
-        views: [NativeSpinner(size: .regular), NativeLabel(String(localized: "Connecting…"))])
-      install(stack: stack, radius: 12)
+      install(
+        stack: NativeStack(
+          .vertical, spacing: 8, insets: .init(14), alignment: .center,
+          views: [NativeSpinner(size: .regular), NativeLabel(String(localized: "Connecting…"))]),
+        radius: 12)
     case .reconnecting(wasAttached: false): showReconnect()
     case .reconnecting(wasAttached: true):
       guard isAttachedToWindow else { return }
       grace = Task { [weak self] in
-        do { try await Task.sleep(for: HostReconnectNotice.gracePeriod) } catch { return }
-        self?.showReconnect()
+        if (try? await Task.sleep(for: HostReconnectNotice.gracePeriod)) != nil {
+          self?.showReconnect()
+        }
       }
     case .card(let card): showCard(card)
     }
   }
   private func showReconnect() {
-    let label = NativeLabel(
-      String(localized: "Reconnecting to the host…"), font: .preferredFont(forTextStyle: .callout))
     let stack = NativeStack(.horizontal, spacing: 8, insets: .init(8), alignment: .center)
     stack.append(NativeSpinner(size: .small))
-    stack.append(label, share: 1)
+    stack.append(
+      NativeLabel(
+        String(localized: "Reconnecting to the host…"), font: .preferredFont(forTextStyle: .callout)),
+      share: 1)
     stack.append(makeRetryButton(String(localized: "Retry"), prominent: false))
     install(stack: stack, radius: 18, atBottom: true)
   }
@@ -393,9 +371,9 @@ final class TerminalStatusOverlay: NativeLayoutView {
       views.append(
         makeRetryButton(String(localized: "Reattach"), id: "terminal-reattach", prominent: true))
     }
-    let stack = NativeStack(
-      .vertical, spacing: 10, insets: .init(20), alignment: .center, views: views)
-    install(stack: stack, radius: 14, isCard: true)
+    install(
+      stack: NativeStack(.vertical, spacing: 10, insets: .init(20), alignment: .center, views: views),
+      radius: 14, isCard: true)
   }
   private func install(
     stack: NativeStack, radius: CGFloat, atBottom: Bool = false, isCard: Bool = false
@@ -407,9 +385,7 @@ final class TerminalStatusOverlay: NativeLayoutView {
     #else
       backdrop.identify(cardID)
     #endif
-    self.atBottom = atBottom
-    self.isCard = isCard
-    panel = backdrop
+    (self.atBottom, self.isCard, panel) = (atBottom, isCard, backdrop)
     addSubview(backdrop)
     requestLayout()
   }
@@ -433,9 +409,10 @@ final class TerminalFindBar: NativeBlurSurface {
   private let count = NativeLabel(
     font: .monospacedDigit(size: NativeFont.preferredFont(forTextStyle: .caption1).pointSize),
     secondary: true, lines: 1)
-  private let previous = iconButton("Previous match", "chevron.up")
-  private let next = iconButton("Next match", "chevron.down")
-  private let close = iconButton("Close find", "xmark")
+  private let (previous, next, close) = (
+    iconButton("Previous match", "chevron.up"), iconButton("Next match", "chevron.down"),
+    iconButton("Close find", "xmark")
+  )
   private let controls = NativeStack(
     .horizontal, spacing: 6, insets: .init(horizontal: 10, vertical: 6), alignment: .center)
   private weak var controller: TerminalSurfaceController?
@@ -458,8 +435,7 @@ final class TerminalFindBar: NativeBlurSurface {
         RunLoop.main.perform { [weak self, weak window] in
           MainActor.assumeIsolated {
             guard let self, let window, unsafe self.window === window,
-              self.controller?.search != nil, !self.isHiddenOrHasHiddenAncestor,
-              self.field.isEnabled
+              self.controller?.search != nil, !self.isHiddenOrHasHiddenAncestor, self.field.isEnabled
             else { return }
             self.field.focus()
           }
@@ -470,12 +446,10 @@ final class TerminalFindBar: NativeBlurSurface {
   func detach() { controller = nil }
   func apply(_ controller: TerminalSurfaceController, enabled: Bool) {
     controls.applyLayoutDirection(isLayoutRightToLeft ? .rightToLeft : .leftToRight)
-    self.controller = controller
-    field.value = controller.search?.needle ?? ""
+    (self.controller, field.value) = (controller, controller.search?.needle ?? "")
     let label = controller.search?.matchText
     let changed = count.value != (label ?? "") || count.isHidden != (label == nil)
-    count.value = label ?? ""
-    count.isHidden = label == nil
+    (count.value, count.isHidden) = (label ?? "", label == nil)
     if changed { controls.invalidateMeasurement() }
     if field.isEnabled != enabled { field.isEnabled = enabled }
     for button in [previous, next, close] where button.isEnabled != enabled {

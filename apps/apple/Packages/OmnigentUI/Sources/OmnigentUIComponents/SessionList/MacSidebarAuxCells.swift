@@ -8,15 +8,12 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 final class SidebarHiddenBadgeView: NativeLayoutView {
   let activity = SidebarActivityView()
   private let observation = SidebarHiddenActivity()
-  private var key: String?
-  private var pendingHidden: SidebarHiddenMarker?
+  private var (key, pendingHidden): (String?, SidebarHiddenMarker?) = (nil, nil)
   private var environment = NativeViewContext()
   var onMarkerChange: ((SidebarMarker?) -> Void)?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(activity)
@@ -25,7 +22,6 @@ final class SidebarHiddenBadgeView: NativeLayoutView {
       if attached { self?.observe() } else { self?.observation.cancel() }
     }
   }
-
   func show(key: String, hidden: SidebarHiddenMarker?, in environment: NativeViewContext) {
     if self.key != key {
       observation.cancel()
@@ -34,17 +30,13 @@ final class SidebarHiddenBadgeView: NativeLayoutView {
     (self.key, self.environment, pendingHidden) = (key, environment, hidden)
     if isAttachedToWindow { observe() } else if hidden == nil { render(nil) }
   }
-
   func startIfNeeded() { observation.startIfNeeded() }
-
   func clear() {
     observation.cancel()
     (key, pendingHidden) = (nil, nil)
     render(nil)
   }
-
   private func observe() { observation.show(pendingHidden) { [weak self] in self?.render($0) } }
-
   private func render(_ marker: SidebarMarker?) {
     if let marker { activity.show(marker, in: environment, help: marker.defaultHelp) }
     isHidden = marker == nil
@@ -54,22 +46,18 @@ final class SidebarHiddenBadgeView: NativeLayoutView {
     onMarkerChange?(marker)
     invalidateMeasurement()
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     isHidden ? .zero : activity.idealSize
   }
   override func arrange(in rect: CGRect) { activity.place(in: rect) }
 }
-
 final class SidebarMoreView: NativeLayoutView {
   let button = ContentButton(frame: .zero)
-  private let name = NativeLabel("", lines: 1)
-  private let activity = SidebarActivityView()
+  private let (name, activity) = (NativeLabel("", lines: 1), SidebarActivityView())
   private var source: SidebarProjectMore?
   private var environment = NativeViewContext()
   private var marker: SidebarMarker?
   var horizontalInset: CGFloat = SidebarBoxMetrics.contentInset
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     #if os(macOS)
@@ -89,7 +77,6 @@ final class SidebarMoreView: NativeLayoutView {
       setAccessibleElements([button])
     #endif
   }
-
   func show(
     _ next: SidebarProjectMore, environment: NativeViewContext, fontSize: CGFloat? = nil,
     resetMarker: Bool
@@ -108,7 +95,6 @@ final class SidebarMoreView: NativeLayoutView {
     button.identify("project-show-more-\(next.projectID)")
     showMarker(marker)
   }
-
   func showMarker(_ next: SidebarMarker?) {
     guard let source else { return }
     marker = next
@@ -122,9 +108,10 @@ final class SidebarMoreView: NativeLayoutView {
       id: "project-show-more-\(source.projectID)", label: label, role: .button)
     invalidateMeasurement()
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let (mark, nameSize) = (activity.isHidden ? .zero : activity.idealSize, name.contentSizeThatFits())
+    let (mark, nameSize) = (
+      activity.isHidden ? .zero : activity.idealSize, name.contentSizeThatFits()
+    )
     let width =
       2 * horizontalInset + SessionFamilyMetrics.folderNoteIndent + ceil(nameSize.width) + 4
       + mark.width
@@ -132,14 +119,14 @@ final class SidebarMoreView: NativeLayoutView {
       width: limit.width ?? width,
       height: max(Theme.Control.sidebarRow, ceil(nameSize.height), mark.height))
   }
-
   override func arrange(in rect: CGRect) {
     let (trailing, rtl) = (horizontalInset, environment.layoutDirection == .rightToLeft)
     let leading = trailing + SessionFamilyMetrics.folderNoteIndent
     let mark = activity.isHidden ? CGSize.zero : activity.idealSize
     name.align(rtl ? .right : .left)
     let slot = rect.horizontalSlot(
-      leading, width: max(0, rect.width - leading - trailing - mark.width - (mark.width > 0 ? 4 : 0)),
+      leading,
+      width: max(0, rect.width - leading - trailing - mark.width - (mark.width > 0 ? 4 : 0)),
       height: ceil(name.contentSizeThatFits().height), rtl: rtl)
     #if os(macOS)
       name.frame = name.frame(forAlignmentRect: slot)
@@ -151,13 +138,10 @@ final class SidebarMoreView: NativeLayoutView {
         rect.width - trailing - mark.width, width: mark.width, height: mark.height, rtl: rtl))
     button.place(in: rect)
   }
-
   @objc private func loadMore() { if button.isEnabled { source?.more() } }
 }
-
 final class SidebarPagingView: NativeLayoutView {
-  private let search = ContentButton(frame: .zero)
-  private let more = ContentButton(frame: .zero)
+  private let (search, more) = (ContentButton(frame: .zero), ContentButton(frame: .zero))
   #if os(macOS)
     private let spinner = NativeSpinner(size: .small, spinning: false)
   #endif
@@ -175,7 +159,6 @@ final class SidebarPagingView: NativeLayoutView {
   private var rendered: Appearance?
   private var commands = SidebarPagingCommands()
   private let paging = SidebarPagingTracker()
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     #if os(macOS)
@@ -209,11 +192,9 @@ final class SidebarPagingView: NativeLayoutView {
     more.bindSelfAction(#selector(loadMore), press: true)
     configureAccessibility(isElement: false)
   }
-
-  @discardableResult
-  func show(_ next: SidebarPagingCommands, environment: NativeViewContext, fontSize: CGFloat? = nil)
-    -> Bool
-  {
+  @discardableResult func show(
+    _ next: SidebarPagingCommands, environment: NativeViewContext, fontSize: CGFloat? = nil
+  ) -> Bool {
     let previous = commands.nextPage
     commands = next
     let transitioned = paging.transition(from: previous, to: next.nextPage)
@@ -231,8 +212,9 @@ final class SidebarPagingView: NativeLayoutView {
       environment.isEnabled && page?.isLoading == false
     )
     let searchTitle = String(localized: "Search all sessions", locale: appearance.locale)
-    let moreTitle =
-      page.map { $0.isLoading ? String(localized: "Loading…", locale: appearance.locale) : $0.title }
+    let moreTitle = page.map {
+      $0.isLoading ? String(localized: "Loading…", locale: appearance.locale) : $0.title
+    }
     if let page {
       more.configureAccessibility(
         id: "sidebar-load-more", label: page.accessibilityLabel, value: page.accessibilityValue)
@@ -258,17 +240,14 @@ final class SidebarPagingView: NativeLayoutView {
     invalidateMeasurement()
     return true
   }
-
   func triggerAutoLoad(isReady: @escaping @MainActor () -> Bool) {
     paging.triggerAutoLoad(
       for: commands.nextPage, isReady: isReady, latest: { [weak self] in self?.commands.nextPage })
   }
-
   func reset(clearState: Bool = false) {
     paging.reset()
     if clearState { (commands, rendered) = (SidebarPagingCommands(), nil) }
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     #if os(macOS)
       let height =
@@ -285,7 +264,6 @@ final class SidebarPagingView: NativeLayoutView {
       return CGSize(width: width, height: row(search) + row(more) + 2 * Theme.Spacing.extraSmall)
     #endif
   }
-
   override func arrange(in rect: CGRect) {
     let inset = Theme.Spacing.medium
     let span = max(0, rect.width - 2 * inset)
@@ -295,8 +273,8 @@ final class SidebarPagingView: NativeLayoutView {
       let searchWidth = min(span, search.intrinsicContentSize.width)
       search.place(
         x: rtl ? rect.maxX - inset - searchWidth : rect.minX + inset,
-        y: rect.minY + (more.isHidden ? (rect.height - searchHeight) / 2 : 0),
-        width: searchWidth, height: searchHeight)
+        y: rect.minY + (more.isHidden ? (rect.height - searchHeight) / 2 : 0), width: searchWidth,
+        height: searchHeight)
       more.place(
         x: rect.minX + inset, y: rect.minY + searchHeight, width: span,
         height: max(0, rect.height - searchHeight))
@@ -313,27 +291,24 @@ final class SidebarPagingView: NativeLayoutView {
       search.place(x: rect.minX + inset, y: top, width: span, height: searchHeight)
       more.place(
         x: rect.minX + inset, y: top + searchHeight, width: span,
-        height: more.isHidden ? 0 : max(0, rect.maxY - Theme.Spacing.extraSmall - top - searchHeight))
+        height: more.isHidden
+          ? 0 : max(0, rect.maxY - Theme.Spacing.extraSmall - top - searchHeight))
     #endif
   }
-
   @objc private func runSearch() { if search.isEnabled { commands.search?() } }
   @objc private func loadMore() { if more.isEnabled { paging.loadManually(commands.nextPage) } }
 }
-
 #if os(macOS)
   final class MacSidebarMoreCell: NSTableCellView {
     private let moreView = SidebarMoreView(frame: .zero)
     private var observation = MacSidebarProjectActivity()
     private var source: SidebarProjectMore?
     override var isFlipped: Bool { true }
-
     static func reusing(in table: NSTableView) -> MacSidebarMoreCell {
       let cell: MacSidebarMoreCell = table.reuseCell("sidebar-project-more")
       if let table = table as? MacSidebarListView { cell.observation = table.projectActivity }
       return cell
     }
-
     override init(frame: NSRect) {
       super.init(frame: frame)
       addSubview(moreView)
@@ -341,7 +316,6 @@ final class SidebarPagingView: NativeLayoutView {
       setAccessibleElements([moreView.button])
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
     func show(_ next: SidebarProjectMore, environment: NativeViewContext, fontSize: CGFloat) {
       let changed = source?.projectID != next.projectID
       if changed { observation.end(source?.projectID, in: self) }
@@ -349,24 +323,20 @@ final class SidebarPagingView: NativeLayoutView {
       moreView.show(next, environment: environment, fontSize: fontSize, resetMarker: changed)
       if unsafe window != nil { observe() }
     }
-
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       if unsafe window == nil { observation.end(source?.projectID, in: self) } else { observe() }
     }
-
     private func observe() {
       observation.show(source?.marker, projectID: source?.projectID, in: self) { [weak self] in
         self?.moreView.showMarker($0)
       }
     }
-
     override func layout() {
       super.layout()
       observation.startIfNeeded(source?.projectID, in: self)
       moreView.frame = bounds
     }
-
     override func draw(_ dirtyRect: NSRect) {
       super.draw(dirtyRect)
       if let context = NSGraphicsContext.current?.cgContext {
@@ -374,7 +344,6 @@ final class SidebarPagingView: NativeLayoutView {
       }
     }
   }
-
   final class MacSidebarNoticeCell: NSTableCellView {
     enum Notice: Equatable {
       case noProjects, noSessions, loadingSessions
@@ -387,23 +356,18 @@ final class SidebarPagingView: NativeLayoutView {
       let direction: InterfaceDirection
     }
     private let label = NativeLabel("", secondary: true, lines: 1)
-    private var draft: NativeIcon?
-    private var highlight: MacSidebarRowHighlight?
-    private var rendered: Appearance?
-    private var progress: NativeSpinner?
+    private var (draft, highlight): (NativeIcon?, MacSidebarRowHighlight?) = (nil, nil)
+    private var (rendered, progress): (Appearance?, NativeSpinner?) = (nil, nil)
     override var isFlipped: Bool { true }
-
     static func reusing(in table: NSTableView) -> MacSidebarNoticeCell {
       table.reuseCell("sidebar-notice")
     }
-
     override init(frame frameRect: NSRect) {
       super.init(frame: frameRect)
       addSubview(label)
       configureAccessibility(isElement: false)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
     func show(_ notice: Notice, environment: NativeViewContext, fontSize: CGFloat) {
       let next = Appearance(
         notice: notice, fontSize: fontSize, bold: environment.legibilityWeight == .bold,
@@ -456,7 +420,6 @@ final class SidebarPagingView: NativeLayoutView {
       invalidateIntrinsicContentSize()
       (needsLayout, needsDisplay) = (true, true)
     }
-
     override var intrinsicContentSize: NSSize {
       let height =
         rendered?.notice == .loadingSessions
@@ -464,7 +427,6 @@ final class SidebarPagingView: NativeLayoutView {
       return NSSize(
         width: NSView.noIntrinsicMetric, height: max(Theme.Control.sidebarRow, height ?? 0))
     }
-
     override func layout() {
       super.layout()
       guard let rendered else { return }
@@ -488,7 +450,6 @@ final class SidebarPagingView: NativeLayoutView {
           height: ceil(label.intrinsicContentSize.height), rtl: rtl)
       }
     }
-
     override func draw(_ dirtyRect: NSRect) {
       super.draw(dirtyRect)
       guard let rendered, rendered.notice != .noProjects,
@@ -502,7 +463,6 @@ final class SidebarPagingView: NativeLayoutView {
       }
     }
   }
-
   final class MacSidebarPagingCell: NSTableCellView {
     private let pagingView = SidebarPagingView(frame: .zero)
     override var isFlipped: Bool { true }
@@ -512,26 +472,22 @@ final class SidebarPagingView: NativeLayoutView {
     static func reusing(in table: NSTableView) -> MacSidebarPagingCell {
       table.reuseCell("sidebar-paging")
     }
-
     override init(frame: NSRect) {
       super.init(frame: frame)
       addSubview(pagingView)
       configureAccessibility(isElement: false)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
     func show(_ next: SidebarPagingCommands, environment: NativeViewContext, fontSize: CGFloat) {
       if pagingView.show(next, environment: environment, fontSize: fontSize) {
         invalidateIntrinsicContentSize()
         (needsLayout, needsDisplay) = (true, true)
       }
     }
-
     override func layout() {
       super.layout()
       pagingView.frame = bounds
     }
-
     override func viewWillDraw() {
       super.viewWillDraw()
       guard !visibleRect.isEmpty else { return }
@@ -540,7 +496,6 @@ final class SidebarPagingView: NativeLayoutView {
         return unsafe window != nil && !visibleRect.isEmpty
       }
     }
-
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       if unsafe window == nil { pagingView.reset() }
@@ -550,7 +505,6 @@ final class SidebarPagingView: NativeLayoutView {
       pagingView.reset(clearState: true)
     }
   }
-
   struct MacSidebarPlaceholder {
     enum Message: Equatable {
       case pagesFailure(String)
@@ -561,12 +515,10 @@ final class SidebarPagingView: NativeLayoutView {
     }
     let message: Message
     var action: (@MainActor () -> Void)?
-
     init(failure: String, retry: (@MainActor () -> Void)?) {
       message = .pagesFailure(failure)
       action = retry
     }
-
     init?(
       _ empty: SidebarEmptyState.Content, setQuickFilter: (@MainActor (SessionFilter?) -> Void)?
     ) {
@@ -581,7 +533,6 @@ final class SidebarPagingView: NativeLayoutView {
       }
     }
   }
-
   final class MacSidebarPlaceholderCell: NSTableCellView {
     private struct Appearance: Equatable {
       let message: MacSidebarPlaceholder.Message
@@ -592,18 +543,14 @@ final class SidebarPagingView: NativeLayoutView {
       let size: InterfaceTextSize
       let weight: InterfaceTextWeight?
     }
-    private let icon = NativeIcon()
-    private let title = NSTextField(wrappingLabelWithString: "")
-    private let detail = NSTextField(wrappingLabelWithString: "")
-    private let button = NSButton()
+    private let (icon, title) = (NativeIcon(), NSTextField(wrappingLabelWithString: ""))
+    private let (detail, button) = (NSTextField(wrappingLabelWithString: ""), NSButton())
     private let spinner = NativeSpinner(size: .regular, spinning: false)
     private var rendered: Appearance?
     private var action: (@MainActor () -> Void)?
-
     static func reusing(in table: NSTableView) -> MacSidebarPlaceholderCell {
       table.reuseCell("sidebar-placeholder")
     }
-
     override init(frame: NSRect) {
       super.init(frame: frame)
       setContentHuggingPriority(.defaultHigh, for: .vertical)
@@ -613,9 +560,9 @@ final class SidebarPagingView: NativeLayoutView {
       for view in [icon, title, detail, button, spinner] as [NSView] { addSubview(view) }
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
-    @discardableResult
-    func show(_ source: MacSidebarPlaceholder, environment: NativeViewContext) -> Bool {
+    @discardableResult func show(_ source: MacSidebarPlaceholder, environment: NativeViewContext)
+      -> Bool
+    {
       action = source.action
       let next = Appearance(
         message: source.message, hasAction: action != nil, enabled: environment.isEnabled,
@@ -625,13 +572,13 @@ final class SidebarPagingView: NativeLayoutView {
       rendered = next
       userInterfaceLayoutDirection = next.rtl ? .rightToLeft : .leftToRight
       (
-        button.userInterfaceLayoutDirection, button.isEnabled, button.isHidden,
-        title.textColor, title.maximumNumberOfLines, title.alignment,
-        icon.isHidden, detail.isHidden, spinner.isHidden, toolTip
+        button.userInterfaceLayoutDirection, button.isEnabled, button.isHidden, title.textColor,
+        title.maximumNumberOfLines, title.alignment, icon.isHidden, detail.isHidden,
+        spinner.isHidden, toolTip
       ) = (
         userInterfaceLayoutDirection, next.enabled && next.hasAction, !next.hasAction,
-        .secondaryLabelColor, 0, next.rtl ? .right : .left,
-        true, true, next.message != .loading, nil
+        .secondaryLabelColor, 0, next.rtl ? .right : .left, true, true, next.message != .loading,
+        nil
       )
       title.setAccessibilityElement(spinner.isHidden)
       setAccessibilityIdentifier("")
@@ -644,7 +591,6 @@ final class SidebarPagingView: NativeLayoutView {
       needsLayout = true
       return bounds.height != intrinsicContentSize.height
     }
-
     private func configure(_ next: Appearance, in environment: NativeViewContext) {
       switch next.message {
       case .pagesFailure(let failure):
@@ -653,19 +599,21 @@ final class SidebarPagingView: NativeLayoutView {
           failure, false, SidebarNavigationItem.pagesFailureText, environment.font(.caption1), 2
         )
         icon.show(symbol: "exclamationmark.circle", pointSize: environment.font(.body).pointSize)
-        (button.isBordered, button.contentTintColor, button.controlSize, button.font, button.title) =
-          (
-            true, nil, .small, .systemFont(ofSize: NSFont.systemFontSize(for: .small)),
-            String(localized: "Retry", locale: next.locale)
-          )
+        (
+          button.isBordered, button.contentTintColor, button.controlSize, button.font, button.title
+        ) = (
+          true, nil, .small, .systemFont(ofSize: NSFont.systemFontSize(for: .small)),
+          String(localized: "Retry", locale: next.locale)
+        )
         button.identify("sidebar-pages-retry")
       case .filteredOut(let text):
         (title.stringValue, title.font) = (text, environment.font(.callout))
-        (button.isBordered, button.contentTintColor, button.controlSize, button.font, button.title) =
-          (
-            false, .linkColor, .regular, title.font,
-            String(localized: "Show All Sessions", locale: next.locale)
-          )
+        (
+          button.isBordered, button.contentTintColor, button.controlSize, button.font, button.title
+        ) = (
+          false, .linkColor, .regular, title.font,
+          String(localized: "Show All Sessions", locale: next.locale)
+        )
         button.identify("sidebar-clear-filter")
       case .loading:
         (title.stringValue, title.font) = (
@@ -690,7 +638,6 @@ final class SidebarPagingView: NativeLayoutView {
           pointSize: environment.font(.largeTitle).pointSize * 1.5)
       }
     }
-
     override func prepareForReuse() {
       super.prepareForReuse()
       action = nil
@@ -710,7 +657,6 @@ final class SidebarPagingView: NativeLayoutView {
       super.layout()
       _ = measure(place: true)
     }
-
     private func measure(place: Bool) -> CGFloat {
       guard let rendered else { return Theme.Control.sidebarRow }
       let (gap, inset, width) = (
@@ -752,11 +698,14 @@ final class SidebarPagingView: NativeLayoutView {
       case .loading:
         let (text, spin) = (labelSize(title, width), spinner.intrinsicContentSize)
         let top = spin.height + Theme.Spacing.extraSmall
-        put(spinner, inset + (min(width, title.intrinsicContentSize.width) - spin.width) / 2, 0, spin)
+        put(
+          spinner, inset + (min(width, title.intrinsicContentSize.width) - spin.width) / 2, 0, spin)
         put(title, inset, top, text)
         return top + text.height
       case .noMatches, .empty:
-        let (text, hint) = (labelSize(title, width), detail.isHidden ? .zero : labelSize(detail, width))
+        let (text, hint) = (
+          labelSize(title, width), detail.isHidden ? .zero : labelSize(detail, width)
+        )
         let total = image.height + gap + text.height + (detail.isHidden ? 0 : gap + hint.height)
         let height = max(detail.isHidden ? 150 : 173, total + 2 * inset)
         let top = (height - total) / 2

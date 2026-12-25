@@ -4,9 +4,9 @@ const PREVIEW_SOURCE_MAX_CHARS: usize = 2000;
 const PLACEHOLDER: char = '\u{E000}';
 const BLOCK_SEPARATOR: &str = " \u{00B7} ";
 
-struct Block {
-    text: String,
-    inline: bool,
+crate::macros::pub_structs! {
+    struct Block { text: String, inline: bool }
+    struct Span { before: fn(char) -> bool, delimiters: &'static [&'static str], first: fn(char) -> bool, last: fn(char) -> bool, after: fn(Option<char>) -> bool }
 }
 
 /// Markdown as plain text on one line, for a preview that cuts it short.
@@ -237,19 +237,14 @@ fn inline_plain_text(source: &str) -> String {
         codes.push(text.get(code).unwrap_or_default().to_vec());
         Some((end, placeholder))
     });
-    let rules: [InlineRule; 8] = [
-        image,
-        link,
-        reference_link,
-        autolink,
-        strong,
-        emphasis,
-        strikethrough,
-        escape,
-    ];
+    let rules: [InlineRule; 4] = [image, link, reference_link, autolink];
     for rule in rules {
         text = replace_all(&text, rule);
     }
+    for span in SPANS {
+        text = replace_all(&text, |t, at| span.at(t, at));
+    }
+    text = replace_all(&text, escape);
     restore_code(&text, &codes)
 }
 
@@ -405,14 +400,6 @@ fn autolink(text: &[char], at: usize) -> Option<(usize, Vec<char>)> {
     Some((at + 2 + end, shown.to_vec()))
 }
 
-struct Span {
-    before: fn(char) -> bool,
-    delimiters: &'static [&'static str],
-    first: fn(char) -> bool,
-    last: fn(char) -> bool,
-    after: fn(Option<char>) -> bool,
-}
-
 impl Span {
     fn at(&self, text: &[char], at: usize) -> Option<(usize, Vec<char>)> {
         for (before, open) in starts(text, at, self.before) {
@@ -449,38 +436,11 @@ const fn opens_word(before: char) -> bool {
     before != '\\' && before != '*' && before != '_' && !is_word(before)
 }
 
-fn strong(text: &[char], at: usize) -> Option<(usize, Vec<char>)> {
-    Span {
-        before: opens_word,
-        delimiters: &["**", "__"],
-        first: |c| !c.is_whitespace(),
-        last: |c| !c.is_whitespace(),
-        after: ends_word,
-    }
-    .at(text, at)
-}
-
-fn emphasis(text: &[char], at: usize) -> Option<(usize, Vec<char>)> {
-    Span {
-        before: opens_word,
-        delimiters: &["*", "_"],
-        first: |c| !c.is_whitespace() && c != '*' && c != '_',
-        last: |c| !c.is_whitespace() && c != '\\',
-        after: ends_word,
-    }
-    .at(text, at)
-}
-
-fn strikethrough(text: &[char], at: usize) -> Option<(usize, Vec<char>)> {
-    Span {
-        before: |c| c != '\\' && c != '~',
-        delimiters: &["~~"],
-        first: |c| !c.is_whitespace(),
-        last: |c| !c.is_whitespace(),
-        after: |next| next != Some('~'),
-    }
-    .at(text, at)
-}
+const SPANS: [Span; 3] = crate::macros::table! {
+    Span { before: opens_word, delimiters: &["**", "__"], first: |c| !c.is_whitespace(), last: |c| !c.is_whitespace(), after: ends_word },
+    Span { before: opens_word, delimiters: &["*", "_"], first: |c| !c.is_whitespace() && c != '*' && c != '_', last: |c| !c.is_whitespace() && c != '\\', after: ends_word },
+    Span { before: |c| c != '\\' && c != '~', delimiters: &["~~"], first: |c| !c.is_whitespace(), last: |c| !c.is_whitespace(), after: |next| next != Some('~') },
+};
 
 fn escape(text: &[char], at: usize) -> Option<(usize, Vec<char>)> {
     if text.get(at) != Some(&'\\') {

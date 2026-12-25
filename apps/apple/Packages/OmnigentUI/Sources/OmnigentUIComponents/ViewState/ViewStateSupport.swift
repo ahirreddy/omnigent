@@ -161,8 +161,7 @@ nonisolated extension DecisionResponse {
     case .approveDirectories: "Approved for these directories"
     case .approveRemembering: "Approved and remembered"
     case .approveCommandPolicy: "Approved with the command policy"
-    case .approvePersist(let mode):
-      mode == .always ? "Always allowed" : "Approved for this session"
+    case .approvePersist(let mode): mode == .always ? "Always allowed" : "Approved for this session"
     case .approveSuggestions: "Approved with the suggested permissions"
     case .approvePlanMode(.auto): "Plan approved \u{00B7} auto mode"
     case .approvePlanMode(.acceptEdits): "Plan approved \u{00B7} edits accepted"
@@ -334,9 +333,8 @@ public struct UsageActions {
   /// Format a USD cost value.
   public var formatCost: @MainActor (Double) -> String
   /// Creates Usage actions.
-  public init(
-    formatCost: @escaping @MainActor (Double) -> String = { formatCostUsd(costUsd: $0) }
-  ) { self.formatCost = formatCost }
+  public init(formatCost: @escaping @MainActor (Double) -> String = { formatCostUsd(costUsd: $0) })
+  { self.formatCost = formatCost }
 }
 /// The `/mcp` panel state over a started session's composer.
 nonisolated public struct McpServersPanelState: Hashable, Sendable {
@@ -345,9 +343,7 @@ nonisolated public struct McpServersPanelState: Hashable, Sendable {
     case failed, connecting, needsSignIn, unavailable, connected, idle
   }
   /// Visual tone for a status line.
-  public enum Tone: Hashable, Sendable {
-    case secondary, warning, failure
-  }
+  public enum Tone: Hashable, Sendable { case secondary, warning, failure }
   /// Button action offered on a server row.
   public enum Action: Hashable, Sendable {
     case signIn(URL)
@@ -478,8 +474,7 @@ nonisolated extension OmnigentCoreFFI.Activity {
   public func detail(_ id: String) -> String? { details.first { $0.id == id }?.text }
 }
 /// Copy-on-write transcript or activity row backed by ``OmnigentCoreFFI/Row``.
-@dynamicMemberLookup
-nonisolated public struct Row: Hashable, Sendable, Identifiable {
+@dynamicMemberLookup nonisolated public struct Row: Hashable, Sendable, Identifiable {
   /// The core transcript row record.
   public var core: OmnigentCoreFFI.Row {
     get { record.fields.core }
@@ -540,19 +535,18 @@ nonisolated public struct Row: Hashable, Sendable, Identifiable {
     activity: Activity? = nil, attachments: [Attachment] = [], callId: String? = nil,
     responseId: String? = nil, interrupted: Bool = false, author: String? = nil,
     agent: String? = nil, isEphemeral: Bool = false, isActivityOnly: Bool = false,
-    createdAt: Date? = nil, originSessionId: String? = nil,
-    questionReplies: [QuestionReply] = [], startupDelivery: StartupDelivery? = nil
+    createdAt: Date? = nil, originSessionId: String? = nil, questionReplies: [QuestionReply] = [],
+    startupDelivery: StartupDelivery? = nil
   ) {
     record = Record(
       Fields(
         core: OmnigentCoreFFI.Row(
           id: id, role: role, text: text, isStreaming: isStreaming, activity: activity,
           attachments: attachments, callId: callId, responseId: responseId,
-          interrupted: interrupted, author: author, agent: agent,
-          createdAt: createdAt?.unixSeconds, isEphemeral: isEphemeral,
-          isActivityOnly: isActivityOnly, originSessionId: originSessionId,
-          questionReplies: questionReplies, startupDelivery: startupDelivery),
-        createdAt: createdAt, awaitingAgentSince: nil))
+          interrupted: interrupted, author: author, agent: agent, createdAt: createdAt?.unixSeconds,
+          isEphemeral: isEphemeral, isActivityOnly: isActivityOnly,
+          originSessionId: originSessionId, questionReplies: questionReplies,
+          startupDelivery: startupDelivery), createdAt: createdAt, awaitingAgentSince: nil))
   }
   private var record: Record
   private struct Fields: Hashable, Sendable {
@@ -582,7 +576,6 @@ nonisolated public enum PromptRunState: Hashable, Sendable {
   case submitted
   case queued
   case running
-
   /// Localized short status label.
   public func title(locale: Locale = .current) -> String {
     switch self {
@@ -591,7 +584,6 @@ nonisolated public enum PromptRunState: Hashable, Sendable {
     case .running: String(localized: "Running", locale: locale)
     }
   }
-
   /// SF Symbol for this prompt state.
   public var symbol: String {
     switch self {
@@ -600,7 +592,6 @@ nonisolated public enum PromptRunState: Hashable, Sendable {
     case .running: "play.fill"
     }
   }
-
   /// Theme accent color for this prompt state.
   public var color: ThemeColor {
     switch self {
@@ -610,7 +601,6 @@ nonisolated public enum PromptRunState: Hashable, Sendable {
     }
   }
 }
-
 /// Transcript facts needed by the session status line without observing streamed deltas.
 nonisolated public struct TranscriptStatus: Hashable, Sendable {
   /// Whether there are no transcript rows yet.
@@ -656,8 +646,7 @@ public struct LiveTranscriptRows {
     read: @escaping @MainActor () -> (rows: [Row], revision: UInt64)
   ) { (self.history, self.read) = (history, read) }
   /// Applies live paging state to `state` when supplied.
-  @MainActor
-  public func applyingHistory(to state: ConversationViewState) -> ConversationViewState {
+  @MainActor public func applyingHistory(to state: ConversationViewState) -> ConversationViewState {
     guard let history = history?() else { return state }
     var state = state
     (state.hasMoreHistory, state.isLoadingHistory) = (history.hasMore, history.isLoading)

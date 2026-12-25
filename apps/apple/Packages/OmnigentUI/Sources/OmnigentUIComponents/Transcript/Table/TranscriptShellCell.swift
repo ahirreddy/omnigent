@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import Observation
 import OmnigentCoreFFI
 import OmnigentPlatform
 
@@ -13,7 +12,6 @@ import OmnigentPlatform
   typealias TranscriptCollectionShellView = TranscriptShellCell
   typealias TranscriptShellHeader = TranscriptCollectionShellHeader
 #endif
-
 private struct ShellHeaderColors {
   let iconTint: NativeColor
   let statusTint: NativeColor
@@ -35,8 +33,21 @@ private struct ShellHeaderColors {
       in: values)
     stateLabel = presentation.failureCount == nil ? String(localized: state.label) : ""
   }
+  static func accessibilitySummary(
+    prefix: String, state: String, duration: String?, added: String?, removed: String?
+  ) -> String {
+    [prefix, state, duration, added, removed].compactMap { $0 }.filter { !$0.isEmpty }.joined(
+      separator: ", ")
+  }
 }
-
+extension TranscriptNativeCellView {
+  fileprivate func shellFlashFrame(for header: NativeView) -> CGRect {
+    CGRect(
+      x: header.frame.minX, y: 0, width: header.frame.width,
+      height: max(0, idealHeight - Theme.Spacing.row)
+    ).insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
+  }
+}
 final class TranscriptShellCell: TranscriptNativeCellView, TranscriptFlashRow {
   let style: TranscriptNativeTextStyle
   private let disclosures: TranscriptDisclosures
@@ -49,16 +60,10 @@ final class TranscriptShellCell: TranscriptNativeCellView, TranscriptFlashRow {
   private var nativeDetails: TranscriptToolDetails?
   private let clock = TranscriptSecondClock()
   var kind: TranscriptTableCellKind? { .native(.tools) }
-  var flashFrame: CGRect {
-    CGRect(
-      x: header.frame.minX, y: 0, width: header.frame.width,
-      height: max(0, idealHeight - Theme.Spacing.row)
-    ).insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
-  }
+  var flashFrame: CGRect { shellFlashFrame(for: header) }
   #if os(iOS)
-    private let details = TranscriptCollectionHostedContent()
+    private let details = TranscriptHostedContent()
   #endif
-
   init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures, grouped: Bool = false)
   {
     (self.style, self.disclosures, self.grouped) = (style, disclosures, grouped)
@@ -68,7 +73,6 @@ final class TranscriptShellCell: TranscriptNativeCellView, TranscriptFlashRow {
     installCopyMenu()
     addSubview(header)
   }
-
   required init?(coder: NSCoder) { nil }
   func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
     if let entry = row.toolExecution {
@@ -161,7 +165,6 @@ final class TranscriptShellCell: TranscriptNativeCellView, TranscriptFlashRow {
     clock.update(running: running, immediate: true) { [weak self] in self?.updateTime() }
   }
 }
-
 extension TranscriptTableRow {
   nonisolated var toolMember: TranscriptToolMember? {
     guard case .segment(let segment) = content else { return nil }
@@ -184,7 +187,6 @@ extension TranscriptTableRow {
     }
   }
 }
-
 nonisolated enum TranscriptToolMember {
   case execution(ToolEntry)
   case outbound(ToolEntry, OutboundSessionMessage)
@@ -210,15 +212,17 @@ nonisolated enum TranscriptToolMember {
     }
   }
 }
-
 extension TranscriptNativeTextStyle {
   func toolCardMetrics(width: CGFloat, grouped: Bool) -> TranscriptTableTextMetrics {
     var result = metrics(width: width)
     if grouped { (result.columnX, result.columnWidth) = (0, width) }
     return result
   }
+  func shellCodeFont(size: CGFloat) -> NativeFont {
+    let code = style?.code ?? MessageCodeFont()
+    return code.font(size: size, weight: code.isHeavier ? .medium : .regular)
+  }
 }
-
 struct TranscriptShellPresentation {
   let title: ToolTitle
   let symbol: String
@@ -255,7 +259,6 @@ struct TranscriptShellPresentation {
     )
   }
 }
-
 extension ToolEntry {
   func executionTime(at now: Date) -> String? {
     ToolExecutionTime.duration(of: self, now: now).map(ToolExecutionTime.label)
@@ -263,7 +266,6 @@ extension ToolEntry {
   var inputToCopy: String? { call.map { $0.activity?.summary ?? "" } }
   var outputToCopy: String? { result.map { $0.activity?.detail("output") ?? $0.text } }
 }
-
 final class TranscriptToolSummaryCell: TranscriptNativeCellView, TranscriptFlashRow {
   var kind: TranscriptTableCellKind? { .toolSummary }
   let style: TranscriptNativeTextStyle
@@ -278,13 +280,7 @@ final class TranscriptToolSummaryCell: TranscriptNativeCellView, TranscriptFlash
   private var expanded = false
   private var styleSerial = -1
   private let clock = TranscriptSecondClock()
-  var flashFrame: CGRect {
-    CGRect(
-      x: header.frame.minX, y: 0, width: header.frame.width,
-      height: max(0, idealHeight - Theme.Spacing.row)
-    ).insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
-  }
-
+  var flashFrame: CGRect { shellFlashFrame(for: header) }
   init(
     style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures, inWorkedFold: Bool = false
   ) {
@@ -366,7 +362,6 @@ final class TranscriptToolSummaryCell: TranscriptNativeCellView, TranscriptFlash
   }
   override func attachmentChanged() { updateClock() }
 }
-
 typealias TranscriptToolChildCard = TranscriptShellCell
 @MainActor protocol TranscriptGroupCard: NativeView {
   var shown: TranscriptTableShown? { get }
@@ -374,7 +369,6 @@ typealias TranscriptToolChildCard = TranscriptShellCell
   var memberHeight: CGFloat { get }
   func show(_ member: TranscriptToolMember, as next: TranscriptTableShown)
 }
-
 extension TranscriptShellCell: TranscriptGroupCard {
   var memberExpanded: Bool { header.expanded }
   var memberHeight: CGFloat { idealHeight }
@@ -382,7 +376,6 @@ extension TranscriptShellCell: TranscriptGroupCard {
     if case .execution(let entry) = member { show(entry, as: next) }
   }
 }
-
 extension TranscriptToolMember {
   func card(
     keeping prior: (any TranscriptGroupCard)?, style: TranscriptNativeTextStyle,
@@ -410,7 +403,6 @@ extension TranscriptToolMember {
     }
   }
 }
-
 final class TranscriptToolGroupChildren: TranscriptFlippedView {
   private let style: TranscriptNativeTextStyle
   private let disclosures: TranscriptDisclosures
@@ -495,7 +487,6 @@ final class TranscriptToolGroupChildren: TranscriptFlippedView {
     if idealHeight != previous { sizeChanged?() }
   }
 }
-
 extension TranscriptListController {
   func makeToolHost(_ kind: TranscriptTableCellKind) -> any TranscriptNativeRowProtocol {
     let view: any TranscriptNativeCellView & TranscriptNativeRowProtocol =
@@ -511,13 +502,12 @@ extension TranscriptListController {
     return view
   }
 }
-
 final class TranscriptToolFileButton: NativeButtonBase {
   private var toolTitle = ToolTitle(body: "")
   private weak var links: WorkspaceFileLinks?
   private var actionFont: NativeFont?
   private var choice: ToolFileAction?
-  private var watch = 0
+  private let observer = TranscriptObservation()
   private var changed: ((ToolFileAction?) -> Void)?
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -535,15 +525,14 @@ final class TranscriptToolFileButton: NativeButtonBase {
     refresh()
   }
   private func refresh() {
-    watch += 1
-    let current = watch
     if toolTitle.file != nil, let links {
-      choice = withObservationTracking {
+      choice = observer.retrack {
         toolTitle.fileAction(using: links)
       } onChange: { [weak self] in
-        MainRunLoop.onMain { if let self, self.watch == current { self.refresh() } }
+        self?.refresh()
       }
     } else {
+      observer.reset()
       choice = nil
     }
     isHidden = choice == nil
@@ -564,7 +553,6 @@ final class TranscriptToolFileButton: NativeButtonBase {
   }
   @objc private func openFile() { choice?.open() }
 }
-
 final class TranscriptTableFoldToolGroup: TranscriptFlippedView {
   let group: TranscriptToolSummaryCell
   private let rule = NativeRule(.vertical)
@@ -584,7 +572,6 @@ final class TranscriptTableFoldToolGroup: TranscriptFlippedView {
       x: rightToLeft ? width - thickness : 0, y: 0, width: thickness, height: height)
   }
 }
-
 #if os(macOS)
   extension TranscriptShellCell {
     convenience init(
@@ -611,7 +598,6 @@ final class TranscriptTableFoldToolGroup: TranscriptFlippedView {
     fileprivate func closeHostedDetails() {}
     fileprivate func placeHostedDetails(at _: CGPoint, width _: CGFloat) -> CGFloat { 0 }
   }
-
   final class TranscriptTableShellHeader: TranscriptFlippedView {
     private var operand: TranscriptToolFileButton?
     var fileIdentifier: String? { didSet { operand?.identify(fileIdentifier) } }
@@ -681,8 +667,7 @@ final class TranscriptTableFoldToolGroup: TranscriptFlippedView {
       identifier: String, tooltip: String?
     ) {
       let title = presentation.title
-      let code = style.style?.code ?? MessageCodeFont()
-      let codeFont = code.font(size: 12, weight: code.isHeavier ? .medium : .regular)
+      let codeFont = style.shellCodeFont(size: 12)
       command.font =
         title.body.hasPrefix("$ ")
         ? codeFont
@@ -729,8 +714,9 @@ final class TranscriptTableFoldToolGroup: TranscriptFlippedView {
         (elapsed.stringValue, needsLayout, needsDisplay) = (text, true, true)
       }
       toggle.setAccessibilityHelpOptional(
-        ["Shows details", stateLabel, text, added?.stringValue ?? "", removed?.stringValue ?? ""]
-          .filter { !$0.isEmpty }.joined(separator: ", "))
+        ShellHeaderColors.accessibilitySummary(
+          prefix: "Shows details", state: stateLabel, duration: text, added: added?.stringValue,
+          removed: removed?.stringValue))
     }
     private var lineHeight: CGFloat {
       ceil(max(command.cellSize.height, elapsed.cellSize.height, Theme.Control.icon))
@@ -805,7 +791,6 @@ final class TranscriptTableFoldToolGroup: TranscriptFlippedView {
       }
     }
   }
-
   extension TranscriptToolFileButton {
     fileprivate func configureFileButtonChrome() {
       isBordered = false
@@ -816,7 +801,6 @@ final class TranscriptTableFoldToolGroup: TranscriptFlippedView {
       setToolTip(path)
     }
   }
-
   final class TranscriptToolHeaderLabel: NSTextFieldCell {
     var frame: CGRect = .zero
     var isHidden = false
@@ -827,7 +811,6 @@ final class TranscriptTableFoldToolGroup: TranscriptFlippedView {
       draw(withFrame: rect, in: view)
     }
   }
-
   final class TranscriptToolHeaderSymbol: NSImageCell {
     var frame: CGRect = .zero
     var isHidden = false
@@ -897,7 +880,6 @@ final class TranscriptTableFoldToolGroup: TranscriptFlippedView {
       return details.height
     }
   }
-
   final class TranscriptCollectionShellHeader: UIView {
     let toggle = TouchPrimaryActionButton(type: .custom)
     let fileButton = TranscriptToolFileButton(frame: .zero)
@@ -966,8 +948,7 @@ final class TranscriptTableFoldToolGroup: TranscriptFlippedView {
       let traits = UITraitCollection(preferredContentSizeCategory: category)
       let fontSize = UIFontMetrics(forTextStyle: .callout).scaledValue(
         for: 12, compatibleWith: traits)
-      let code = style.style?.code ?? MessageCodeFont()
-      let codeFont = code.font(size: fontSize, weight: code.isHeavier ? .medium : .regular)
+      let codeFont = style.shellCodeFont(size: fontSize)
       command.font =
         presentation.title.body.hasPrefix("$ ")
         ? codeFont : UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits)
@@ -1028,10 +1009,9 @@ final class TranscriptTableFoldToolGroup: TranscriptFlippedView {
       if elapsed.text != duration || elapsed.isHidden != (duration == nil) {
         (elapsed.text, elapsed.isHidden) = (duration, duration == nil)
       }
-      let description = [
-        expanded ? String(localized: "Expanded") : String(localized: "Collapsed"), stateLabel,
-        duration, added.text, removed.text,
-      ].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+      let description = ShellHeaderColors.accessibilitySummary(
+        prefix: expanded ? String(localized: "Expanded") : String(localized: "Collapsed"),
+        state: stateLabel, duration: duration, added: added.text, removed: removed.text)
       if toggle.accessibilityValue != description { toggle.accessibilityValue = description }
     }
     func idealHeight(width: CGFloat) -> CGFloat {
@@ -1051,7 +1031,6 @@ final class TranscriptTableFoldToolGroup: TranscriptFlippedView {
       column.frame = bounds.insetBy(dx: Theme.Spacing.small, dy: Theme.Spacing.small)
     }
   }
-
   extension TranscriptToolFileButton {
     fileprivate func configureFileButtonChrome() {
       titleLabel?.numberOfLines = 1

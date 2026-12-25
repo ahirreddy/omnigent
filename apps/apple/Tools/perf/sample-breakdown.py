@@ -1,16 +1,5 @@
 #!/usr/bin/env python3
-"""Where a `sample` report's main thread spent its on-CPU time, by what the work was and by the
-step of the frame it ran in.
-
-    sample-breakdown.py <report.sample.txt> [...] [--top 25] [--frames REGEX]
-
-A sample goes to the first category (CATEGORIES, in order) with a rule that matches a frame of
-its stack, so work a text overlay, a markdown parse or a scroll observer caused counts there
-even where it ends in layout, and typesetting that drawing does counts as drawing; under each
-category are the innermost frames its rule matched. Its step is the first of STEPS that matches.
-Reports of several runs add up; waits are left out. `--frames REGEX` also lists the inclusive
-samples of frames matching REGEX.
-"""
+"""Break down a `sample` report's main-thread on-CPU time by work category and frame step."""
 
 from __future__ import annotations
 
@@ -21,12 +10,9 @@ from pathlib import Path
 
 WAITS = ("mach_msg2_trap", "__psynch_cvwait", "__ulock_wait", "__semwait", "__select", "kevent")
 LINE = re.compile(r"^([ +!:|]*)(\d+) (.+)")
-# The app's own code: statically linked packages show as the app's binary.
 APP = re.compile(r"\(in Omnigent\)")
 
-# (category, rule), most specific first.
 CATEGORIES: list[tuple[str, re.Pattern[str]]] = [
-    # Rows measured before they show or while idle, and the table asking for a row's cell.
     ("table: rows measured", re.compile(r"TranscriptTableController\.(measure|prefetch)")),
     (
         "table: cells filled and rows placed",
@@ -57,7 +43,6 @@ CATEGORIES: list[tuple[str, re.Pattern[str]]] = [
             r"|ScrollEdgeWatch|EndByEdge|HeldRowWidth|TranscriptRowWidth|LoopProbe|HangTrace"
             r"|ScrollGeometry|GeometryChange|ScrollTargetVisibility|VisibilityChange|ScrollPhase"
             r"|onScrollPhase|ScrollStateRequest|ContentOffset|TranscriptView\.body"
-            # The new offset entering the graph, and what it marks to update.
             r"|ScrollViewCommitMutation"
         ),
     ),
@@ -68,8 +53,8 @@ CATEGORIES: list[tuple[str, re.Pattern[str]]] = [
     (
         "text layout and typesetting",
         re.compile(
-            r"\(in CoreText\)|\(in UIFoundation\)|ResolvedStyledText|StyledTextLayout|TextLayout"
-            r"|NSStringDrawing|MetricsCache"
+            r"\(in CoreText\)|\(in UIFoundation\)|ResolvedStyledText"
+            r"|StyledTextLayout|TextLayout|NSStringDrawing|MetricsCache"
         ),
     ),
     (
@@ -84,22 +69,16 @@ CATEGORIES: list[tuple[str, re.Pattern[str]]] = [
     (
         "lazy stack placement and height estimation",
         re.compile(
-            r"LazySubviewPlacements|LazyStack|StackPlacement|LazyHVStack|LazyLayout|LazyViewGeometry"
-            r"|ForEachState|ForEachList|applyNodes|applySublists|ViewList"
+            r"LazySubviewPlacements|LazyStack|StackPlacement|LazyHVStack|LazyLayout|LazyViewGeometry|ForEachState|ForEachList|applyNodes|applySublists|ViewList"
         ),
     ),
     (
         "display list, view and layer updates, commit",
         re.compile(
-            r"DisplayList\.ViewUpdater|ViewGraph\.renderDisplayList|renderOnMainThread"
-            r"|CA::Context::commit_transaction|RendererEffectDisplayList|InterpolatedDisplayList"
-            r"|DisplayList\.Key|PreferenceCombiner|_buildLayerTree"
+            r"DisplayList\.ViewUpdater|ViewGraph\.renderDisplayList|renderOnMainThread|CA::Context::commit_transaction|RendererEffectDisplayList|InterpolatedDisplayList|DisplayList\.Key|PreferenceCombiner|_buildLayerTree"
         ),
     ),
-    (
-        "AppKit tracking areas and cursor rects",
-        re.compile(r"_NSTrackingArea|[Cc]ursorRect"),
-    ),
+    ("AppKit tracking areas and cursor rects", re.compile(r"_NSTrackingArea|[Cc]ursorRect")),
     ("scroll event handling", re.compile(r"sendEvent|scrollWheel|NSScrollView|NSClipView")),
     (
         "other SwiftUI layout and graph",
@@ -117,7 +96,6 @@ CATEGORIES: list[tuple[str, re.Pattern[str]]] = [
     ),
 ]
 
-# (step, rule): where in the frame the work ran; the first that matches a frame of the stack.
 STEPS: list[tuple[str, re.Pattern[str]]] = [
     ("scroll event", re.compile(r"sendEvent|scrollWheel")),
     (
@@ -136,26 +114,20 @@ STEPS: list[tuple[str, re.Pattern[str]]] = [
 
 
 def main_thread(text: str) -> list[tuple[int, int, str]]:
-    """(depth, count, frame) rows of the main thread's call tree in a `sample` report."""
     lines = text.split("\n")
     start = next(
-        index
-        for index, line in enumerate(lines)
+        i
+        for i, line in enumerate(lines)
         if re.match(r"^    \d+ Thread_\d+.*Main Thread", line) or "com.apple.main-thread" in line
     )
     end = next(
         (i for i in range(start + 1, len(lines)) if re.match(r"^    \d+ Thread_", lines[i])),
         len(lines),
     )
-    return [
-        (len(m.group(1)), int(m.group(2)), m.group(3).strip())
-        for m in map(LINE.match, lines[start:end])
-        if m
-    ]
+    return [(len(m[1]), int(m[2]), m[3].strip()) for m in map(LINE.match, lines[start:end]) if m]
 
 
 def stacks(rows: list[tuple[int, int, str]]) -> Counter[tuple[str, ...]]:
-    """Each distinct stack (outermost frame first) with the samples that end in it."""
     found: Counter[tuple[str, ...]] = Counter()
     path: list[str] = []
     depths: list[int] = []
@@ -172,27 +144,22 @@ def stacks(rows: list[tuple[int, int, str]]) -> Counter[tuple[str, ...]]:
 
 
 def children_total(rows: list[tuple[int, int, str]], index: int) -> int:
-    """The samples of row ``index``'s direct children."""
-    depth = rows[index][0]
-    child_depth = None
-    total = 0
-    for later_depth, later_count, _ in rows[index + 1 :]:
-        if later_depth <= depth:
+    depth, child_depth, total = rows[index][0], None, 0
+    for d, c, _ in rows[index + 1 :]:
+        if d <= depth:
             break
-        child_depth = later_depth if child_depth is None else child_depth
-        if later_depth == child_depth:
-            total += later_count
+        child_depth = d if child_depth is None else child_depth
+        if d == child_depth:
+            total += c
     return total
 
 
 def short(frame: str) -> str:
-    """A frame without its offset, address and source line."""
     return re.sub(r"\s+\+ [\d,]+\s+\[0x[0-9a-f,]+\].*$", "", frame).strip()
 
 
 def category(stack: tuple[str, ...]) -> tuple[str, str]:
-    """The stack's category and the innermost frame its rule matched (the leaf for "other")."""
-    if any(wait in stack[-1] for wait in WAITS):
+    if any(w in stack[-1] for w in WAITS):
         return "waiting", stack[-1]
     for name, rule in CATEGORIES:
         for frame in reversed(stack):
@@ -202,10 +169,7 @@ def category(stack: tuple[str, ...]) -> tuple[str, str]:
 
 
 def step(stack: tuple[str, ...]) -> str:
-    for name, rule in STEPS:
-        if any(rule.search(frame) for frame in stack):
-            return name
-    return "other"
+    return next((name for name, rule in STEPS if any(rule.search(f) for f in stack)), "other")
 
 
 def percent(count: int, total: int) -> str:
@@ -229,13 +193,12 @@ def report(paths: list[Path], top: int, frames: str | None) -> None:
             continue
         by_step[step(stack)] += count
         leaves.setdefault(name, Counter())[short(frame)] += count
-        # Inclusive: each distinct app frame on the stack once.
-        for frame in {short(frame) for frame in stack if APP.search(frame)}:
-            app_frames[frame] += count
+        for f in {short(f) for f in stack if APP.search(f)}:
+            app_frames[f] += count
         if pattern:
-            for frame in {short(frame) for frame in stack if pattern.search(frame)}:
-                matched[frame] += count
-    busy = sum(count for name, count in by_category.items() if name != "waiting")
+            for f in {short(f) for f in stack if pattern.search(f)}:
+                matched[f] += count
+    busy = sum(c for n, c in by_category.items() if n != "waiting")
     total = busy + by_category["waiting"]
     print(f"main thread: {busy} on-CPU samples of {total} ({percent(busy, total).strip()})")
     print("by what the work was:")
@@ -243,8 +206,8 @@ def report(paths: list[Path], top: int, frames: str | None) -> None:
         if name == "waiting":
             continue
         print(f"  {percent(count, busy)}  {count:6d}  {name}")
-        for leaf, leaf_count in leaves[name].most_common(4):
-            print(f"                  {percent(leaf_count, busy)}  {leaf[:100]}")
+        for leaf, lc in leaves[name].most_common(4):
+            print(f"                  {percent(lc, busy)}  {leaf[:100]}")
     print("by the step of the frame it ran in:")
     for name, count in by_step.most_common():
         print(f"  {percent(count, busy)}  {count:6d}  {name}")

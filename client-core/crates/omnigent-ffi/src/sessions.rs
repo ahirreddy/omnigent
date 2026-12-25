@@ -128,7 +128,7 @@ pub struct SessionIndex {
     index: Mutex<CoreIndex>,
 }
 
-export_impl!(SessionIndex {
+export_impl! { SessionIndex {
     new fn new() -> Arc<Self> => Arc::new(Self::default());
     fn reset(sessions: Vec<SessionSummary>, unread_ids: Vec<String>) -> SessionIndexChange => |this|
         lock(&this.index).reset(core_summaries(&sessions), unread_ids.into_iter().collect());
@@ -138,70 +138,59 @@ export_impl!(SessionIndex {
         lock(&this.index).set_unread(unread_ids.into_iter().collect());
     fn set_query(text: String, filter: SessionFilter) -> SessionIndexChange => |this|
         lock(&this.index).set_query(&text, filter);
-});
+} }
 
-struct_from!(CoreSummary => SessionSummary {
-    same: [
-        id, title, preview, status, pending_requests, background_work_running, blocked_on,
-        is_read_only, updated_at, workspace, agent_name, is_pinned, pin_stamp, is_muted,
-        is_archived, permission_level, failure_message, terminal_first, created_at, owner,
-        project_id, project_label, comments_count, created_by_session_id,
-        client_create_token, automation_source_id, family, pull_request,
-        pull_requests_synced, is_automation_run, archived_at,
-    ],
-    opt_into: [goal_observation, configuration],
-    pre(s): {
-        reported_unseen: omnigent_core::read_state::reported_unseen(s),
-        can_rename: s.can_rename(),
-        is_nested_member: s.is_nested_member(),
-        can_pin: s.can_pin() && !s.is_nested_member(),
-        can_archive: s.can_archive(),
-        can_stop: s.is_stoppable(),
-    },
-    set(s): {
-        pending_mirrors: s.pending_mirrors.into_iter()
-            .map(|(session_id, count)| MirroredRequestCount { session_id, count })
-            .collect(),
-    },
-});
-struct_from!(&SessionSummary => CoreSummary {
-    same: [
-        status, pending_requests, background_work_running, is_read_only, updated_at, is_pinned,
-        is_muted, is_archived, permission_level, terminal_first, created_at, comments_count,
-        pull_requests_synced, is_automation_run, archived_at,
-    ],
-    clone: [
-        blocked_on, workspace, agent_name, pin_stamp, failure_message, owner, project_id,
-        project_label, created_by_session_id, client_create_token, automation_source_id,
-        family, pull_request,
-    ],
-    set(s): {
-        goal_observation: s.goal_observation.as_ref().map(Into::into),
-        pending_mirrors: s.pending_mirrors.iter().map(|o| (o.session_id.clone(), o.count)).collect(),
-        configuration: s.configuration.clone().map(Into::into),
-    },
-    rest: Self::new(s.id.clone(), s.title.clone(), s.preview.clone()),
-});
-struct_from!(omnigent_core::session_search::SessionSearchPage => SessionSearchPage {
-    same: [next_cursor], vec_into: [sessions],
-});
-struct_from!(share_core::SessionGrant => SessionGrant {
-    same: [user_id, level], pre(g): { is_owner: g.is_owner() },
-});
-struct_from!(share_core::SessionPermissions => SessionPermissions {
-    same: [managed_by], vec_into: [grants],
-});
-struct_from!(tree_core::AgentNode => AgentNode {
-    same: [
-        session_id, parent_id, depth, name, role, preview, routed_model, child_count,
-        is_side_chat, harness,
-    ],
-    pre(n): { is_settled: n.status.activity.is_settled() },
-    set(n): {
-        activity: n.status.activity, status_label: n.status.label, status_detail: n.status.detail,
-    },
-});
-struct_from!(tree_core::AgentTree => AgentTree { same: [root_id], vec_into: [nodes] });
+struct_from! {
+    CoreSummary => SessionSummary {
+        same: [
+            id, title, preview, status, pending_requests, background_work_running, blocked_on,
+            is_read_only, updated_at, workspace, agent_name, is_pinned, pin_stamp, is_muted,
+            is_archived, permission_level, failure_message, terminal_first, created_at, owner,
+            project_id, project_label, comments_count, created_by_session_id,
+            client_create_token, automation_source_id, family, pull_request,
+            pull_requests_synced, is_automation_run, archived_at,
+        ],
+        opt_into: [goal_observation, configuration],
+        pre(s): {
+            reported_unseen: omnigent_core::read_state::reported_unseen(s),
+            can_rename: s.can_rename(), is_nested_member: s.is_nested_member(),
+            can_pin: s.can_pin() && !s.is_nested_member(),
+            can_archive: s.can_archive(), can_stop: s.is_stoppable(),
+        },
+        set(s): {
+            pending_mirrors: s.pending_mirrors.into_iter()
+                .map(|(session_id, count)| MirroredRequestCount { session_id, count })
+                .collect(),
+        },
+    };
+    &SessionSummary => CoreSummary {
+        same: [
+            status, pending_requests, background_work_running, is_read_only, updated_at, is_pinned,
+            is_muted, is_archived, permission_level, terminal_first, created_at, comments_count,
+            pull_requests_synced, is_automation_run, archived_at,
+        ],
+        clone: [
+            blocked_on, workspace, agent_name, pin_stamp, failure_message, owner, project_id,
+            project_label, created_by_session_id, client_create_token, automation_source_id,
+            family, pull_request,
+        ],
+        set(s): {
+            goal_observation: s.goal_observation.as_ref().map(Into::into),
+            pending_mirrors: s.pending_mirrors.iter().map(|o| (o.session_id.clone(), o.count)).collect(),
+            configuration: s.configuration.clone().map(Into::into),
+        },
+        rest: Self::new(s.id.clone(), s.title.clone(), s.preview.clone()),
+    };
+    omnigent_core::session_search::SessionSearchPage => SessionSearchPage { same: [next_cursor], vec_into: [sessions] };
+    share_core::SessionGrant => SessionGrant { same: [user_id, level], pre(g): { is_owner: g.is_owner() } };
+    share_core::SessionPermissions => SessionPermissions { same: [managed_by], vec_into: [grants] };
+    tree_core::AgentNode => AgentNode {
+        same: [session_id, parent_id, depth, name, role, preview, routed_model, child_count, is_side_chat, harness],
+        pre(n): { is_settled: n.status.activity.is_settled() },
+        set(n): { activity: n.status.activity, status_label: n.status.label, status_detail: n.status.detail },
+    };
+    tree_core::AgentTree => AgentTree { same: [root_id], vec_into: [nodes] };
+}
 
 fn core_summaries(sessions: &[SessionSummary]) -> Vec<CoreSummary> {
     sessions.iter().map(Into::into).collect()
@@ -279,9 +268,6 @@ export_fns! {
     fn reply_draft_quoting(draft: ReplyDraft, selection: String) -> ReplyDraft => draft.quoting(&selection);
     fn reply_draft_removing(draft: ReplyDraft, index: u32) -> ReplyDraft
         => draft.removing(usize::try_from(index).unwrap_or(usize::MAX));
-}
-
-export_fns! {
     fn composer_shell_input(
         text: String, harness: Option<String>, permission_level: Option<i64>,
         mentions: bool, quotes: bool, review_comments: bool,
@@ -389,9 +375,6 @@ session_methods! {
     fwd create_repository_project(request: RepositoryProjectRequest = r) -> ProjectSummary => publish;
     fwd create_project_folder(host_id: String = r, name: String = r) -> String;
     fwd create_folder_project(request: FolderProjectRequest = r) -> ProjectSummary => publish;
-}
-
-session_methods! {
     fwd workspace_sharing(session_id: String = r) -> WorkspaceSharing;
     fwd set_workspace_sharing(session_id: String = r, enabled: bool) -> WorkspaceSharing;
     fwd session_permissions(session_id: String = r) -> SessionPermissions => into;
@@ -432,9 +415,6 @@ session_methods! {
     async fn canvas_sessions_with_progress(viewer_id: Option<String>, listener: Arc<dyn CanvasPageListener>) -> Vec<SessionSummary>
         => vec |s| s.canvas_sessions_with_progress(viewer_id.as_deref(), move |rows| listener.on_page(map_vec(rows.to_vec())));
     fwd canvas_sessions(viewer_id: Option<String> = d) -> Vec<SessionSummary> => vec;
-}
-
-session_methods! {
     async fn edit_sessions(edits: Vec<SessionEdit>) -> plain Vec<SessionEditFailure> => raw |this| {
         let (ids, edits): (Vec<_>, Vec<_>) = edits
             .into_iter()
@@ -459,8 +439,7 @@ session_methods! {
     async fn sandbox_move_options() -> Vec<SandboxProviderOption> => raw |this| Ok(
         this.sessions().sandbox_move_options().await?.into_iter().map(|provider| SandboxProviderOption {
             label: omnigent_core::sandbox::sandbox_option_label(Some(&provider)),
-            max_repos: 1,
-            provider: Some(provider),
+            max_repos: 1, provider: Some(provider),
         }).collect(),
     );
     async fn move_session_to_sandbox(

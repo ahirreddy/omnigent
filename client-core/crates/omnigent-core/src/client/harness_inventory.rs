@@ -4,24 +4,22 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use super::json::{as_object, opt_array, opt_bool_or, opt_str, opt_strings, put_opt, req_str};
+use super::json::Obj;
 use super::requests::{
     host_path, invalid_identifier, invalid_input, malformed, uncertain, validate_identifier,
+    validate_ids,
 };
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::pub_structs;
 use crate::slash::Skill;
 
 /// The family of a native harness whose inventory the page lists: `claude`, `codex`, `cursor` or `pi`; `None` for any other harness.
 #[must_use]
 pub fn inventory_family(harness: &str) -> Option<&'static str> {
-    match harness {
-        "claude-native" => Some("claude"),
-        "codex-native" => Some("codex"),
-        "cursor-native" => Some("cursor"),
-        "pi-native" => Some("pi"),
-        _ => None,
+    crate::macros::str_table! { harness;
+        "claude-native" => "claude", "codex-native" => "codex",
+        "cursor-native" => "cursor", "pi-native" => "pi",
     }
 }
 
@@ -56,17 +54,10 @@ pub fn mcp_server_display_name(name: &str) -> String {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HostMcpServer => "One MCP server a host's harness has configured (`McpServerSummary`)." {
-        pub name: String => "Its configured name.",
-        pub harness: String => "The family it belongs to.",
-        pub plugin: Option<String> => "The plugin that ships it, if any.",
-        pub source_id: Option<String> => "The plugin server's id.",
-        pub url_host: Option<String> => "The host of an HTTP server's URL.",
-        pub enabled: Option<bool> => "Turned off for Omnigent sessions; `None` where the harness can't say.",
-        pub managed: bool => "Pinned for every user on the host by an organization.",
-        pub locked: bool => "Its Omnigent switch is fixed by an organization's policy.",
-        pub auth_status: Option<String> => "The host's sign-in manager's account state: `connected` or `sign_in_required`.",
-        pub sign_in_url: Option<String> => "Where to finish signing in, with `sign_in_required`.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HostMcpServer => "MCP server configured on a host's harness." {
+        pub name: String, pub harness: String, pub plugin: Option<String>,
+        pub source_id: Option<String>, pub url_host: Option<String>, pub enabled: Option<bool>,
+        pub managed: bool, pub locked: bool, pub auth_status: Option<String>, pub sign_in_url: Option<String>,
     }
 }
 
@@ -79,78 +70,45 @@ impl HostMcpServer {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] #[allow(clippy::struct_excessive_bools, reason = "independent facts the host reports about one plugin")] pub struct HostPlugin => "One plugin installed for Claude (`PluginSummary`)." {
-        pub id: Option<String> => "Its id; `None` from an older host.",
-        pub name: String => "Its name.",
-        pub marketplace: String => "The marketplace it came from.",
-        pub version: Option<String> => "Its version.",
-        pub description: Option<String> => "What it does.",
-        pub enabled: bool => "Turned on in Claude.",
-        pub skills: Vec<(Option<String>, String)> => "Its skills: entry id and name, or names alone from an older host.",
-        pub mcp_servers: Vec<(Option<String>, String)> => "Its MCP servers: entry id and name, or names alone from an older host.",
-        pub has_skill_entries: bool => "The host reported entry ids for its skills.",
-        pub has_mcp_entries: bool => "The host reported entry ids for its MCP servers.",
-        pub has_hooks: bool => "It has hooks.",
-        pub has_commands: bool => "It has commands.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HostPlugin => "Plugin installed for Claude." {
+        pub id: Option<String>, pub name: String, pub marketplace: String,
+        pub version: Option<String>, pub description: Option<String>, pub enabled: bool,
+        pub skills: Vec<(Option<String>, String)>, pub mcp_servers: Vec<(Option<String>, String)>,
+        pub has_skill_entries: bool, pub has_mcp_entries: bool, pub has_hooks: bool, pub has_commands: bool,
     }
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct McpRow => "A row of the MCP servers tab." {
-        pub id: String => "A stable id.",
-        pub title: String => "The name as the web shows it.",
-        pub detail: Option<String> => "The plugin and the URL's host, joined with \" · \".",
-        pub plugin: Option<String> => "The plugin that ships it.",
-        pub is_off: bool => "Turned off for Omnigent sessions.",
-        pub name: String => "Its configured name, which the tool probe asks for.",
-        pub source_id: Option<String> => "The plugin server's id, which the tool probe names.",
-        pub switch: Option<McpSwitch> => "Its Omnigent on/off switch, where the host reports one.",
+        pub id: String, pub title: String, pub detail: Option<String>, pub plugin: Option<String>,
+        pub is_off: bool, pub name: String, pub source_id: Option<String>, pub switch: Option<McpSwitch>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct McpSwitch => "An MCP server's Omnigent on/off switch, as the web's `McpSwitch`." {
-        pub harness: String => "The harness it belongs to (`claude` or `codex`), which a change names.",
-        pub enabled: bool => "On for Omnigent sessions.",
-        pub locked: bool => "An organization pins it, so it can't change here.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct McpSwitch => "An MCP server's Omnigent on/off switch." {
+        pub harness: String, pub enabled: bool, pub locked: bool,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "InventorySkill"))] pub struct SkillRow => "A row of the Skills tab, or a plugin's skill." {
-        pub name: String => "The name the skill page asks for: `review`, or `plugin:review`.",
-        pub title: String => "The name it shows.",
-        pub description: String => "What it does.",
-        pub source_id: Option<String> => "The plugin skill's id, for its page.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "InventorySkill"))] pub struct SkillRow => "Skills tab or plugin skill row." {
+        pub name: String, pub title: String, pub description: String, pub source_id: Option<String>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PluginRow => "A row of the Plugins tab, with its own page's lists." {
-        pub id: String => "A stable id.",
-        pub name: String => "Its name.",
-        pub detail: String => "Version, marketplace, state and counts, joined with \" · \" (`pluginDetail`).",
-        pub description: Option<String> => "What it does.",
-        pub skills: Vec<SkillRow> => "Its skills.",
-        pub mcp_servers: Vec<McpRow> => "Its MCP servers.",
-        pub skills_notice: Option<String> => "Why its skills can't be read here: the host is older.",
-        pub mcp_notice: Option<String> => "Why its MCP servers can't be inspected: off in Claude, or an older host.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PluginRow => "A row of the Plugins tab." {
+        pub id: String, pub name: String, pub detail: String, pub description: Option<String>,
+        pub skills: Vec<SkillRow>, pub mcp_servers: Vec<McpRow>,
+        pub skills_notice: Option<String>, pub mcp_notice: Option<String>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct HarnessInventory => "A harness's inventory on a host, as its tabs list it." {
-        pub mcp_servers: Vec<McpRow> => "MCP servers.",
-        pub skills: Vec<SkillRow> => "Skills that no plugin ships.",
-        pub plugins: Vec<PluginRow> => "Plugins.",
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct HarnessInventory => "A harness's inventory on a host." {
+        pub mcp_servers: Vec<McpRow>, pub skills: Vec<SkillRow>, pub plugins: Vec<PluginRow>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "SkillContentRecord"))] pub struct SkillContent => "A skill's contents (`SkillContentResponse`)." {
-        pub name: String => "The name asked for.",
-        pub description: String => "What it does.",
-        pub content: String => "`SKILL.md` without its frontmatter.",
-        pub truncated: bool => "Cut at the host's 256 KiB limit.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "SkillContentRecord"))] pub struct SkillContent => "Skill contents (`SKILL.md`)." {
+        pub name: String, pub description: String, pub content: String, pub truncated: bool,
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[cfg_attr(feature = "uniffi", uniffi(name = "InventoryReadState"))] pub enum InventoryRead => "How one of the inventory's reads went." {
-        Loaded => "It answered.",
-        Failed => "It failed: \"Couldn't load … from {host}.\"",
-        Unsupported => "The host is too old to answer (501): \"Please update host {host} to list MCP servers.\"",
+client_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[cfg_attr(feature = "uniffi", uniffi(name = "InventoryReadState"))] pub enum InventoryRead => "Outcome of an inventory read." {
+        Loaded, Failed, Unsupported,
     }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HostInventory => "A harness's inventory on a host and how each of its reads went." {
-        pub inventory: HarnessInventory => "The tabs' rows.",
-        pub mcp_servers: InventoryRead => "The MCP servers' read.",
-        pub skills: InventoryRead => "The skills' read.",
-        pub plugins: InventoryRead => "The plugins' read: Claude's list, or the names when there is none.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HostInventory => "A harness's inventory on a host and read states." {
+        pub inventory: HarnessInventory, pub mcp_servers: InventoryRead,
+        pub skills: InventoryRead, pub plugins: InventoryRead,
     }
 }
 
@@ -253,6 +211,15 @@ pub fn harness_inventory(
     }
 }
 
+fn plugin_skill(plugin: &str, title: &str, source_id: Option<String>) -> SkillRow {
+    SkillRow {
+        name: format!("{plugin}:{title}"),
+        title: title.to_owned(),
+        description: String::new(),
+        source_id,
+    }
+}
+
 fn legacy_plugins(
     family: &str,
     plugin_skills: &BTreeMap<String, Vec<String>>,
@@ -273,12 +240,7 @@ fn legacy_plugins(
                 .get(&name)
                 .into_iter()
                 .flatten()
-                .map(|skill| SkillRow {
-                    name: format!("{name}:{skill}"),
-                    title: skill.clone(),
-                    description: String::new(),
-                    source_id: None,
-                })
+                .map(|skill| plugin_skill(&name, skill, None))
                 .collect();
             let mcp_servers: Vec<McpRow> = servers
                 .iter()
@@ -368,16 +330,11 @@ fn plugin_row(family: &str, plugin: &HostPlugin, servers: &[&HostMcpServer]) -> 
             })
             .collect()
     };
-    let skills = plugin
+    let skills: Vec<_> = plugin
         .skills
         .iter()
-        .map(|(entry, name)| SkillRow {
-            name: format!("{}:{name}", plugin.name),
-            title: name.clone(),
-            description: String::new(),
-            source_id: entry.clone(),
-        })
-        .collect::<Vec<_>>();
+        .map(|(entry, name)| plugin_skill(&plugin.name, name, entry.clone()))
+        .collect();
     let mcp_notice = if !plugin.enabled {
         Some("This plugin is disabled. Enable it in Claude Code to inspect MCP tools.".to_owned())
     } else if !plugin.has_mcp_entries {
@@ -407,90 +364,47 @@ fn plugin_row(family: &str, plugin: &HostPlugin, servers: &[&HostMcpServer]) -> 
 }
 
 fn mcp_server_from(value: &Value) -> Result<HostMcpServer, String> {
-    let object = as_object(value, "MCP server")?;
-    // Hosts send the switches as strings; the server passes them on as booleans.
-    let enabled = match object.get("enabled") {
+    let obj = Obj::of(value, "MCP server")?;
+    let enabled = match obj.get("enabled") {
         None | Some(Value::Null) => None,
         Some(Value::Bool(on)) => Some(*on),
         Some(Value::String(text)) => Some(text == "true"),
         Some(other) => return Err(format!("`enabled` is not a boolean: {other}")),
     };
-    Ok(HostMcpServer {
-        name: req_str(object, "name")?,
-        harness: req_str(object, "harness")?,
-        plugin: opt_str(object, "plugin")?,
-        source_id: opt_str(object, "source_id")?,
-        url_host: opt_str(object, "url_host")?,
-        enabled,
-        managed: opt_bool_or(object, "managed", false)?,
-        locked: opt_bool_or(object, "locked", false)?,
-        auth_status: opt_str(object, "auth_status")?,
-        sign_in_url: opt_str(object, "sign_in_url")?,
-    })
+    decode_obj! { obj => HostMcpServer {
+        name: req_str, harness: req_str, plugin: str, source_id: str, url_host: str, = enabled,
+        managed: bool, locked: bool, auth_status: str, sign_in_url: str,
+    }}
 }
 
 type Entries = Vec<(Option<String>, String)>;
 
-fn entries(
-    object: &serde_json::Map<String, Value>,
-    key: &str,
-    names: &str,
-) -> Result<(Entries, bool), String> {
-    if let Some(entries) = opt_array(object, key)? {
-        let list = entries
-            .iter()
-            .map(|entry| {
-                let entry = as_object(entry, key)?;
-                Ok((Some(req_str(entry, "id")?), req_str(entry, "name")?))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        return Ok((list, true));
+fn entries(obj: Obj<'_>, key: &str, names: &str) -> Result<(Entries, bool), String> {
+    if obj.opt_arr(key)?.is_some() {
+        return Ok((
+            obj.map_objs(key, |e| Ok((Some(e.req_str("id")?), e.req_str("name")?)))?,
+            true,
+        ));
     }
     Ok((
-        opt_strings(object, names)?
-            .into_iter()
-            .map(|name| (None, name))
-            .collect(),
+        obj.strs(names)?.into_iter().map(|n| (None, n)).collect(),
         false,
     ))
 }
 
 fn plugin_from(value: &Value) -> Result<HostPlugin, String> {
-    let object = as_object(value, "plugin")?;
-    let (skills, has_skill_entries) = entries(object, "skill_entries", "skills")?;
-    let (mcp_servers, has_mcp_entries) = entries(object, "mcp_entries", "mcp_servers")?;
-    Ok(HostPlugin {
-        id: opt_str(object, "id")?,
-        name: req_str(object, "name")?,
-        marketplace: opt_str(object, "marketplace")?.unwrap_or_default(),
-        version: opt_str(object, "version")?,
-        description: opt_str(object, "description")?,
-        enabled: opt_bool_or(object, "enabled", false)?,
-        skills,
-        mcp_servers,
-        has_skill_entries,
-        has_mcp_entries,
-        has_hooks: opt_bool_or(object, "has_hooks", false)?,
-        has_commands: opt_bool_or(object, "has_commands", false)?,
-    })
-}
-
-fn list<T>(
-    value: &Value,
-    path: &str,
-    key: &str,
-    decode: fn(&Value) -> Result<T, String>,
-) -> Result<Vec<T>, SessionError> {
-    as_object(value, path)
-        .and_then(|object| opt_array(object, key))
-        .and_then(|items| items.into_iter().flatten().map(decode).collect())
-        .map_err(malformed(path))
+    let obj = Obj::of(value, "plugin")?;
+    let (skills, has_skill_entries) = entries(obj, "skill_entries", "skills")?;
+    let (mcp_servers, has_mcp_entries) = entries(obj, "mcp_entries", "mcp_servers")?;
+    decode_obj! { obj => HostPlugin {
+        id: str, name: req_str, marketplace: str_or, version: str, description: str, enabled: bool,
+        = skills, = mcp_servers, = has_skill_entries, = has_mcp_entries,
+        has_hooks: bool, has_commands: bool,
+    }}
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// `harness`'s MCP servers, skills and plugins on `host_id`, as its Settings page lists them: each read on its own, so one failing leaves the others.
-    /// # Errors
-    /// [`SessionError::InvalidInput`] for a harness whose inventory isn't listed; `InvalidIdentifier` before any request.
     pub async fn host_harness_inventory(
         &self,
         host_id: &str,
@@ -500,8 +414,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// As [`Self::host_harness_inventory`], with the plugins read from Claude's plugin list when `plugin_list` (Settings, which shows installed but disabled plugins too), else from the `plugin:skill` names and the MCP servers' plugins: only the active ones, as the web's import review shows them.
-    /// # Errors
-    /// As [`Self::host_harness_inventory`].
     pub async fn host_inventory(
         &self,
         host_id: &str,
@@ -548,21 +460,20 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The MCP servers every harness on `host_id` has configured.
-    /// # Errors
-    /// `InvalidIdentifier` before any request; the read errors (409 while the host is offline, 501 from a host too old to list them); [`SessionError::MalformedResponse`].
     pub async fn host_mcp_servers(
         &self,
         host_id: &str,
     ) -> Result<Vec<HostMcpServer>, SessionError> {
-        let path = host_path(host_id, "/mcp-servers")?;
-        let value = self.get_json(&path, &[]).await;
-        self.dispatch();
-        list(&value?, &path, "mcp_servers", mcp_server_from)
+        self.get_list_opt(
+            &host_path(host_id, "/mcp-servers")?,
+            &[],
+            "mcp_servers",
+            mcp_server_from,
+        )
+        .await
     }
 
     /// Turns a row's server on or off for Omnigent sessions of its harness on `host_id` (`PUT /v1/hosts/{id}/mcp-servers/enabled`), as the web's switch; the server as it is now.
-    /// # Errors
-    /// `InvalidIdentifier` before any request, also for a row without a free switch; `Rejected` for one the host refuses (an organization's, say); the write errors; `DeliveryUncertain` for an unreadable answer.
     pub async fn set_host_mcp_server_enabled(
         &self,
         host_id: &str,
@@ -573,19 +484,11 @@ impl<T: HttpTransport> ClientCore<T> {
         let Some(switch) = row.switch.as_ref().filter(|switch| !switch.locked) else {
             return Err(invalid_identifier(&row.name));
         };
-        let mut body = serde_json::Map::new();
-        body.insert("harness".into(), Value::String(switch.harness.clone()));
-        body.insert("server".into(), Value::String(row.name.clone()));
-        put_opt(&mut body, "plugin", row.plugin.clone().map(Value::String));
-        put_opt(
-            &mut body,
-            "source_id",
-            row.source_id.clone().map(Value::String),
+        let body = json_map!(
+            "harness" => switch.harness, "server" => row.name, "enabled" => enabled;
+            "plugin" => row.plugin.as_ref(), "source_id" => row.source_id.as_ref(),
         );
-        body.insert("enabled".into(), Value::Bool(enabled));
-        let result = self.write_json("PUT", &path, &Value::Object(body)).await;
-        self.dispatch();
-        result?
+        dispatch!(self, self.write_json("PUT", &path, &body).await)?
             .get("server")
             .ok_or_else(|| "`server` is missing".to_owned())
             .and_then(mcp_server_from)
@@ -593,25 +496,22 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Claude's plugins on `host_id`; `None` from a host or server too old to list them (404 or 501), whose plugins come from the skill and server names instead.
-    /// # Errors
-    /// `InvalidIdentifier` before any request; the other read errors; [`SessionError::MalformedResponse`].
     pub async fn host_plugins(
         &self,
         host_id: &str,
     ) -> Result<Option<Vec<HostPlugin>>, SessionError> {
         let path = host_path(host_id, "/plugins")?;
-        let value = self.get_json(&path, &[]).await;
-        self.dispatch();
-        match value {
+        match dispatch!(self, self.get_json(&path, &[]).await) {
             Err(SessionError::HttpStatus { status: 404 | 501 }) => Ok(None),
             Err(error) => Err(error),
-            Ok(value) => list(&value, &path, "plugins", plugin_from).map(Some),
+            Ok(value) => Obj::of(&value, &path)
+                .and_then(|o| o.list("plugins", plugin_from))
+                .map(Some)
+                .map_err(malformed(&path)),
         }
     }
 
     /// A skill's contents on `host_id` for `harness` (`plugin:skill` with its `source_id` for a plugin's skill).
-    /// # Errors
-    /// `InvalidIdentifier` before any request; the read errors (404 where the harness shows none, 501 from an older host); [`SessionError::MalformedResponse`].
     pub async fn host_skill_content(
         &self,
         host_id: &str,
@@ -619,10 +519,7 @@ impl<T: HttpTransport> ClientCore<T> {
         name: &str,
         source_id: Option<&str>,
     ) -> Result<SkillContent, SessionError> {
-        validate_identifier(host_id)?;
-        validate_identifier(harness)?;
-        // Skill names are folder names, a plugin's prefixed with `plugin:`; anything else is
-        // refused rather than sent as a path.
+        validate_ids(&[host_id, harness])?;
         let plain = !name.is_empty()
             && name
                 .bytes()
@@ -636,13 +533,8 @@ impl<T: HttpTransport> ClientCore<T> {
             .map(|id| vec![("source_id", id.to_owned())])
             .unwrap_or_default();
         self.get_decoded(&path, &query, |value| {
-            let object = as_object(value, &path)?;
-            Ok(SkillContent {
-                name: req_str(object, "name")?,
-                description: opt_str(object, "description")?.unwrap_or_default(),
-                content: req_str(object, "content")?,
-                truncated: opt_bool_or(object, "truncated", false)?,
-            })
+            let obj = Obj::of(value, &path)?;
+            decode_obj! { obj => SkillContent { name: req_str, description: str_or, content: req_str, truncated: bool } }
         })
         .await
     }

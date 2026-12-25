@@ -7,7 +7,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// One agent in Settings > Custom agents.
 nonisolated public struct CustomAgentRow: Identifiable, Hashable, Sendable {
   /// Agent id.
@@ -265,9 +264,7 @@ public struct CustomAgentsSettingsSection: SettingsContent {
           if !choices.contains(form.value.harness) { choices.append(form.value.harness) }
           return ctx.choiceRow(
             "Harness", id: "custom-agent-harness", selection: form.harness, choices: choices
-          ) {
-            id in options.first { $0.id == id }?.label ?? id
-          }
+          ) { id in options.first { $0.id == id }?.label ?? id }
         })
       let instructions = ContentField(
         "Instructions", text: form.instructions, lines: 6...20, in: ctx)
@@ -286,8 +283,7 @@ public struct CustomAgentsSettingsSection: SettingsContent {
             [
               ctx.fieldRow("Description", text: form.description), harness,
               ctx.fieldRow("Model", text: form.model),
-            ]),
-          ctx.group("Instructions", [instructions]), agentMCPSection(form: form, in: ctx),
+            ]), ctx.group("Instructions", [instructions]), agentMCPSection(form: form, in: ctx),
           ctx.bar([ctx.spinner(.readOnly { state.isSaving }), save], leading: delete),
         ], spacing: 14)
     }
@@ -369,9 +365,7 @@ private func agentMCPSection(form: NativeValue<CustomAgentConfigForm>, in ctx: N
 /// A stored header or environment variable in the MCP server editor.
 nonisolated public struct MCPCredentialEdit: Identifiable, Hashable, Sendable {
   /// Pending action for a stored credential.
-  public enum Action: Hashable, Sendable {
-    case keep, replace, remove
-  }
+  public enum Action: Hashable, Sendable { case keep, replace, remove }
   /// Stable row identifier within the editor.
   public let id = UUID()
   /// Header or variable name.
@@ -878,9 +872,7 @@ public struct HarnessMcpTool: Equatable, Sendable, Hashable {
 /// Connection badge on a probed MCP server row.
 public struct HarnessMcpStatus: Equatable, Sendable {
   /// Badge severity tone.
-  public enum Tone: Equatable, Sendable {
-    case connected, attention, failed
-  }
+  public enum Tone: Equatable, Sendable { case connected, attention, failed }
   /// Status label.
   public var label: String
   /// Badge color tone.
@@ -930,14 +922,13 @@ func harnessCatalogList(
 private func harnessCatalogServerRow(
   _ server: HarnessCatalogState.Server, in catalog: HarnessCatalogState,
   probeServer: (@MainActor (String) -> Void)?,
-  setServerEnabled: (@MainActor (String, Bool) -> Void)?,
-  expanded: NativeValue<Set<String>>, ctx: NativeViewContext
+  setServerEnabled: (@MainActor (String, Bool) -> Void)?, expanded: NativeValue<Set<String>>,
+  ctx: NativeViewContext
 ) -> NativeView {
   let body: NativeView
   if catalog.probesServers, !server.isOff, let probeServer {
     let open = NativeValue(
-      { expanded.value.contains(server.id) },
-      { if $0 { expanded.value.insert(server.id) } else { expanded.value.remove(server.id) } })
+      { expanded.value.contains(server.id) }, { expanded.value.setMember(server.id, present: $0) })
     body = harnessProbedServerRow(
       server, probe: catalog.serverProbes[server.id], status: catalog.serverStatuses[server.id],
       onProbe: probeServer, expanded: open, in: ctx)
@@ -986,8 +977,8 @@ private func harnessSkillRow(
 }
 func harnessPluginPage(
   _ plugin: HarnessCatalogState.Plugin, skillsOpen: Bool, back: @escaping @MainActor () -> Void,
-  openSkill: (@MainActor (HarnessCatalogState.Skill) -> Void)?,
-  showsServers: NativeValue<Bool>, in ctx: NativeViewContext
+  openSkill: (@MainActor (HarnessCatalogState.Skill) -> Void)?, showsServers: NativeValue<Bool>,
+  in ctx: NativeViewContext
 ) -> NativeView {
   settingsForm(in: ctx) { col in
     let info = vStack(6, [ctx.formHeading(plugin.name), ctx.formDetail(plugin.detail)])

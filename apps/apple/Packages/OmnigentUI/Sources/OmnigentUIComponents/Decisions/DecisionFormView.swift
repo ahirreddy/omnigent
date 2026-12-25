@@ -7,7 +7,6 @@ public import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 struct FormDraft: Hashable {
   var text: [String: String] = [:]
   var selected: [String: [String]] = [:]
@@ -66,9 +65,9 @@ struct FormDraft: Hashable {
         ? .missing(Self.sentence("Choose an answer for \(field.title)")) : nil
     }
   }
-  func submitBlockedReason(
-    for fields: [FormField], asQuestions: Bool, validatorProblem: String?
-  ) -> String? {
+  func submitBlockedReason(for fields: [FormField], asQuestions: Bool, validatorProblem: String?)
+    -> String?
+  {
     for (index, field) in fields.enumerated() {
       guard let problem = problem(for: field) else { continue }
       guard asQuestions, !problem.isInvalid else { return problem.message }
@@ -81,8 +80,9 @@ struct FormDraft: Hashable {
     text.last.map { ".?!".contains($0) } == true ? text : text + "."
   }
   nonisolated static func field(for message: String, in fields: [FormField]) -> FormField? {
-    fields.filter { !$0.title.isEmpty && message.localizedCaseInsensitiveContains($0.title) }
-      .max { $0.title.count < $1.title.count }
+    fields.filter { !$0.title.isEmpty && message.localizedCaseInsensitiveContains($0.title) }.max {
+      $0.title.count < $1.title.count
+    }
   }
   func values(for fields: [FormField]) -> [String: ElicitationValue] {
     Dictionary(uniqueKeysWithValues: fields.compactMap { f in value(for: f).map { (f.key, $0) } })
@@ -94,11 +94,9 @@ struct FormDraft: Hashable {
     case .text:
       let raw = text(for: field)
       return raw.isEmpty && !field.exactText ? nil : .text(value: raw)
-    case .integer:
-      return Int64(text(for: field).trimmedSpaces).map { .integer(value: $0) }
+    case .integer: return Int64(text(for: field).trimmedSpaces).map { .integer(value: $0) }
     case .number:
-      guard let number = Double(text(for: field).trimmedSpaces), number.isFinite
-      else { return nil }
+      guard let number = Double(text(for: field).trimmedSpaces), number.isFinite else { return nil }
       return .number(value: number)
     case .boolean: return booleanAnswer(for: field)
     case .singleChoice:
@@ -323,9 +321,8 @@ struct DecisionFormFields {
           ObservedContent(
             { draft.selection(for: field).contains(option.value) },
             {
-              optionRow(
-                option, isMultiple: field.kind == .multipleChoice, isSelected: $0, in: ctx
-              ) { toggle(option.value, in: field) }
+              optionRow(option, isMultiple: field.kind == .multipleChoice, isSelected: $0, in: ctx)
+              { toggle(option.value, in: field) }
             }))
       }
     }
@@ -440,8 +437,7 @@ private final class FormDateEntry: NativeSlot {
     configurePlatformPicker(format: format)
     observation.bind {
       FormDateText.date(from: text.value, format: format)
-    } update: {
-      [weak self] date in
+    } update: { [weak self] date in
       guard let self else { return }
       if let date {
         (pickerDate, content) = (date, picker)
@@ -454,8 +450,6 @@ private final class FormDateEntry: NativeSlot {
       }
     }
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   @objc fileprivate func picked() {
     text.value = FormDateText.string(from: pickerDate, format: format)
   }
@@ -542,8 +536,8 @@ nonisolated struct AnswerSessionTag: Hashable {
   }
   static func splitSubmitted(_ text: String) -> [Part] {
     let end = text.trimmingSuffix(while: \.isWhitespace)
-    guard let hint = end.range(of: "[Tagged sessions:", options: .backwards),
-      end.last == "]", !end[hint.upperBound...].dropLast().contains("]")
+    guard let hint = end.range(of: "[Tagged sessions:", options: .backwards), end.last == "]",
+      !end[hint.upperBound...].dropLast().contains("]")
     else { return [.text(text)] }
     let body = String(end[..<hint.lowerBound]).trimmingSuffix(while: \.isWhitespace)
     let marker = #/\[Session: "([^"\]]*)" id=([A-Za-z0-9_:-]+) subagent=(yes|no)\]/#
@@ -599,12 +593,10 @@ final class AnswerSessionField: NativeSlot {
     editor.keyPressed = { [weak self] in self?.handle($0) == true }
     results.pick = { [weak self] in self?.pick($0) }
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   deinit { search?.cancel() }
-  static func mention(in text: String, at caret: String.Index, titles: [String])
-    -> Range<String.Index>?
-  {
+  static func mention(in text: String, at caret: String.Index, titles: [String]) -> Range<
+    String.Index
+  >? {
     guard let sign = text[..<caret].lastIndex(of: "@"),
       sign == text.startIndex || text[text.index(before: sign)].isWhitespace
     else { return nil }

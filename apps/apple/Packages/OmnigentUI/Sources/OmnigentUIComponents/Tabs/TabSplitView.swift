@@ -7,7 +7,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Displays kept-alive window tabs as a single pane, classic split, or tiled layout.
 public struct TabSplitView<Item: Identifiable> {
   fileprivate let items: [Item]
@@ -18,7 +17,6 @@ public struct TabSplitView<Item: Identifiable> {
   fileprivate let actions: TabActions
   private let updateContent: (NativeView, Item, NativeViewContext) -> Void
   private let content: (Item, NativeViewContext) -> NativeView
-
   /// Shows the selected tabs in the saved pane layout.
   public init(
     _ tabs: [Item], shownID: String, split: TabSplitState?, layout: PaneLayout<String>? = nil,
@@ -33,7 +31,6 @@ public struct TabSplitView<Item: Identifiable> {
     self.updateContent = updateContent
     self.content = content
   }
-
   /// Provides one native view for each side of a two-pane split.
   public init(
     split: TabSplitState?, actions: TabActions,
@@ -47,19 +44,16 @@ public struct TabSplitView<Item: Identifiable> {
     self.updateContent = updateContent
     self.content = content
   }
-
   /// Builds a tab region with its divider and drop targets.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let view = TabSplitSurface<Item>()
     view.show(self, in: context)
     return view
   }
-
   /// Reconciles panes and actions on the existing tab region.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? TabSplitSurface<Item>)?.show(self, in: context)
   }
-
   fileprivate func keptTabs(in region: TabSplitRegion) -> KeptAliveTabs<Item> {
     let tileIDs = region.tree.map { Set($0.keys) } ?? []
     return KeptAliveTabs(
@@ -74,7 +68,6 @@ public struct TabSplitView<Item: Identifiable> {
         return item.id == shownID ? .whole : .hidden
       }, updateContent: updateContent, content: content)
   }
-
   fileprivate func dropLayout(in region: TabSplitRegion) -> PaneLayout<String>? {
     if let tree = region.tree { return tree }
     guard actions.showTabInPane != nil, !region.compact else { return nil }
@@ -85,44 +78,35 @@ public struct TabSplitView<Item: Identifiable> {
     return (shownID as? String).map { .pane($0) }
   }
 }
-
 nonisolated extension TabPane: Identifiable {
   /// Stable identifier for a split pane.
   public var id: Self { self }
 }
-
 private struct TabSplitRegion: Equatable {
   var classic: TabSplitState?
   var tree: PaneLayout<String>?
   var fraction: Double
   var hinge: CGRect?
   var compact: Bool
-
   var layout: WorkspaceDividerLayout? {
     if let tree { return .tiled(tree) }
     return classic == nil ? nil : .classic(fraction, hinge: hinge)
   }
-
   func preview(path: [Int], ratio: Double) -> Self {
     var next = self
     if let tree { next.tree = tree.resizing(at: path, to: ratio) } else { next.fraction = ratio }
     return next
   }
 }
-
 private final class TabSplitSurface<Item: Identifiable>: NativeLayoutView {
-  private let tabs = KeptTabsSurface<Item>()
-  private let overlay = WorkspacePaneOverlay(frame: .zero)
+  private let (tabs, overlay) = (KeptTabsSurface<Item>(), WorkspacePaneOverlay(frame: .zero))
   private var model: TabSplitView<Item>?
   private var context = NativeViewContext()
-  private var source: TabSplitRegion?
-  private var preview: TabSplitRegion?
+  private var (source, preview): (TabSplitRegion?, TabSplitRegion?) = (nil, nil)
   private var refresh = false
-
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addSubview(tabs)
-    addSubview(overlay)
+    addSubviews([tabs, overlay])
     overlay.observeInteractions(on: self)
     attachmentDidChange = { [weak self] attached in
       if !attached { self?.preview = nil }
@@ -130,20 +114,17 @@ private final class TabSplitSurface<Item: Identifiable>: NativeLayoutView {
     }
     observeCompactWidthChange { [weak self] in self?.requestLayout() }
   }
-
   func show(_ next: TabSplitView<Item>, in context: NativeViewContext) {
     (self.context, model, refresh) = (context, next, true)
     arrange(in: bounds)
   }
-
   override func arrange(in rect: CGRect) {
     guard let model, !rect.isEmpty else { return }
     let saved = region(for: model, width: rect.width)
     let placementChanged = source?.classic != saved.classic || source?.tree != saved.tree
     if source != saved { preview = nil }
     source = saved
-    let current = preview ?? saved
-    let update = refresh || placementChanged
+    let (current, update) = (preview ?? saved, refresh || placementChanged)
     refresh = false
     tabs.place(in: rect)
     tabs.show(model.keptTabs(in: current), in: context, refresh: update)
@@ -158,7 +139,6 @@ private final class TabSplitSurface<Item: Identifiable>: NativeLayoutView {
       ), in: context, focus: { [weak self] in self?.focusPane(at: $0) },
       cancel: { [weak self] in self?.setPreview(nil) })
   }
-
   private func region(for model: TabSplitView<Item>, width: CGFloat) -> TabSplitRegion {
     let (compact, hinge) = splitCompactAndHinge()
     let tree = compact ? nil : model.layout
@@ -167,12 +147,13 @@ private final class TabSplitSurface<Item: Identifiable>: NativeLayoutView {
       classic: classic, tree: tree, fraction: classic?.fraction ?? 0.5, hinge: hinge,
       compact: compact)
   }
-
   private func track(
     _ region: TabSplitRegion, drop: PaneLayout<String>?, in tracker: TabDragTracker
   ) {
     let frame = tabCoordinates
-    (tracker.contentFrame, tracker.tileLayout, tracker.isSplit) = (frame, drop, region.classic != nil)
+    (tracker.contentFrame, tracker.tileLayout, tracker.isSplit) = (
+      frame, drop, region.classic != nil
+    )
     var position: CGFloat?
     if region.classic != nil {
       let panes = TabSplitLayout(width: frame.width, fraction: region.fraction, hinge: region.hinge)
@@ -180,7 +161,6 @@ private final class TabSplitSurface<Item: Identifiable>: NativeLayoutView {
     }
     if tracker.dividerX != position { tracker.dividerX = position }
   }
-
   private func focusPane(at point: CGPoint) {
     guard let model, let region = preview ?? source, !context.isTabContentHidden else { return }
     if let tree = region.tree {
@@ -194,13 +174,11 @@ private final class TabSplitSurface<Item: Identifiable>: NativeLayoutView {
       model.actions.focusPane?(pane)
     }
   }
-
   private func setPreview(_ value: TabSplitRegion?) {
     guard value != preview else { return }
     preview = value
     requestLayout()
   }
-
   private func controls(for current: TabSplitRegion, source: TabSplitRegion)
     -> WorkspacePaneDividers?
   {
@@ -219,14 +197,12 @@ private final class TabSplitSurface<Item: Identifiable>: NativeLayoutView {
       })
   }
 }
-
 nonisolated struct TabSplitLayout: Equatable {
   static let adjustStep = 0.05
   var leading: CGFloat
   var gap: CGFloat
   var trailing: CGFloat
   var isAtHinge = false
-
   static func adjusted(_ fraction: Double, direction: AdjustmentStep, width: CGFloat? = nil)
     -> Double
   {
@@ -235,7 +211,6 @@ nonisolated struct TabSplitLayout: Equatable {
     return Self.fraction(
       at: (Self.fraction(at: fraction * width, width: width) + step) * width, width: width)
   }
-
   init(width: CGFloat, fraction: Double, hinge: CGRect? = nil) {
     let minimum = TabSplitState.minimumPaneWidth
     if let hinge, hinge.minX >= minimum, width - hinge.maxX >= minimum {
@@ -248,17 +223,14 @@ nonisolated struct TabSplitLayout: Equatable {
       max((room * TabSplitState.clamp(fraction)).rounded(), minimum), max(minimum, room - minimum))
     trailing = max(0, room - leading)
   }
-
   func frame(of pane: TabPane, in bounds: CGRect) -> CGRect {
     CGRect(
       x: bounds.minX + (pane == .leading ? 0 : leading + gap), y: bounds.minY,
       width: pane == .leading ? leading : trailing, height: bounds.height)
   }
-
   func pane(at position: CGFloat) -> TabPane? {
     position < leading ? .leading : (position >= leading + gap ? .trailing : nil)
   }
-
   static func fraction(at position: CGFloat, width: CGFloat) -> Double {
     guard width > 0 else { return 0.5 }
     let minimum = TabSplitState.minimumPaneWidth
@@ -266,7 +238,6 @@ nonisolated struct TabSplitLayout: Equatable {
     return TabSplitState.clamp(Double(clamped / width))
   }
 }
-
 /// Edge where a tab is inserted relative to another pane.
 nonisolated public enum TabPaneEdge: String, CaseIterable, Hashable, Sendable {
   case left, right, above, below
@@ -277,7 +248,6 @@ nonisolated public enum TabPaneEdge: String, CaseIterable, Hashable, Sendable {
   /// Display label for menus.
   public var label: String { rawValue.capitalized }
 }
-
 nonisolated struct TabTileDrop {
   var id: String
   var edge: TabPaneEdge
@@ -285,7 +255,6 @@ nonisolated struct TabTileDrop {
   var paneFrame: CGRect
   var isCenter: Bool
   var highlight: CGRect { isCenter ? paneFrame : preview }
-
   @MainActor func perform(_ source: String, actions: TabActions) -> Bool {
     guard source != id else { return false }
     if isCenter {
@@ -297,15 +266,12 @@ nonisolated struct TabTileDrop {
     }
     return true
   }
-
   static func find(in layout: PaneLayout<String>, size: CGSize, at point: CGPoint) -> Self? {
     layout.pane(at: point, in: CGRect(origin: .zero, size: size)).map { target(in: $0, at: point) }
   }
-
   static func find(in panes: [PaneGeometry<String>.Pane], at point: CGPoint) -> Self? {
     panes.first { $0.frame.contains(point) }.map { target(in: $0, at: point) }
   }
-
   private static func target(in pane: PaneGeometry<String>.Pane, at point: CGPoint) -> Self {
     let frame = pane.frame
     let (horizontal, vertical) = (
@@ -328,12 +294,10 @@ nonisolated struct TabTileDrop {
       isCenter: frame.insetBy(dx: frame.width / 4, dy: frame.height / 4).contains(point))
   }
 }
-
 enum WorkspaceDividerLayout: Equatable {
   case classic(Double, hinge: CGRect? = nil)
   case tiled(PaneLayout<String>)
   case terminal(TerminalSplitLayout)
-
   func grips(in area: CGRect) -> [WorkspaceDividerGeometry] {
     switch self {
     case .classic(let fraction, let hinge):
@@ -342,13 +306,13 @@ enum WorkspaceDividerLayout: Equatable {
           divider: PaneDivider(path: [], axis: .columns, ratio: fraction, area: area),
           style: .classic(TabSplitLayout(width: area.width, fraction: fraction, hinge: hinge)))
       ]
-    case .tiled(let tree): tree.geometry(in: area).dividers.map { .init(divider: $0, style: .tiled) }
+    case .tiled(let tree):
+      tree.geometry(in: area).dividers.map { .init(divider: $0, style: .tiled) }
     case .terminal(let tree):
       tree.geometry(in: area).dividers.map { .init(divider: $0, style: .terminal) }
     }
   }
 }
-
 struct WorkspaceDividerGeometry: Equatable {
   enum Style: Equatable {
     case classic(TabSplitLayout)
@@ -356,7 +320,6 @@ struct WorkspaceDividerGeometry: Equatable {
   }
   let divider: PaneDivider
   let style: Style
-
   private var classic: TabSplitLayout? {
     if case .classic(let layout) = style { layout } else { nil }
   }
@@ -380,7 +343,6 @@ struct WorkspaceDividerGeometry: Equatable {
     let percent = divider.ratio * 100
     return "\(Int(isClassic ? percent : percent.rounded())) percent"
   }
-
   var frame: CGRect {
     let area = divider.area
     let center = classic.map { area.minX + $0.leading + $0.gap / 2 } ?? divider.offset
@@ -389,24 +351,20 @@ struct WorkspaceDividerGeometry: Equatable {
       ? CGRect(x: center - width / 2, y: area.minY, width: width, height: area.height)
       : CGRect(x: area.minX, y: center - width / 2, width: area.width, height: width)
   }
-
   func ratio(at point: CGPoint) -> Double {
     isClassic
       ? TabSplitLayout.fraction(at: point.x - divider.area.minX, width: divider.area.width)
       : divider.ratio(at: point)
   }
-
   func adjusted(_ direction: AdjustmentStep) -> Double {
     let ratio = TabSplitLayout.adjusted(
       divider.ratio, direction: direction, width: isClassic ? divider.area.width : nil)
     return isClassic ? ratio : TerminalSplitLayout.clamped(ratio)
   }
 }
-
 struct WorkspaceDividerDrag {
   let start: CGPoint
   private(set) var lastRatio: Double?
-
   mutating func move(to point: CGPoint, in grip: WorkspaceDividerGeometry) -> Double? {
     guard !grip.isLocked, lastRatio != nil || hypot(point.x - start.x, point.y - start.y) >= 1
     else { return nil }
@@ -415,25 +373,21 @@ struct WorkspaceDividerDrag {
     lastRatio = ratio
     return ratio
   }
-
   func finish(at point: CGPoint, in grip: WorkspaceDividerGeometry) -> Double? {
     lastRatio != nil && !grip.isLocked ? grip.ratio(at: point) : nil
   }
 }
-
 struct WorkspacePaneDividers {
   let layout: WorkspaceDividerLayout
   let source: WorkspaceDividerLayout
   let drag: ([Int], Double) -> Void
   let commit: ([Int], Double) -> Void
 }
-
 /// Small numeric badge matching a visible tab to its workspace pane.
 public struct PaneNumberBadge {
   let number: Int
   /// Creates a badge for the given pane number.
   public init(_ number: Int) { self.number = number }
-
   /// Displays the pane number with a VoiceOver label.
   public func makeView(in context: NativeViewContext) -> NativeView {
     let font = NativeFont.monospacedDigitSystemFont(
@@ -447,7 +401,6 @@ public struct PaneNumberBadge {
     return SizedContent(stack, width: max(fit.width + 6, 14), height: max(fit.height, 15))
   }
 }
-
 enum PaneArrangement: String, CaseIterable {
   case columns = "Columns"
   case rows = "Rows"
@@ -460,7 +413,6 @@ enum PaneArrangement: String, CaseIterable {
     }
   }
 }
-
 extension PaneLayout {
   func arranged(_ arrangement: PaneArrangement) -> Self {
     let leaves = keys.map(Self.pane)
@@ -479,7 +431,6 @@ extension PaneLayout {
       return Self.balanced(rows[...], axis: .rows)
     }
   }
-
   private static func balanced(_ nodes: ArraySlice<Self>, axis: TerminalSplitAxis) -> Self {
     if nodes.count == 1 { return nodes[nodes.startIndex] }
     let half = (nodes.count + 1) / 2
@@ -488,7 +439,6 @@ extension PaneLayout {
       first: balanced(nodes.prefix(half), axis: axis),
       second: balanced(nodes.dropFirst(half), axis: axis))
   }
-
   /// Moves a visible pane to an edge of another, or swaps their contents at the center.
   public func moving(_ source: Key, to target: Key, edge: TabPaneEdge?) -> Self {
     guard source != target, keys.contains(source), keys.contains(target) else { return self }
@@ -496,30 +446,33 @@ extension PaneLayout {
     return rest.splitting(target, with: source, axis: edge.axis, before: edge.isBefore)
   }
 }
-
 #if os(macOS)
-  final class PaneClickMonitor: NSView {
-    var onClick: (@MainActor (CGPoint) -> Void)?
+  class MacWindowEventMonitorView: NSView {
     private var monitor: Any?
-    override var isFlipped: Bool { true }
+    var eventMask: NSEvent.EventTypeMask { [] }
+    func handleMonitorEvent(_ event: NSEvent) -> NSEvent? { event }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       stop()
       guard unsafe window != nil else { return }
-      monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
-        [weak self] event in
-        self?.handleMouseDown(at: event.locationInWindow, in: event.window)
-        return event
+      monitor = NSEvent.addLocalMonitorForEvents(matching: eventMask) { [weak self] event in
+        self?.handleMonitorEvent(event) ?? event
       }
     }
-
     func stop() {
       if let monitor { NSEvent.removeMonitor(monitor) }
       monitor = nil
     }
-
+  }
+  final class PaneClickMonitor: MacWindowEventMonitorView {
+    var onClick: (@MainActor (CGPoint) -> Void)?
+    override var isFlipped: Bool { true }
+    override var eventMask: NSEvent.EventTypeMask { [.leftMouseDown, .rightMouseDown] }
+    override func handleMonitorEvent(_ event: NSEvent) -> NSEvent? {
+      handleMouseDown(at: event.locationInWindow, in: event.window)
+      return event
+    }
     func handleMouseDown(at location: NSPoint, in source: NSWindow?) {
       guard let window = unsafe window, source === window else { return }
       let point = convert(location, from: nil)
@@ -534,7 +487,6 @@ extension PaneLayout {
         false, false, false, self
       )
     }
-
     func gestureRecognizer(
       _ recognizer: UIGestureRecognizer,
       shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer

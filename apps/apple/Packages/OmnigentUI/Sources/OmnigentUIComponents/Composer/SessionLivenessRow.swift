@@ -7,21 +7,17 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 struct ExecutionContextRow {
   enum LabelStyle {
     case summary
     case host(showsName: Bool)
   }
-
   let labelStyle: LabelStyle
   let context: ExecutionContext
-  /// The session's reconnect and host moves; the offline host's sheets show from its notice.
   private let fallback: SessionLivenessActions
   private let bindings: ComposerMenuBindings?
   private var liveness: SessionLivenessActions { bindings?.current.extras.liveness ?? fallback }
   private let isPresented: Bool
-
   init(
     context: ExecutionContext, liveness: SessionLivenessActions = SessionLivenessActions(),
     bindings: ComposerMenuBindings? = nil, labelStyle: LabelStyle = .summary,
@@ -31,7 +27,6 @@ struct ExecutionContextRow {
       labelStyle, context, liveness, bindings, isPresented
     )
   }
-
   private func hostActions(_ popover: PullRequestPopover, in values: NativeViewContext)
     -> ExecutionHostActions
   {
@@ -52,14 +47,11 @@ struct ExecutionContextRow {
       actions.switchHost = { [weak popover] in
         popover?.close()
         guard let route = liveness.switchHost else { return }
-        Task { @MainActor in
-          HostMoveSheet.present(route.kind, actions: route.actions, in: values)
-        }
+        Task { @MainActor in HostMoveSheet.present(route.kind, actions: route.actions, in: values) }
       }
     }
     return actions
   }
-
   private var summary: String { context.summary() }
   private var labelText: String? {
     switch labelStyle {
@@ -67,19 +59,19 @@ struct ExecutionContextRow {
     case .host(let showsName): showsName ? context.host : nil
     }
   }
-
   func makeView(in values: NativeViewContext) -> NativeView {
     let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center)
     let warning = context.unavailableReason != nil
     let color: NativeColor = warning ? Theme.warning.resolve(in: values) : .secondaryText
     line.append(
       contentIcon(
-        warning ? "exclamationmark.triangle.fill" : (context.hostKind == .cloud ? "cloud" : "desktopcomputer"),
-        size: 14, color: color))
+        warning
+          ? "exclamationmark.triangle.fill"
+          : (context.hostKind == .cloud ? "cloud" : "desktopcomputer"), size: 14, color: color))
     if let labelText {
       line.append(
-        contentLabel(labelText, font: values.font(.caption1), color: color, lines: 1),
-        share: 1, hugs: true)
+        contentLabel(labelText, font: values.font(.caption1), color: color, lines: 1), share: 1,
+        hugs: true)
     }
     if !warning, let online = context.isHostOnline {
       line.append(
@@ -116,16 +108,13 @@ struct ExecutionContextRow {
     return badge
   }
 }
-
 struct ExecutionHostActions {
   var reconnect: (@MainActor () -> Void)?
   var switchHost: (@MainActor () -> Void)?
 }
-
 struct ExecutionContextDetails {
   let context: ExecutionContext
   var hostActions = ExecutionHostActions()
-
   func makeView(in values: NativeViewContext) -> NativeView {
     let column = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large))
     if let reason = context.unavailableReason {
@@ -178,16 +167,13 @@ struct ExecutionContextDetails {
     return column.named("composer-context-details")
   }
 }
-
 struct SessionLivenessRow {
   let notice: SessionLivenessNotice
   let actions: SessionLivenessActions
-
   private enum Mark {
     case spinner
     case symbol(String, ThemeColor)
   }
-
   private var mark: Mark {
     if notice.failedLaunch != nil { return .symbol("exclamationmark.triangle.fill", Theme.failure) }
     switch notice.liveness {
@@ -197,13 +183,11 @@ struct SessionLivenessRow {
     default: return .symbol("moon.zzz", .secondary)
     }
   }
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let host = LivenessHost(frame: .zero)
     host.update(self, in: context)
     return host
   }
-
   fileprivate func line(in context: NativeViewContext, sheets: SessionLivenessSheets) -> NativeView?
   {
     let row = NativeStack(
@@ -235,18 +219,14 @@ struct SessionLivenessRow {
     return row.named("composer-liveness")
   }
 }
-
-/// Keep the sheet alive through connection status changes and wait for dismissal before replacing it.
 final class LivenessHost: NativeSlot {
-  private let local = SessionLivenessSheets()
-  private let observation = NativeObservation()
+  private let (local, observation) = (SessionLivenessSheets(), NativeObservation())
   private var model: SessionLivenessRow?
   private var values = NativeViewContext()
   private var sheets: SessionLivenessSheets { model?.actions.sheets ?? local }
   private weak var active: NativeSheet?
   private var showing: SessionLivenessSheet?
   private var pendingFork: (@MainActor () -> Void)?
-
   func update(_ row: SessionLivenessRow, in context: NativeViewContext) {
     (model, values) = (row, context)
     values.presentationAnchor = self
@@ -257,12 +237,10 @@ final class LivenessHost: NativeSlot {
     }
     if contentIsAttached { watch() }
   }
-
   private func watch() {
     observation.bind(
       { [weak self] in self?.sheets.shown }, update: { [weak self] in self?.reconcile($0) })
   }
-
   private func reconcile(_ next: SessionLivenessSheet?) {
     guard let model, contentIsAttached else { return }
     if let active {
@@ -299,7 +277,6 @@ final class LivenessHost: NativeSlot {
       })
     if active == nil { (showing, sheets.shown) = (nil, nil) }
   }
-
   private func didDismiss() {
     (active, showing) = (nil, nil)
     let fork = pendingFork
@@ -308,12 +285,10 @@ final class LivenessHost: NativeSlot {
     reconcile(sheets.shown)
   }
 }
-
 struct ReconnectSessionSheet {
   let notice: SessionLivenessNotice
   let actions: SessionLivenessActions
   let show: @MainActor (SessionLivenessSheet?) -> Void
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let stack = NativeStack(spacing: Theme.Spacing.large, insets: .init(Theme.Spacing.large))
     stack.append(contentLabel(notice.message, font: context.font(.body)))
@@ -330,8 +305,8 @@ struct ReconnectSessionSheet {
               font: .monospacedSystemFont(ofSize: context.font(.body).pointSize, weight: .regular),
               selectable: true
             ).named("reconnect-session-command"),
-            contentCopy(command, label: "Copy Command", showsLabel: true, in: context)
-              .named("reconnect-session-copy"),
+            contentCopy(command, label: "Copy Command", showsLabel: true, in: context).named(
+              "reconnect-session-copy"),
           ]))
     }
     if actions.switchHost != nil {
@@ -374,14 +349,13 @@ struct ReconnectSessionSheet {
     }
     return NativeScrollPane(content: stack).named("reconnect-session-sheet")
   }
-
   private func reconnectThisMachine(
     _ reconnect: @escaping @MainActor () async -> String?, in context: NativeViewContext
   ) -> NativeView {
     let busy = NativeValue.local(false)
     let status = NativeValue<String?>.local(nil)
     return context.formSection(views: [
-      ObservedContent(reading: { busy.value }) { working in
+      ObservedContent({ busy.value }) { working in
         if working { return LoadingCaptionView(title: "Reconnecting this Mac…") }
         return ContentAction("Reconnect This Mac", symbol: "bolt.horizontal.circle", in: context) {
           guard !busy.value else { return }
@@ -393,7 +367,7 @@ struct ReconnectSessionSheet {
           }
         }.named("reconnect-session-this-machine")
       },
-      ObservedContent(reading: { status.value }) {
+      ObservedContent({ status.value }) {
         $0.map { context.formDetail($0).named("reconnect-session-this-machine-status") }
       },
       context.formDetail(

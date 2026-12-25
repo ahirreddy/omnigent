@@ -76,15 +76,8 @@ pub fn native_shell_offset(text: &str, harness: &str) -> Option<usize> {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] #[allow(clippy::struct_excessive_bools, reason = "independent parts of one send, each refusing a shell command")] pub struct ShellSendContext => "What a draft's send carries besides its text." {
-        pub mentions: bool => "Workspace paths tagged with `@`.",
-        pub quotes: bool => "Reply quotes.",
-        pub review_comments: bool => "Local review comments.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ShellInput => "A draft the session would run as a shell command." {
-        pub offset: usize => "The byte offset of its `!`.",
-        pub refusal: Option<&'static str> => "Why sending it is refused; `None` when it can go out.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] #[allow(clippy::struct_excessive_bools, reason = "independent parts of one send, each refusing a shell command")] pub struct ShellSendContext { pub mentions: bool, pub quotes: bool, pub review_comments: bool }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ShellInput { pub offset: usize, pub refusal: Option<&'static str> }
 }
 
 /// Whether `text` is a shell command in a session of `harness` that the viewer at `permission_level` (`None` when unknown, read as the owner, as the web does) sends with `context`, and why such a send is refused.

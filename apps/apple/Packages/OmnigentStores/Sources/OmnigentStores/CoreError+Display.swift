@@ -247,6 +247,11 @@ nonisolated func sleepIfNotCancelled(for duration: Duration) async -> Bool {
 }
 extension String {
   nonisolated var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+  nonisolated var withoutTrailingSlashes: String {
+    var value = self
+    while value.hasSuffix("/") { value.removeLast() }
+    return value
+  }
   nonisolated static func skillsWarning(_ warnings: [String]) -> String? {
     warnings.isEmpty ? nil : "Some skills could not be read: \(warnings.joined(separator: "; "))"
   }
@@ -266,6 +271,11 @@ extension URL {
 extension UserDefaults {
   func decodeJSON<Value: Decodable>(_ type: Value.Type, forKey key: String) -> Value? {
     data(forKey: key).flatMap { try? JSONDecoder().decode(type, from: $0) }
+  }
+  @discardableResult func encodeJSON(_ value: some Encodable, forKey key: String) -> Bool {
+    guard let data = try? JSONEncoder().encode(value) else { return false }
+    set(data, forKey: key)
+    return true
   }
 }
 extension Set {
@@ -375,8 +385,7 @@ struct ConnectionRecovery: Equatable {
     for scheme in ["https://", "http://"] where trimmed.hasPrefix(scheme) {
       trimmed.removeFirst(scheme.count)
     }
-    while trimmed.hasSuffix("/") { trimmed.removeLast() }
-    return trimmed
+    return trimmed.withoutTrailingSlashes
   }
 }
 /// The connection's reachability, as every warning shows it.
@@ -411,30 +420,26 @@ struct ConnectionRecovery: Equatable {
       (warningTask, visibleDisruption) = (nil, nil)
     }
     if reachability.isDisrupted {
-      scheduleWarning()
+      if visibleDisruption != nil || warningDelay == .zero || reachability == .offline {
+        visibleDisruption = reachability
+      } else if warningTask == nil {
+        warningTask = scheduleAfter(warningDelay) { store in
+          if store.reachability.isDisrupted { store.visibleDisruption = store.reachability }
+          store.warningTask = nil
+        }
+      }
       hideReconnected()
     } else if recovery.server != before.server {
       hideReconnected()
     }
     guard recovered else { return false }
     reconnections += 1
-    if wasVisible { showReconnected() }
-    return true
-  }
-  private func scheduleWarning() {
-    if visibleDisruption != nil || warningDelay == .zero || reachability == .offline {
-      visibleDisruption = reachability
-    } else if warningTask == nil {
-      warningTask = scheduleAfter(warningDelay) { store in
-        if store.reachability.isDisrupted { store.visibleDisruption = store.reachability }
-        store.warningTask = nil
-      }
+    if wasVisible {
+      showsReconnected = true
+      noticeTask?.cancel()
+      noticeTask = scheduleAfter(noticeDuration) { $0.showsReconnected = false }
     }
-  }
-  private func showReconnected() {
-    showsReconnected = true
-    noticeTask?.cancel()
-    noticeTask = scheduleAfter(noticeDuration) { $0.showsReconnected = false }
+    return true
   }
   private func scheduleAfter(
     _ delay: Duration, _ action: @escaping @MainActor (ConnectionHealth) -> Void
@@ -592,10 +597,8 @@ nonisolated public struct SupervisionContent: Hashable, Sendable {
       case .question: "Has a question for you"
       case .update: "Needs your input in Omnigent"
       }
-    return Self(
-      identifier: "\(serverURL)/d/\(card.id)",
-      threadIdentifier: thread(serverURL: serverURL, sessionID: openSessionID),
-      title: title(sessionTitle), body: body, category: category,
+    return make(
+      id: "\(serverURL)/d/\(card.id)", title: sessionTitle, body: body, category: category,
       payload: SupervisionPayload(
         serverURL: serverURL, sessionID: sessionID, openSessionID: openSessionID,
         decisionID: card.id, kind: kind))
@@ -604,10 +607,8 @@ nonisolated public struct SupervisionContent: Hashable, Sendable {
   public static func turnEnded(
     _ kind: SupervisionKind, serverURL: String, sessionID: String, sessionTitle: String?
   ) -> Self {
-    Self(
-      identifier: "\(serverURL)/c/\(sessionID)/turn",
-      threadIdentifier: thread(serverURL: serverURL, sessionID: sessionID),
-      title: title(sessionTitle),
+    make(
+      id: "\(serverURL)/c/\(sessionID)/turn", title: sessionTitle,
       body: kind == .failed ? "Stopped with an error" : "Finished and ready for you",
       category: .update,
       payload: SupervisionPayload(
@@ -617,16 +618,21 @@ nonisolated public struct SupervisionContent: Hashable, Sendable {
   public static func failure(
     _ error: SupervisionError, payload: SupervisionPayload, sessionTitle: String?
   ) -> Self {
-    Self(
-      identifier: "\(payload.serverURL)/c/\(payload.sessionID)/failure",
-      threadIdentifier: thread(serverURL: payload.serverURL, sessionID: payload.openSessionID),
-      title: title(sessionTitle), body: error.message, category: .update,
+    make(
+      id: "\(payload.serverURL)/c/\(payload.sessionID)/failure", title: sessionTitle,
+      body: error.message, category: .update,
       payload: SupervisionPayload(
         serverURL: payload.serverURL, sessionID: payload.sessionID,
         openSessionID: payload.openSessionID, decisionID: nil, kind: payload.kind))
   }
-  static func thread(serverURL: String, sessionID: String) -> String {
-    "\(serverURL)/c/\(sessionID)"
+  private static func make(
+    id: String, title sessionTitle: String?, body: String, category: SupervisionCategory,
+    payload: SupervisionPayload
+  ) -> Self {
+    Self(
+      identifier: id,
+      threadIdentifier: "\(payload.serverURL)/c/\(payload.openSessionID)",
+      title: title(sessionTitle), body: body, category: category, payload: payload)
   }
   static func title(_ sessionTitle: String?) -> String {
     let trimmed = sessionTitle?.trimmed ?? ""
@@ -684,9 +690,7 @@ nonisolated public enum SupervisionReply {
     }
   }
   static func singleTextField(_ fields: [FormField]) -> FormField? {
-    guard fields.count == 1, let field = fields.first, field.kind == .text, !field.isSecret
-    else { return nil }
-    return field
+    fields.count == 1 && fields[0].kind == .text && !fields[0].isSecret ? fields[0] : nil
   }
 }
 /// The core calls supervision needs: the decisions a session waits on now, and answering one.
@@ -704,33 +708,23 @@ public enum SupervisionActionRouter {
     source: any SupervisionDecisionSource
   ) async throws(SupervisionError) -> DecisionResponse {
     guard let decisionID = payload.decisionID else { throw .actionNotOffered }
-    guard let server = source.supervisedServerURL, ServerURLMatch.same(server, payload.serverURL)
+    guard let server = source.supervisedServerURL,
+      server.lowercased().withoutTrailingSlashes
+        == payload.serverURL.lowercased().withoutTrailingSlashes
     else { throw .notConnected }
     let cards = try await source.pendingDecisions(sessionID: payload.sessionID)
     guard let card = cards.first(where: { $0.id == decisionID && !$0.answered })
     else { throw .requestGone }
     guard SupervisionCategory.of(card).actions.contains(action) else { throw .actionNotOffered }
-    let response = try response(for: action, card: card, text: text)
+    let response: DecisionResponse =
+      switch action {
+      case .approve: .approve
+      case .deny: .decline
+      case .reply: try SupervisionReply.response(for: card, text: text ?? "")
+      }
     try await source.resolve(
       sessionID: payload.sessionID, decisionID: decisionID, response: response)
     return response
-  }
-  static func response(for action: SupervisionAction, card: DecisionCard, text: String?)
-    throws(SupervisionError) -> DecisionResponse
-  {
-    switch action {
-    case .approve: .approve
-    case .deny: .decline
-    case .reply: try SupervisionReply.response(for: card, text: text ?? "")
-    }
-  }
-}
-nonisolated enum ServerURLMatch {
-  static func same(_ lhs: String, _ rhs: String) -> Bool { normalized(lhs) == normalized(rhs) }
-  private static func normalized(_ url: String) -> String {
-    var value = url.lowercased()
-    while value.hasSuffix("/") { value.removeLast() }
-    return value
   }
 }
 /// Requests already notified, so the live path and the background poll each notify a request once.

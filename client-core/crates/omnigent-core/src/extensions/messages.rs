@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use super::{
     EXTENSION_RPC_SOURCE, ExtensionIdentity, MAX_ERROR_CHARS, MAX_EXTENSION_MESSAGE_BYTES, bounded,
 };
-use crate::macros::pub_enums;
+use crate::macros::{pub_enums, table};
 
 const MAX_MESSAGE_NODES: usize = 5_000;
 const MAX_SESSION_PAGE_BYTES: usize = 512 * 1024;
@@ -21,22 +21,15 @@ const MAX_DEPTH: usize = 20;
 const MAX_OBJECT_ENTRIES: usize = 256;
 const SCALAR_BYTES: usize = 8;
 
-const HOST_METHODS: [(&str, Option<&str>); 14] = [
-    ("navigation.openPage", Some("navigation")),
-    ("navigation.openSession", Some("navigation")),
-    ("navigation.openNewSession", Some("navigation")),
-    ("navigation.openExternal", Some("navigation")),
-    ("theme.getCurrent", None),
-    ("theme.subscribe", None),
-    ("storage.user.get", Some("storage.user")),
-    ("storage.user.set", Some("storage.user")),
-    ("storage.user.delete", Some("storage.user")),
-    ("sessions.getCached", Some("sessions.read")),
-    ("sessions.listPage", Some("sessions.read")),
-    ("sessions.pullRequest", Some("sessions.read")),
-    ("projects.list", Some("projects.read")),
-    ("projects.create", Some("projects.write")),
-];
+const HOST_METHODS: [(&str, Option<&str>); 14] = table! {
+    ("navigation.openPage", Some("navigation")), ("navigation.openSession", Some("navigation")),
+    ("navigation.openNewSession", Some("navigation")), ("navigation.openExternal", Some("navigation")),
+    ("theme.getCurrent", None), ("theme.subscribe", None),
+    ("storage.user.get", Some("storage.user")), ("storage.user.set", Some("storage.user")),
+    ("storage.user.delete", Some("storage.user")), ("sessions.getCached", Some("sessions.read")),
+    ("sessions.listPage", Some("sessions.read")), ("sessions.pullRequest", Some("sessions.read")),
+    ("projects.list", Some("projects.read")), ("projects.create", Some("projects.write"))
+};
 
 /// The permission a host method needs: `Some(None)` for one every extension may call, `None` for a method the host does not have.
 #[must_use]
@@ -63,12 +56,10 @@ pub fn granted_host_methods(permissions: &[String]) -> Vec<String> {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq)] pub enum ExtensionInbound => "A message from an extension's page." {
-        Ready => "The page activated.",
-        Incompatible { sdk_api_version: f64 => "The SDK's version." } => "The page's SDK speaks another bridge version.",
-        Failed { message: String => "Why." } => "The page failed to activate.",
-        Request { request_id: String => "Unique among the page's requests in flight.", method: String => "The method.", params: Option<Value> => "Its parameters, as sent.", } => "A host method call.",
-        Cancel { request_id: String => "The request." } => "The page gave up on a request.",
+    #[derive(Debug, Clone, PartialEq)] pub enum ExtensionInbound {
+        Ready, Incompatible { sdk_api_version: f64 }, Failed { message: String },
+        Request { request_id: String, method: String, params: Option<Value> },
+        Cancel { request_id: String },
     }
 }
 

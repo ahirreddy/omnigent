@@ -1,16 +1,13 @@
 //! Add nested agent over REST: create payload, policy/capability pre-flight, approval inheritance,
 //! sandbox targeting, and server refusal mapping.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
-use crate::client::SessionError as E;
 use crate::client::create::FirstMessage;
 use crate::client::sessions::test_support::summary_of;
-use crate::client::test_support::{RouteTransport, connected, run};
+use crate::client::test_support::prelude::*;
 use crate::creation::{CreationError as CE, CreationSelection, SandboxTarget};
 use crate::nested_creation::{CLIENT_CREATE_TOKEN_LABEL, NESTED_AGENTS_UNAVAILABLE, NestedRequest};
-use crate::testing::{chk, eqs, for_cases};
-use serde_json::{Value, json};
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+use SessionError as E;
+const HEX_TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const HOSTS: &str = r#"{"hosts":[{"host_id":"mac","name":"mac","status":"online","configured_harnesses":{"codex-native":true}},{"host_id":"box","name":"box","status":"online","configured_harnesses":{"codex-native":true}},{"host_id":"sbx","name":"sbx","status":"online","sandbox_provider":"modal","configured_harnesses":{"codex-native":true}}]}"#;
 fn server(policy: &str) -> RouteTransport {
     let t = RouteTransport::local();
@@ -34,14 +31,14 @@ fn req(source_host: &str) -> NestedRequest {
     NestedRequest {
         source_id: "conv_source".into(),
         source_host_id: Some(source_host.into()),
-        client_token: TOKEN.into(),
+        client_token: HEX_TOKEN.into(),
     }
 }
 
 #[test]
 fn create_token_contract_and_approval_inheritance() {
     let created = summary_of(
-        &json!({"labels": {CLIENT_CREATE_TOKEN_LABEL: TOKEN}}),
+        &json!({"labels": {CLIENT_CREATE_TOKEN_LABEL: HEX_TOKEN}}),
         None,
         true,
     );
@@ -78,8 +75,8 @@ fn create_token_contract_and_approval_inheritance() {
     );
     chk! { go(&fast, &req("sbx"), "") => Err(E::Creation(CE::Unavailable(_))); go(&sel("sbx"), &req("mac"), "") => Err(E::Creation(CE::Unavailable(_))); }
     eqs! {
-        (created.client_create_token.as_deref(), summary_of(&json!({}), Some(&created), true).client_create_token.as_deref(), summary_of(&json!({"labels": Value::Null}), Some(&created), true).client_create_token) => (Some(TOKEN), Some(TOKEN), None);
-        (sid.as_str(), b["sibling_source_id"].as_str(), b["labels"][CLIENT_CREATE_TOKEN_LABEL].as_str(), mod_ov.as_str()) => ("conv_new", Some("conv_source"), Some(TOKEN), Some("codex-fast"));
+        (created.client_create_token.as_deref(), summary_of(&json!({}), Some(&created), true).client_create_token.as_deref(), summary_of(&json!({"labels": Value::Null}), Some(&created), true).client_create_token) => (Some(HEX_TOKEN), Some(HEX_TOKEN), None);
+        (sid.as_str(), b["sibling_source_id"].as_str(), b["labels"][CLIENT_CREATE_TOKEN_LABEL].as_str(), mod_ov.as_str()) => ("conv_new", Some("conv_source"), Some(HEX_TOKEN), Some("codex-fast"));
     }
 }
 

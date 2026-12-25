@@ -6,11 +6,10 @@ use url::Url;
 const LOCAL_HOSTS: [&str; 4] = ["localhost", "127.0.0.1", "[::1]", "::1"];
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ServerUrlError => "Why a user-entered server URL was rejected." {
-        #[error("Server URL is empty.")] Empty => "Nothing but whitespace was entered.",
-        #[error("Invalid URL: {0}")] Invalid(String) => "The input (with any default scheme added) does not parse as a URL with a host.",
-        #[error("Unsupported scheme '{0}'. Use https.")] UnsupportedScheme(String) => "A scheme other than http or https.",
-        #[error("This build requires https:// server URLs.")] InsecureHttpNotAllowed => "`http://` while insecure http is not allowed.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ServerUrlError {
+        #[error("Server URL is empty.")] Empty, #[error("Invalid URL: {0}")] Invalid(String),
+        #[error("Unsupported scheme '{0}'. Use https.")] UnsupportedScheme(String),
+        #[error("This build requires https:// server URLs.")] InsecureHttpNotAllowed
     }
 }
 

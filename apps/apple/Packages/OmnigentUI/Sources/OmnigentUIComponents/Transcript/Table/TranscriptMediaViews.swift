@@ -6,10 +6,8 @@ import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
-  typealias TranscriptTableMentionChips = TranscriptMentionChips
 #else
   import UIKit
-  typealias TranscriptCollectionMentionChips = TranscriptMentionChips
 #endif
 
 @MainActor struct TranscriptImageScope {
@@ -28,7 +26,6 @@ import OmnigentPlatform
     return true
   }
 }
-
 struct TranscriptCollectionStripLayout: Equatable {
   let size: CGSize
   let frames: [CGRect]
@@ -68,7 +65,6 @@ struct TranscriptCollectionStripLayout: Equatable {
     NativeImage.symbol(path.symbol, pointSize: font.pointSize)?.size ?? .zero
   }
 }
-
 final class TranscriptMentionChips: TranscriptFlippedView {
   private weak var style: TranscriptNativeTextStyle?
   private var chips: [Chip] = []
@@ -111,7 +107,6 @@ final class TranscriptMentionChips: TranscriptFlippedView {
     }
     idealSize = layout.size
   }
-
   private final class Chip: TranscriptFlippedView {
     private let icon = NativeIcon()
     private let title = NativeLabel("", lines: 1)
@@ -145,7 +140,6 @@ final class TranscriptMentionChips: TranscriptFlippedView {
     }
   }
 }
-
 #if os(macOS)
   extension TranscriptMentionChips: TranscriptTableAccessorySurface {
     static func measure(_ mentions: [UserPrompt.Mention], width: CGFloat) -> CGSize {
@@ -172,7 +166,16 @@ final class TranscriptMentionChips: TranscriptFlippedView {
         background: NSColor.quaternaryLabelColor.resolved(in: values))
     }
   }
-
+  extension MacChatPhoto {
+    static func load(suggestedName: String?, read: () async throws -> Data) async throws
+      -> MacChatPhoto
+    {
+      let data = try await read()
+      try Task.checkCancellation()
+      return MacChatPhoto(
+        data: data, image: try await preview(from: data), suggestedName: suggestedName)
+    }
+  }
   final class TranscriptTableImageView: TranscriptFlippedView, TranscriptTableBlockSurface {
     struct Image: Equatable {
       let source: String
@@ -272,13 +275,10 @@ final class TranscriptMentionChips: TranscriptFlippedView {
       request = Task { [weak self, weak style] in
         let result: Result<MacChatPhoto, any Error>
         do {
-          let data = try await MarkdownImageSource.read(image.source, using: links)
-          try Task.checkCancellation()
-          let photo = try await MacChatPhoto.preview(from: data)
           result = .success(
-            MacChatPhoto(
-              data: data, image: photo,
-              suggestedName: MarkdownImageSource(image.source)?.suggestedName))
+            try await MacChatPhoto.load(
+              suggestedName: MarkdownImageSource(image.source)?.suggestedName
+            ) { try await MarkdownImageSource.read(image.source, using: links) })
         } catch { result = .failure(error) }
         guard !Task.isCancelled, let self, let style, self.key == key,
           style.markdownImages.generation == generation,
@@ -312,7 +312,6 @@ final class TranscriptMentionChips: TranscriptFlippedView {
       detachView(&failure)
     }
   }
-
   @MainActor final class TranscriptTableImageSizes {
     struct Key: Hashable {
       var row: String
@@ -352,7 +351,6 @@ final class TranscriptMentionChips: TranscriptFlippedView {
       return MacChatImageView.size(geometry(for: key), width: width).height
     }
   }
-
   final class TranscriptTableMathView: NSImageView, TranscriptTableBlockSurface {
     struct Equation {
       let request: RichBlockRequest
@@ -510,7 +508,6 @@ final class TranscriptMentionChips: TranscriptFlippedView {
       }
     }
   }
-
   final class TranscriptCollectionImageSizes {
     typealias Geometry = MobileMarkdownImagePreview.Geometry
     enum AttachmentSize {
@@ -552,7 +549,6 @@ final class TranscriptMentionChips: TranscriptFlippedView {
       return true
     }
   }
-
   final class TranscriptCollectionPhoto {
     private var task: Task<Void, Never>?
     private var photo: MobileChatPhoto?
@@ -606,8 +602,7 @@ final class TranscriptMentionChips: TranscriptFlippedView {
       }
     }
   }
-
-  final class TranscriptCollectionImageCell: TranscriptNativeCellView, TranscriptCollectionFlashRow,
+  final class TranscriptCollectionImageCell: TranscriptNativeCellView, TranscriptFlashRow,
     TranscriptCollectionMessageActions, UIContextMenuInteractionDelegate
   {
     let style: TranscriptCollectionTextStyle
@@ -782,11 +777,10 @@ final class TranscriptMentionChips: TranscriptFlippedView {
       }
     }
   }
-
   final class TranscriptCollectionFigures: UIView {
     private let style: TranscriptCollectionTextStyle
     private let environment: TranscriptCollectionRowEnvironment
-    private let content = TranscriptCollectionHostedContent()
+    private let content = TranscriptHostedContent()
     private var shown: TranscriptTableShown?
     private var styleSerial = -1
     private(set) weak var trailingRun: MessageTextRunView?
@@ -845,7 +839,6 @@ final class TranscriptMentionChips: TranscriptFlippedView {
       return view
     }
   }
-
   private struct FigureStack: TranscriptFigureContent {
     var width: CGFloat { shown.width }
     var isFigure: Bool { true }
@@ -868,7 +861,6 @@ final class TranscriptMentionChips: TranscriptFlippedView {
       return stack
     }
   }
-
   extension TranscriptCollectionTextView {
     func placeMentions(
       _ message: TranscriptTableTextMessage, frames: TranscriptCollectionTextFrames
@@ -879,7 +871,7 @@ final class TranscriptMentionChips: TranscriptFlippedView {
         clearMentions()
         return
       }
-      let view = mount(&mentionChips) { TranscriptCollectionMentionChips(frame: frame) }
+      let view = mount(&mentionChips) { TranscriptMentionChips(frame: frame) }
       view.frame = frame
       view.show(
         paths, layout: chips, font: style.captionFont, locale: style.locale,

@@ -13,7 +13,6 @@ nonisolated struct MessageTableColors: Hashable, Sendable {
   let grid: NativeColor
   let header: NativeColor
   let border: NativeColor
-
   @MainActor init(environment: NativeViewContext) {
     let palette = environment.omnigentTheme.palette(for: environment.colorScheme)
     let canvas =
@@ -21,26 +20,24 @@ nonisolated struct MessageTableColors: Hashable, Sendable {
       ?? (environment.colorScheme == .dark ? NativeColor(white: 0.08, alpha: 1) : .white)
     (grid, card, header, border) = (
       canvas.resolved(in: environment),
-      (palette.sidebarTint ?? ThemeColor.surface.resolve(in: environment)).resolved(in: environment),
+      (palette.sidebarTint ?? ThemeColor.surface.resolve(in: environment)).resolved(
+        in: environment),
       ThemeColor.userBubble.opacity(0.8).resolve(in: environment),
       ThemeColor.border.resolve(in: environment)
     )
   }
 }
-
 nonisolated struct MessageTableBackdrop: Equatable {
   var frame: CGRect
   let gridTop: CGFloat
   var headerBottom: CGFloat
   let colors: MessageTableColors
-
   var grid: CGRect {
     let padding = MessageTextMetrics.small
     return CGRect(
       x: frame.minX + padding, y: gridTop, width: max(0, frame.width - 2 * padding),
       height: max(0, frame.maxY - padding - gridTop))
   }
-
   func draw(in context: CGContext) {
     func panel(_ rect: CGRect, radius: CGFloat, fill: NativeColor, header: Bool) {
       guard rect.width > 1, rect.height > 1 else { return }
@@ -66,7 +63,6 @@ nonisolated struct MessageTableBackdrop: Equatable {
     panel(frame, radius: MessageTextMetrics.tableCardRadius, fill: colors.card, header: false)
     panel(grid, radius: MessageTextMetrics.tableGridRadius, fill: colors.grid, header: true)
   }
-
   fileprivate func layer() -> CALayer {
     let layer = CALayer()
     (layer.frame, layer.cornerRadius, layer.backgroundColor, layer.borderColor, layer.borderWidth) =
@@ -89,7 +85,6 @@ nonisolated struct MessageTableBackdrop: Equatable {
     return layer
   }
 }
-
 nonisolated enum MessageTextMetrics {
   static let extraSmall: CGFloat = 4
   static let small: CGFloat = 8
@@ -110,15 +105,12 @@ nonisolated enum MessageTextMetrics {
     static let controlTarget: CGFloat = 44
   #endif
 }
-
 nonisolated enum MessageTextShape: Equatable {
   case codeBlock(CGRect)
   case table(MessageTableBackdrop)
   case fill(CGRect, Fill)
   case image(CGImage, CGRect)
-
   enum Fill: Equatable, Sendable { case separator, border, hover, quoteBar }
-
   @MainActor func layer(palette: MessageTextPalette) -> CALayer {
     let layer = CALayer()
     switch self {
@@ -155,14 +147,12 @@ nonisolated enum MessageTextShape: Equatable {
     return layer
   }
 }
-
 nonisolated struct MessageTextLayerCollector {
   private struct QuoteSpan {
     var leading: CGFloat
     var top: CGFloat
     var bottom: CGFloat
   }
-
   let width: CGFloat
   private var codeBlocks: [Int: CGRect] = [:]
   private var quoteBars: [Int: QuoteSpan] = [:]
@@ -172,9 +162,7 @@ nonisolated struct MessageTextLayerCollector {
   private var tables: [Int: CGRect] = [:]
   private var tableBackdrops: [Int: MessageTableBackdrop] = [:]
   private(set) var bottom: CGFloat = 0
-
   init(width: CGFloat) { self.width = width }
-
   var shapes: [MessageTextShape] {
     codeBlocks.keys.sorted().compactMap { codeBlocks[$0].map(MessageTextShape.codeBlock) }
       + quoteBars.keys.sorted().compactMap { id in
@@ -188,7 +176,6 @@ nonisolated struct MessageTextLayerCollector {
       + tableBackdrops.keys.sorted().compactMap { tableBackdrops[$0].map(MessageTextShape.table) }
       + fills + images
   }
-
   mutating func add(_ fragment: NSTextLayoutFragment) {
     guard let paragraph = fragment.textElement as? NSTextParagraph,
       let first = fragment.textLineFragments.first, let last = fragment.textLineFragments.last
@@ -217,9 +204,7 @@ nonisolated struct MessageTextLayerCollector {
     }
     self.bottom = max(self.bottom, bottom)
   }
-
   func frame(of block: Int) -> CGRect? { codeBlocks[block] ?? tables[block] }
-
   private mutating func addMath(in fragment: NSTextLayoutFragment, string: NSAttributedString) {
     let (origin, lines) = (fragment.layoutFragmentFrame.origin, fragment.textLineFragments)
     var found: [MessageTextShape] = []
@@ -240,7 +225,6 @@ nonisolated struct MessageTextLayerCollector {
     }
     images += found
   }
-
   private mutating func place(_ mark: MessageBlockMark, top: CGFloat, bottom: CGFloat) -> CGFloat {
     let span = width - mark.indent
     switch mark.role {
@@ -291,11 +275,9 @@ nonisolated struct MessageTextLayerCollector {
     }
   }
 }
-
 final class MessageTextLayersView: NativeView {
   private var style: MessageTextStyle?
   private(set) var shapes: [MessageTextShape] = []
-
   init() {
     super.init(frame: .zero)
     #if os(macOS)
@@ -306,15 +288,12 @@ final class MessageTextLayersView: NativeView {
       (isUserInteractionEnabled, accessibilityElementsHidden) = (false, true)
     #endif
   }
-
   #if os(macOS)
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
   #endif
-
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
   func show(_ shapes: [MessageTextShape], palette: MessageTextPalette) {
     guard shapes != self.shapes || palette.style != style else { return }
     (style, self.shapes) = (palette.style, shapes)
@@ -328,13 +307,11 @@ final class MessageTextLayersView: NativeView {
     }
   }
 }
-
 nonisolated struct MessageTextFragmentFit {
   struct Geometry {
     var collector: MessageTextLayerCollector
     var height: CGFloat = 0
     var usedWidth: CGFloat = 0
-
     mutating func add(_ fragment: NSTextLayoutFragment) {
       let frame = fragment.layoutFragmentFrame
       height = max(height, frame.maxY)
@@ -344,20 +321,16 @@ nonisolated struct MessageTextFragmentFit {
       collector.add(fragment)
     }
   }
-
   private final class ClosedParagraphs {
     let end: Int
     let geometry: Geometry
     init(end: Int, geometry: Geometry) { (self.end, self.geometry) = (end, geometry) }
   }
-
   private var closed: ClosedParagraphs?
   private(set) var measuredFrom = 0
-
   mutating func keep(through unchanged: Int) {
     if let closed, closed.end > unchanged { self.closed = nil }
   }
-
   mutating func measure(_ manager: NSTextLayoutManager, width: CGFloat, closedThrough end: Int)
     -> Geometry
   {
@@ -384,18 +357,15 @@ nonisolated struct MessageTextFragmentFit {
     return geometry
   }
 }
-
 nonisolated struct MessageTextBlockSpan: Equatable {
   enum Kind: Equatable {
     case code
     case table(width: CGFloat)
   }
-
   var range: NSRange
   var indent: CGFloat
   var kind: Kind
   var header: NSRange?
-
   static func spans(in text: NSAttributedString) -> [Int: Self] {
     var spans: [Int: Self] = [:]
     unsafe text.enumerateAttribute(.messageBlock, in: NSRange(location: 0, length: text.length)) {
@@ -416,7 +386,6 @@ nonisolated struct MessageTextBlockSpan: Equatable {
     }
     return spans
   }
-
   func overflows(width: CGFloat, wraps: Bool) -> Bool {
     switch kind {
     case .code: !wraps
@@ -424,7 +393,6 @@ nonisolated struct MessageTextBlockSpan: Equatable {
     }
   }
 }
-
 nonisolated extension NSAttributedString {
   func overflowText(in range: NSRange, indent: CGFloat) -> NSAttributedString {
     var range = range
@@ -440,7 +408,6 @@ nonisolated extension NSAttributedString {
     return piece
   }
 }
-
 nonisolated extension NSParagraphStyle {
   func unwrapped(shiftedBy shift: CGFloat = 0) -> NSParagraphStyle {
     guard let style = mutableCopy() as? NSMutableParagraphStyle else { return self }
@@ -453,14 +420,12 @@ nonisolated extension NSParagraphStyle {
     return style
   }
 }
-
 #if os(macOS)
   final class MessageTextOverflowView: InnerScrollView {
     let textView: MessageTextKitView
     private(set) var contentWidth: CGFloat = 0
     private let trailingPadding: CGFloat
     var copyFileCitation: (@MainActor (String) -> Void)?
-
     init(
       text: NSAttributedString, palette: MessageTextPalette, trailingPadding: CGFloat,
       minimumWidth: CGFloat = 0
@@ -475,12 +440,7 @@ nonisolated extension NSParagraphStyle {
       ) = (false, false, false, true, true, .none, .allowed)
       textView.configureForMessage(palette: palette)
       textView.isHorizontallyResizable = false
-      if let container = textView.textLayoutManager?.textContainer {
-        (
-          container.lineFragmentPadding, container.widthTracksTextView,
-          container.heightTracksTextView, container.size
-        ) = (0, false, false, CGSize(width: 100_000, height: MessageTextPreparedLayout.unlimitedHeight))
-      }
+      textView.textLayoutManager?.textContainer?.configureForMessageText(width: 100_000)
       textView.textContentStorage?.textStorage?.setAttributedString(text)
       textView.linkAt = { [weak self] point in self?.link(at: point) }
       let citations = MessageTextDocument.citations(in: text)
@@ -488,18 +448,14 @@ nonisolated extension NSParagraphStyle {
         textView.fileMenu = { [weak self] point in
           guard let layout = self?.textView.textLayoutManager, let copy = self?.copyFileCitation
           else { return nil }
-          let areas = MessageTextRaster.areas(citations, in: layout, make: MessageTextFileArea.init)
-          guard let path = areas.first(where: { $0.rect.contains(point) })?.path else { return nil }
-          return FileCitationMenu.menu { copy(path) }
+          return MessageTextRaster.fileMenu(in: citations, at: point, layout: layout, copy: copy)
         }
       }
       documentView = textView
       contentWidth = max(minimumWidth, measuredWidth())
     }
-
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
     private func measuredWidth() -> CGFloat {
       guard let layout = textView.textLayoutManager else { return 0 }
       var width: CGFloat = 0
@@ -513,17 +469,14 @@ nonisolated extension NSParagraphStyle {
       }
       return (width + trailingPadding).rounded(.up)
     }
-
     func fit() {
       let size = CGSize(width: max(bounds.width, contentWidth), height: bounds.height)
       if textView.frame.size != size { textView.frame = CGRect(origin: .zero, size: size) }
     }
-
     override func layout() {
       super.layout()
       fit()
     }
-
     private func link(at point: CGPoint) -> URL? {
       guard let layout = textView.textLayoutManager,
         let text = textView.textContentStorage?.attributedString
@@ -534,7 +487,6 @@ nonisolated extension NSParagraphStyle {
       ).first { $0.rect.contains(point) }?.url
     }
   }
-
   extension MessageTextContentView {
     func hideText(of blocks: Set<Int>) {
       guard blocks != hiddenBlocks, let storage = textView.textContentStorage?.textStorage else {
@@ -569,7 +521,6 @@ nonisolated extension NSParagraphStyle {
       storage.endEditing()
       hiddenBlocks = blocks
     }
-
     func placeOverflows(_ blocks: Set<Int>, collector: MessageTextLayerCollector, width: CGFloat) {
       for (block, view) in overflows where !blocks.contains(block) {
         view.removeFromSuperview()
@@ -585,7 +536,6 @@ nonisolated extension NSParagraphStyle {
         view.fit()
       }
     }
-
     private func makeOverflow(_ span: MessageTextBlockSpan) -> MessageTextOverflowView {
       let text = NSMutableAttributedString(
         attributedString: document.text.overflowText(in: span.range, indent: span.indent))
@@ -603,8 +553,7 @@ nonisolated extension NSParagraphStyle {
           MessageTextOverflowView(
             text: text, palette: document.palette, trailingPadding: 0, minimumWidth: width)
         }
-      view.copyFileCitation = copyFileCitation
-      view.textView.delegate = self
+      (view.copyFileCitation, view.textView.delegate) = (copyFileCitation, self)
       addSubview(view, positioned: .above, relativeTo: textView)
       return view
     }

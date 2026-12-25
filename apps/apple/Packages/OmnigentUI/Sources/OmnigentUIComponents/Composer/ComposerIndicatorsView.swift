@@ -7,25 +7,20 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 struct ComposerIndicatorsView {
   let indicators: ComposerTaskIndicators
   let actions: ComposerIndicatorActions
   var wraps = false
-
   func makeView(in context: NativeViewContext) -> Body {
     let body = Body(wraps: wraps)
     body.apply(self, in: context)
     return body
   }
-
   final class Body: NativeSlot {
     private let tasks = Indicator("composer-background-tasks")
-    private let agents = Indicator("composer-subagents")
-    private let goal = NativeSlot(frame: .zero)
+    private let (agents, goal) = (Indicator("composer-subagents"), NativeSlot(frame: .zero))
     private var source: ComposerIndicatorsView?
     private var context = NativeViewContext()
-
     init(wraps: Bool) {
       super.init(frame: .zero)
       let regions = [tasks, agents, goal]
@@ -34,10 +29,6 @@ struct ComposerIndicatorsView {
         ? FlowLayout(spacing: Theme.Spacing.small, views: regions)
         : NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center, views: regions)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
     func apply(_ next: ComposerIndicatorsView, in values: NativeViewContext) {
       let old = source
       let restyle =
@@ -72,7 +63,6 @@ struct ComposerIndicatorsView {
         invalidateMeasurement()
       }
     }
-
     private func updateBackground(_ items: ComposerTaskIndicators) {
       let count = items.backgroundTasks
       guard count > 0 else {
@@ -90,7 +80,6 @@ struct ComposerIndicatorsView {
           content: Self.backgroundTaskRows(items, in: context), maximumHeight: 380)
       }
     }
-
     private func updateAgents(_ items: ComposerTaskIndicators) {
       guard !items.subagents.isEmpty else {
         agents.clear()
@@ -102,7 +91,8 @@ struct ComposerIndicatorsView {
         case .needsYou: Theme.attention
         default: .secondary
         }
-      let icon = contentIcon(ComposerSubagentList.symbol, size: 13, color: tint.resolve(in: context))
+      let icon = contentIcon(
+        ComposerSubagentList.symbol, size: 13, color: tint.resolve(in: context))
       let label = items.subagentSummary
       agents.apply(label, count: items.subagents.count, icon: icon, in: context) {
         [weak self] body in
@@ -113,12 +103,13 @@ struct ComposerIndicatorsView {
             self?.agents.dismiss()
             self?.source?.actions.openSubagent?(id)
           }
-        } else { open = nil }
+        } else {
+          open = nil
+        }
         body.mount(
           ComposerSubagentList(children: items.subagents, label: label, open: open), in: context)
       }
     }
-
     private static func backgroundTaskRows(
       _ indicators: ComposerTaskIndicators, in context: NativeViewContext
     ) -> NativeView {
@@ -142,18 +133,18 @@ struct ComposerIndicatorsView {
       }
       return rows
     }
-
     private static func commandView(_ command: String, in context: NativeViewContext) -> NativeView
     {
       let expanded = NativeValue.local(false)
       let font = NativeFont.monospacedSystemFont(
         ofSize: context.font(.caption1).pointSize, weight: .regular)
       let text = contentLabel(command, font: font, color: .secondaryText, selectable: true)
-      guard text.contentSizeThatFits(width: 210).height > (font.lineHeight + 1) * 2
-      else { return text }
+      guard text.contentSizeThatFits(width: 210).height > (font.lineHeight + 1) * 2 else {
+        return text
+      }
       return ObservedContent(
-        reading: { expanded.value },
-        render: { opened in
+        { expanded.value },
+        { opened in
           let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .start)
           line.append(
             contentLabel(
@@ -169,8 +160,6 @@ struct ComposerIndicatorsView {
     }
   }
 }
-
-/// The count can change while the menu is open. Retain both its anchor and the scrolled list.
 private final class Indicator: NativeSlot {
   private let face = NativeSlot(frame: .zero)
   private let trigger: PressableContent
@@ -178,7 +167,6 @@ private final class Indicator: NativeSlot {
   private weak var body: NativeSlot?
   private var refresh: ((NativeSlot) -> Void)?
   private var context = NativeViewContext()
-
   init(_ identifier: String) {
     trigger = PressableContent(face, label: "", in: .init()) {}
     super.init(frame: .zero)
@@ -187,22 +175,16 @@ private final class Indicator: NativeSlot {
     trigger.button.invoke = { [weak self] in self?.toggle() }
     attachmentDidChange = { [weak self] in if !$0 { self?.dismiss() } }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   func clear() {
     isHidden = true
     refresh = nil
     dismiss()
     face.content = nil
   }
-
   func dismiss() {
     if popup.isShown { popup.close() }
     body = nil
   }
-
   func apply(
     _ label: String, count: Int, icon: NativeView, in context: NativeViewContext,
     contents: @escaping (NativeSlot) -> Void
@@ -226,11 +208,9 @@ private final class Indicator: NativeSlot {
       popup.resize(preferredSize(body))
     }
   }
-
   private func preferredSize(_ body: NativeView) -> CGSize {
     CGSize(width: 360, height: min(380, body.contentSizeThatFits(width: 360).height))
   }
-
   private func toggle() {
     if popup.isShown {
       dismiss()
@@ -242,18 +222,16 @@ private final class Indicator: NativeSlot {
     popup.present(panel, size: preferredSize(panel), from: self, in: context)
   }
 }
-
 struct ComposerGoalButton {
   let goal: ComposerGoal
   let open: (@MainActor () -> Void)?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let line = NativeStack(.horizontal, spacing: Theme.Spacing.tiny, alignment: .center)
     line.append(contentIcon(goal.symbol, size: 13))
     line.append(
       contentLabel(
-        goal.statusLabel, font: context.font(.caption1, weight: .medium),
-        color: .secondaryText, lines: 1))
+        goal.statusLabel, font: context.font(.caption1, weight: .medium), color: .secondaryText,
+        lines: 1))
     let title = contentLabel(
       goal.objective, font: context.font(.caption1), color: .secondaryText, lines: 1)
     line.append(title, fixed: min(Theme.Control.serverNameWidth, title.contentSizeThatFits().width))
@@ -266,17 +244,15 @@ struct ComposerGoalButton {
     return goalButton
   }
 }
-
 struct DesignRequestStrip {
   let rows: [DesignRequestRow]
   let actions: DesignRequestActions?
   static let slowNote = "The server hasn\u{2019}t answered yet; it\u{2019}s still trying"
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let stack = NativeStack(spacing: Theme.Spacing.extraSmall)
     for row in rows {
-      let label = contentLabel(row.label, font: context.font(.callout), lines: 2)
-        .named("design-request-label-\(row.id.uuidString)")
+      let label = contentLabel(row.label, font: context.font(.callout), lines: 2).named(
+        "design-request-label-\(row.id.uuidString)")
       let summary = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .start)
       summary.append(contentIcon(row.tool.systemImage, size: 14, color: .secondaryText))
       summary.append(
@@ -306,7 +282,6 @@ struct DesignRequestStrip {
     }
     return stack
   }
-
   private func status(_ state: DesignRequestRow.State, in context: NativeViewContext) -> NativeView
   {
     switch state {
@@ -322,7 +297,6 @@ struct DesignRequestStrip {
     }
   }
 }
-
 /// A `/btw` side question and its answer (the web's "Claude Quick Answer" overlay).
 nonisolated public struct ComposerQuickAnswer: Hashable, Sendable {
   /// The question.
@@ -331,19 +305,14 @@ nonisolated public struct ComposerQuickAnswer: Hashable, Sendable {
   public var answer: String
   /// The terminal cut the answer short.
   public var isTruncated: Bool
-
   /// Creates a quick answer payload.
   public init(question: String, answer: String, isTruncated: Bool = false) {
     (self.question, self.answer, self.isTruncated) = (question, answer, isTruncated)
   }
 }
-
-/// The `/btw` answer over the composer, never in the transcript: the question, the answer, and
-/// a close button (Esc on the Mac). Sending waits until it is closed, as on the web.
 struct QuickAnswerView {
   let answer: ComposerQuickAnswer
   let dismiss: (@MainActor () -> Void)?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let card = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
     card.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
@@ -354,8 +323,8 @@ struct QuickAnswerView {
     )
     if let dismiss {
       header.append(
-        ContentAction("Close", symbol: "xmark", iconOnly: true, in: context, action: dismiss)
-          .named("quick-answer-close"))
+        ContentAction("Close", symbol: "xmark", iconOnly: true, in: context, action: dismiss).named(
+          "quick-answer-close"))
     }
     for view in [
       header, context.formDetail("Question"),
@@ -363,7 +332,9 @@ struct QuickAnswerView {
       context.formDetail("Answer"), SideAnswerMarkdown(answer: answer.answer).makeView(in: context),
     ] as [NativeView] { card.append(view) }
     if answer.isTruncated { card.append(context.formDetail("Answer was truncated")) }
-    if context.composerLayoutStyle != .touch { card.append(context.formDetail("Press Esc to close")) }
+    if context.composerLayoutStyle != .touch {
+      card.append(context.formDetail("Press Esc to close"))
+    }
     return card.named("quick-answer")
   }
 }

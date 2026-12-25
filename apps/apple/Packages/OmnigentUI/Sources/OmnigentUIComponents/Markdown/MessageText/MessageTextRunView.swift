@@ -1,9 +1,7 @@
 #if os(iOS)
-  import IOSurface
   import OmnigentCoreFFI
   import OmnigentPlatform
   public import UIKit
-  import UniformTypeIdentifiers
 
   final class MessageTextRunView: UIView, UITextViewDelegate, UIGestureRecognizerDelegate {
     let run: MessageTextRun
@@ -21,7 +19,6 @@
     private(set) var isReleased = false
     private var elements: [Any] = []
     private var elementsAreBuilt = false
-
     init(run: MessageTextRun, raster: MessageTextRaster) {
       (self.run, self.raster) = (run, raster)
       super.init(frame: .zero)
@@ -36,9 +33,7 @@
         addGestureRecognizer(gesture)
       }
     }
-
     required init?(coder: NSCoder) { nil }
-
     func show(_ raster: MessageTextRaster) {
       let widthChanged = self.raster.width != raster.width
       (self.raster, isReleased) = (raster, false)
@@ -52,7 +47,6 @@
       invalidateIntrinsicContentSize()
       setNeedsLayout()
     }
-
     func refreshChrome() {
       elementsAreBuilt = false
       for (block, view) in chromeViews where raster.chromeFrames[block] == nil {
@@ -65,14 +59,12 @@
         chromeViews[block] = view
       }
     }
-
     func releaseBitmap() {
       guard !isReleased else { return }
       endSelecting()
       (raster, isReleased) = (raster.withoutBitmap(), true)
       image.show(nil, scale: raster.scale)
     }
-
     func restoreBitmap(document: UInt64) -> Bool {
       guard isReleased else { return true }
       let key = MessageTextRasterKey(document: document, width: raster.width, scale: raster.scale)
@@ -80,12 +72,10 @@
       show(drawing)
       return true
     }
-
     override var intrinsicContentSize: CGSize {
       CGSize(width: raster.width, height: raster.size.height)
     }
     override func sizeThatFits(_ size: CGSize) -> CGSize { intrinsicContentSize }
-
     override func layoutSubviews() {
       super.layoutSubviews()
       image.frame = CGRect(
@@ -99,28 +89,22 @@
       let textFrame = CGRect(x: 0, y: 0, width: raster.width, height: bounds.height)
       if let live, live.frame != textFrame { live.frame = textFrame }
     }
-
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
       if live == nil, let touchWidth, point.x > touchWidth { return false }
       return super.point(inside: point, with: event)
     }
-
     func textPoint(_ point: CGPoint) -> CGPoint {
       CGPoint(x: point.x, y: point.y - raster.topInset)
     }
-
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch)
       -> Bool
     { acceptsTextGesture(on: touch.view) }
-
     func acceptsTextGesture(on view: UIView?) -> Bool {
       view.map { target in !chromeViews.values.contains { target.isDescendant(of: $0) } } ?? true
     }
-
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
       tap(at: gesture.location(in: self))
     }
-
     func tap(at point: CGPoint) {
       if live != nil {
         endSelecting()
@@ -128,26 +112,21 @@
         openURL?(url)
       }
     }
-
     @objc private func pressed(_ gesture: UILongPressGestureRecognizer) {
       if gesture.state == .began { beginSelecting(at: gesture.location(in: self)) }
     }
-
     func beginSelecting(at point: CGPoint) {
       let view = live ?? makeLive()
       view.layoutIfNeeded()
       view.selectWord(at: convert(point, to: view))
       view.becomeFirstResponder()
     }
-
     func endSelecting() {
       guard let view = live else { return }
-      live = nil
-      view.resigned = nil
+      (live, view.resigned) = (nil, nil)
       view.resignFirstResponder()
       view.removeFromSuperview()
     }
-
     private func setSelectableText(in view: MessageTextSelectionView) {
       let text = NSMutableAttributedString(attributedString: run.text(for: raster.width))
       let whole = NSRange(location: 0, length: text.length)
@@ -155,14 +134,14 @@
       text.addAttribute(.foregroundColor, value: UIColor.clear, range: whole)
       view.attributedText = text
     }
-
     private func makeLive() -> MessageTextSelectionView {
       let view = MessageTextSelectionView(usingTextLayoutManager: true)
       (
         view.isEditable, view.isSelectable, view.isScrollEnabled, view.backgroundColor,
         view.textContainerInset, view.textContainer.lineFragmentPadding, view.delegate, view.frame
       ) = (
-        false, true, false, .clear, UIEdgeInsets(top: raster.topInset, left: 0, bottom: 0, right: 0),
+        false, true, false, .clear,
+        UIEdgeInsets(top: raster.topInset, left: 0, bottom: 0, right: 0),
         0, self, CGRect(x: 0, y: 0, width: raster.width, height: bounds.height)
       )
       setSelectableText(in: view)
@@ -175,7 +154,6 @@
       live = view
       return view
     }
-
     func textView(
       _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
     ) -> UIMenu? {
@@ -189,12 +167,8 @@
       {
         own.insert(FileCitationMenu.action { copyFileCitation(path) }, at: 0)
       }
-      guard !own.isEmpty else { return nil }
-      return UIMenu(
-        children: Array(suggestedActions.prefix(1))
-          + [UIMenu(options: .displayInline, children: own)] + suggestedActions.dropFirst())
+      return UIMenu.insertingInline(own, into: suggestedActions)
     }
-
     // swiftlint:disable:next discouraged_optional_collection
     override var accessibilityElements: [Any]? {
       get {
@@ -203,7 +177,6 @@
       }
       set { (elements, elementsAreBuilt) = (newValue ?? [], newValue != nil) }
     }
-
     private func makeAccessibilityElements() -> [Any] {
       let items = MessageTextAccessibilityItem.items(in: run.text, chrome: chrome)
       let stack = MessageTextKit2.makeStack(text: run.text(for: raster.width), width: raster.width)
@@ -232,11 +205,9 @@
       }
     }
   }
-
   final class MessageTextRunElement: UIAccessibilityElement {
     let item: MessageTextAccessibilityItem
     private weak var run: MessageTextRunView?
-
     init(item: MessageTextAccessibilityItem, container: MessageTextRunView) {
       (self.item, run) = (item, container)
       super.init(accessibilityContainer: container)
@@ -249,18 +220,15 @@
         case .image: .image
         }
     }
-
     override func accessibilityActivate() -> Bool {
       guard case .link(let url) = item.role, let openURL = run?.openURL else { return false }
       openURL(url)
       return true
     }
   }
-
   final class MessageTextSelectionView: UITextView {
     var resigned: (() -> Void)?
     var copiedText: String { attributedText.messageCopyText(in: selectedRange) }
-
     @discardableResult
     func selectWord(at point: CGPoint) -> Bool {
       guard let position = closestPosition(to: point),
@@ -272,9 +240,11 @@
       selectedTextRange = word
       return true
     }
-
+    func clearSelection() {
+      selectedRange = NSRange(location: 0, length: 0)
+      if isFirstResponder { resignFirstResponder() }
+    }
     override func copy(_ sender: Any?) { Pasteboard.copy(copiedText) }
-
     @discardableResult
     override func resignFirstResponder() -> Bool {
       let didResign = super.resignFirstResponder()
@@ -282,7 +252,15 @@
       return didResign
     }
   }
-
+  extension UIMenu {
+    static func insertingInline(_ own: [UIMenuElement], into suggested: [UIMenuElement]) -> UIMenu?
+    {
+      guard !own.isEmpty else { return nil }
+      return UIMenu(
+        children: Array(suggested.prefix(1)) + [UIMenu(options: .displayInline, children: own)]
+          + suggested.dropFirst())
+    }
+  }
   extension UIView {
     /// Presents `controller` over the front-most controller of this view's window.
     public func presentFromFront(_ controller: UIViewController, animated: Bool = true) {
@@ -296,20 +274,17 @@
       }
       front.present(controller, animated: animated)
     }
-
     func presentTextExport(_ export: TextExport) {
       presentExport { try MessageTextExportFile(export) }
     }
     func presentImageExport(_ document: ChatImageExport) {
       presentExport { try MessageTextExportFile(data: document.data, filename: document.filename) }
     }
-
     /// Exports a file using this view's scene document picker.
     public func exportDocument(_ data: Data, filename: String) throws {
       guard window?.rootViewController != nil else { throw CocoaError(.fileWriteUnknown) }
       presentFromFront(try MessageTextExportFile(data: data, filename: filename).picker())
     }
-
     private func presentExport(_ prepare: () throws -> MessageTextExportFile) {
       guard window?.rootViewController != nil else { return }
       do {
@@ -322,16 +297,13 @@
       }
     }
   }
-
   final class MessageTextExportFile: NSObject, UIDocumentPickerDelegate {
     private static let pending = NSMapTable<UIDocumentPickerViewController, MessageTextExportFile>
       .weakToStrongObjects()
     let url: URL
-
     convenience init(_ export: TextExport) throws {
       try self.init(data: Data(export.text.utf8), filename: export.name)
     }
-
     init(data: Data, filename: String) throws {
       guard !filename.isEmpty, ![".", ".."].contains(filename), !filename.contains("/"),
         !filename.contains("\0")
@@ -345,23 +317,19 @@
         throw error
       }
     }
-
     deinit { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-
     func picker() -> UIDocumentPickerViewController {
       let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
       picker.delegate = self
       Self.pending.setObject(self, forKey: picker)
       return picker
     }
-
     func documentPicker(
       _ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]
     ) { finish(controller) }
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
       finish(controller)
     }
-
     private func finish(_ controller: UIDocumentPickerViewController) {
       try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
       Self.pending.removeObject(forKey: controller)

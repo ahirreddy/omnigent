@@ -11,38 +11,23 @@ use crate::error::{DecodeError, FromWire, decode_as};
 use crate::field::null_as_default;
 use crate::items::ConversationItem;
 use crate::page::Page;
-use crate::wire_enum::{eq_structs, pub_enums, pub_structs, wire_enum, wire_structs};
+use crate::wire_enum::{eq_structs, pub_structs, wire_enum, wire_structs};
 
 wire_enum! {
-    /// Session lifecycle status (`SessionResponse.status`, `session.status`).
     pub enum SessionStatus {
-        Idle = "idle" => "`idle`.",
-        Launching = "launching" => "`launching` (stream only; list and snapshot status omit it).",
-        Running = "running" => "`running`.",
-        Waiting = "waiting" => "`waiting`: background work is still running.",
-        Failed = "failed" => "`failed`.",
+        Idle = "idle", Launching = "launching", Running = "running",
+        Waiting = "waiting", Failed = "failed",
     }
-    /// Managed-sandbox launch stage (`SandboxLaunchStage`).
     pub enum SandboxStage {
-        Provisioning = "provisioning" => "`provisioning`.",
-        ActionRequired = "action_required" => "`action_required`.",
-        Cloning = "cloning" => "`cloning`.",
-        Starting = "starting" => "`starting`.",
-        Connecting = "connecting" => "`connecting`.",
-        Ready = "ready" => "`ready`.",
-        Failed = "failed" => "`failed`.",
+        Provisioning = "provisioning", ActionRequired = "action_required", Cloning = "cloning",
+        Starting = "starting", Connecting = "connecting", Ready = "ready", Failed = "failed",
     }
-    /// Per-MCP-server startup state.
     pub enum McpStartupStatus {
-        Starting = "starting" => "`starting`.",
-        Ready = "ready" => "`ready`.",
-        Failed = "failed" => "`failed`.",
-        Cancelled = "cancelled" => "`cancelled`.",
+        Starting = "starting", Ready = "ready", Failed = "failed", Cancelled = "cancelled",
     }
 }
 
 impl SessionStatus {
-    /// True while a turn or background work is in progress.
     #[must_use]
     pub const fn is_busy(&self) -> bool {
         matches!(self, Self::Launching | Self::Running | Self::Waiting)
@@ -50,155 +35,97 @@ impl SessionStatus {
 }
 
 eq_structs! {
-    /// The bound harness's reasoning effort.
-    pub struct NativeReasoningEffort { tri value: String => "An absent value is unknown.", }
-    /// Server failure details (`ErrorDetail`).
+    pub struct NativeReasoningEffort { tri value: String }
     pub struct ErrorDetail {
-        req code: String => "Stable classifier.",
-        req message: String => "Human-readable message.",
-        opt title: String => "Short headline.",
-        opt cause: String => "Why it failed.",
-        opt remediation: String => "A concrete next step.",
-        opt undelivered: bool => "The failed input was not delivered.",
+        req { code: String, message: String },
+        opt { title: String, cause: String, remediation: String, undelivered: bool },
     }
-    /// One still-running background shell (`BackgroundTaskInfo`).
     #[derive(Default)]
     pub struct BackgroundTaskInfo {
-        opt id: String => "Task id.",
-        /// Task type.
-        #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
-        task_type: Option<String>,
-        opt status: String => "Task status.",
-        opt description: String => "Description.",
-        opt command: String => "Command line.",
+        opt id: String,
+        #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")] task_type: Option<String>,
+        opt { status: String, description: String, command: String },
     }
-    /// Managed-sandbox launch progress (`SandboxStatus`).
     pub struct SandboxStatus {
-        req stage: SandboxStage => "Launch stage.",
-        opt error: String => "Failure message.",
-        opt provider: String => "Sandbox provider.",
-        opt details: String => "Extra detail.",
+        req stage: SandboxStage, opt { error: String, provider: String, details: String },
     }
-    /// One MCP server's startup state (`McpServerStartup`).
-    pub struct McpServerStartup {
-        req status: McpStartupStatus => "Startup state.",
-        opt error: String => "Failure message.",
-    }
-    /// A reasoning effort a native model supports.
+    pub struct McpServerStartup { req status: McpStartupStatus, opt error: String }
     pub struct ReasoningEffortOption {
-        /// The effort value, for example `high`.
-        #[serde(rename = "reasoningEffort")]
-        reasoning_effort: String,
-        opt description: String => "Description.",
+        #[serde(rename = "reasoningEffort")] reasoning_effort: String,
+        opt description: String,
     }
-    /// One runner-owned native model-picker row (`NativeModelOption`, extra fields allowed).
     pub struct NativeModelOption {
-        req id: String => "Model id.",
-        opt model: String => "Provider model name.",
-        /// Display name; fall back to `id`.
-        #[serde(default, rename = "displayName", skip_serializing_if = "Option::is_none")]
-        display_name: Option<String>,
-        /// Default reasoning effort.
-        #[serde(default, rename = "defaultReasoningEffort", skip_serializing_if = "Option::is_none")]
-        default_reasoning_effort: Option<String>,
-        /// Supported reasoning efforts.
-        #[serde(default, rename = "supportedReasoningEfforts", deserialize_with = "null_as_default")]
-        supported_reasoning_efforts: Vec<ReasoningEffortOption>,
-        /// The default model.
-        #[serde(default, rename = "isDefault", skip_serializing_if = "Option::is_none")]
-        is_default: Option<bool>,
-        opt hidden: bool => "Hidden from the picker.",
-        /// Other provider fields.
-        #[serde(flatten)]
-        extra: Map<String, Value>,
+        req id: String, opt model: String,
+        #[serde(default, rename = "displayName", skip_serializing_if = "Option::is_none")] display_name: Option<String>,
+        #[serde(default, rename = "defaultReasoningEffort", skip_serializing_if = "Option::is_none")] default_reasoning_effort: Option<String>,
+        #[serde(default, rename = "supportedReasoningEfforts", deserialize_with = "null_as_default")] supported_reasoning_efforts: Vec<ReasoningEffortOption>,
+        #[serde(default, rename = "isDefault", skip_serializing_if = "Option::is_none")] is_default: Option<bool>,
+        opt hidden: bool,
+        #[serde(flatten)] extra: Map<String, Value>,
     }
-    /// A message accepted but not yet consumed (`pending_inputs`).
     pub struct PendingInput {
-        req pending_id: String => "Correlates with the POST acknowledgement and `cleared_pending_id`.",
-        /// Content blocks.
-        #[serde(deserialize_with = "content::content_parts")]
-        content: Vec<ContentPart>,
-        opt created_by: String => "The sender, when recorded.",
+        req pending_id: String,
+        #[serde(deserialize_with = "content::content_parts")] content: Vec<ContentPart>,
+        opt created_by: String,
     }
-    /// An input which stopped waiting for delivery, with its nearest transcript neighbors.
     pub struct FailedInput {
-        /// Message content and submitting identity.
-        #[serde(flatten)]
-        input: PendingInput,
-        /// Older servers reported refused and unacknowledged submissions in the same array.
-        #[serde(default)]
-        delivery_outcome: StartupDelivery,
-        opt preceding_item_ids: Vec<String> => "Items saved before the input, newest first.",
-        opt following_item_ids: Vec<String> => "Items saved after the input, oldest first.",
+        #[serde(flatten)] input: PendingInput,
+        #[serde(default)] delivery_outcome: StartupDelivery,
+        opt { preceding_item_ids: Vec<String>, following_item_ids: Vec<String> },
     }
 }
 
 wire_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)] pub struct ModelUsage => "Cumulative usage for one model (`ModelUsage`)." {
-        opt input_tokens: u64 => "Input tokens.",
-        opt output_tokens: u64 => "Output tokens.",
-        opt total_tokens: u64 => "Total tokens.",
-        opt cache_read_input_tokens: u64 => "Cache-read input tokens.",
-        opt cache_creation_input_tokens: u64 => "Cache-creation input tokens.",
-        opt total_cost_usd: f64 => "Cost in USD.",
-
+    #[derive(Default)]
+    pub struct ModelUsage {
+        opt {
+            input_tokens: u64, output_tokens: u64, total_tokens: u64,
+            cache_read_input_tokens: u64, cache_creation_input_tokens: u64, total_cost_usd: f64,
+        },
     }
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct PullRequestSummary => "A linked pull request (`SessionPullRequestSummary`)." {
-        req url: String => "PR URL.",
-        req provider: String => "Provider id, for example `github`.",
-        req repository: String => "Repository.",
-        req number: u64 => "PR number.",
-        opt title: String => "Title.",
-        opt state: String => "State, for example `open`.",
-        def is_draft: bool => "Draft PR.",
-        opt provider_display: BTreeMap<String, String> => "Provider display labels.",
-        opt state_checked_at: f64 => "When the state was last checked (Unix seconds).",
-
+    pub struct PullRequestSummary {
+        req { url: String, provider: String, repository: String, number: u64 },
+        opt { title: String, state: String },
+        def is_draft: bool,
+        opt { provider_display: BTreeMap<String, String>, state_checked_at: f64 },
     }
 }
 
 impl SandboxStatus {
-    /// Whether the sandbox is still on its way up: any stage before `ready`, and not `failed`.
     #[must_use]
     pub const fn is_launching(&self) -> bool {
         !matches!(self.stage, SandboxStage::Ready | SandboxStage::Failed)
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[serde(rename_all = "snake_case")] pub enum StartupDelivery => "How far a failed startup submission got before the server stopped waiting for it." {
-        NotDelivered => "The server knows that the input did not reach the harness.",
-        #[default] #[serde(other)] Unconfirmed => "Delivery was attempted without a receipt, or an older server did not distinguish the cause.",
-    }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[serde(rename_all = "snake_case")]
+pub enum StartupDelivery {
+    NotDelivered,
+    #[default]
+    #[serde(other)]
+    Unconfirmed,
 }
 
-/// The caller's permission level on a session (`permission_level`): 1 view and pin, 2 edit and rename, 4 owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SessionPermissions {
-    /// The level as sent.
     pub level: Option<i64>,
 }
 
 impl SessionPermissions {
-    /// Below edit level.
     #[must_use]
     pub const fn is_read_only(self) -> bool {
         !self.can_rename()
     }
-
-    /// Level 1 or above.
     #[must_use]
     pub const fn can_pin(self) -> bool {
         matches!(self.level, Some(level) if level >= 1)
     }
-
-    /// Level 2 or above.
     #[must_use]
     pub const fn can_rename(self) -> bool {
         matches!(self.level, Some(level) if level >= 2)
     }
-
-    /// Owner level (4) or above.
     #[must_use]
     pub const fn can_archive(self) -> bool {
         matches!(self.level, Some(level) if level >= 4)
@@ -206,17 +133,18 @@ impl SessionPermissions {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SessionFamily => "The session family a row belongs to (`SessionFamily`): independent root sessions grouped under one representative." {
-        pub id: String => "The family id: the original source session's id.",
-        #[serde(default, skip_serializing_if = "Option::is_none")] pub representative_id: Option<String> => "The representative: the oldest active owned member, else the oldest retained one.",
-        #[serde(default, skip_serializing_if = "Option::is_none")] pub representative_title: Option<String> => "The representative's title.",
-        #[serde(default, deserialize_with = "null_as_default")] pub pinned: bool => "The caller pinned the family.",
-        #[serde(default, skip_serializing_if = "Option::is_none")] pub pinned_at: Option<String> => "The family pin's sort key (epoch milliseconds, or a drag-order value).",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct SessionFamily {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")] representative_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] representative_title: Option<String>,
+        #[serde(default, deserialize_with = "null_as_default")] pinned: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")] pinned_at: Option<String>,
     }
 }
 
 impl SessionFamily {
-    /// Whether the row `session_id` is a member nested under another representative.
     #[must_use]
     pub fn nests(&self, session_id: &str) -> bool {
         self.representative_id
@@ -225,125 +153,69 @@ impl SessionFamily {
     }
 }
 
-/// The failure text shown when a failed session has no `last_task_error` message.
 pub const DEFAULT_FAILURE_MESSAGE: &str =
     "The last response failed. Check the server or provider sign-in.";
 
-/// `GET /v1/sessions` (`SessionList`).
 pub type SessionList = Page<SessionListItem>;
-
-/// `GET /v1/sessions/{id}/items`.
 pub type ItemPage = Page<ConversationItem>;
 
 wire_structs! {
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct SessionListItem => "One row of `GET /v1/sessions` or of a `/v1/sessions/updates` frame (`SessionListItem`)." {
-        opt native_goal: crate::goal::SessionGoalObservation => "Latest observation from the session's native harness.",
-        req id: String => "Session id.",
-        tri agent_id: String => "Bound agent id.",
-        tri agent_name: String => "Bound agent name.",
-        tri harness: String => "Canonical harness.",
-        req status: SessionStatus => "Lifecycle status.",
-        req created_at: i64 => "Unix seconds.",
-        tri updated_at: i64 => "Unix seconds.",
-        tri title: String => "Title.",
-        tri labels: BTreeMap<String, String> => "Session labels.",
-        tri runner_id: String => "Bound runner.",
-        tri host_id: String => "Launching host.",
-        tri runner_online: bool => "Runner liveness.",
-        tri host_online: bool => "Host tunnel liveness.",
-        tri reasoning_effort: String => "Reasoning-effort hint.",
-        tri reported_reasoning_effort: NativeReasoningEffort => "Effective effort observed on the running terminal.",
-        tri permission_level: i64 => "The caller's permission level.",
-        tri owner: String => "Owner identity.",
-        tri external_session_id: String => "Runtime-native session id.",
-        tri pending_elicitations_count: u64 => "Outstanding approval prompts.",
-        tri pending_elicitation_mirrors: BTreeMap<String, u32> => "Counts by originating session for mirrored pending requests.",
-        tri background_work_running: bool => "Work outlives the ended turn.",
-        tri blocked_on: String => "What a `running` session's agent is parked on in its terminal.",
-        tri turns_started: u64 => "How often the session has gone from idle or failed to working.",
-        tri workspace: String => "Workspace path.",
-        tri git_branch: String => "Git branch.",
-        tri archived: bool => "Archived.",
-        tri comments_count: u64 => "Comment count.",
-        tri comments_updated_at: i64 => "Last comment time.",
-        tri viewer_last_seen: i64 => "When the caller last viewed the session.",
-        tri viewer_unread: bool => "Unread for the caller.",
-        tri search_snippet: String => "Search excerpt (list search only).",
-        tri parent_session_id: String => "Parent of a sub-agent session.",
-        tri project_id: String => "Project.",
-        tri pull_request: PullRequestSummary => "Linked pull request.",
-        tri pull_requests_synced: bool => "PR state synced.",
-        tri family: SessionFamily => "Its session family.",
-
+    pub struct SessionListItem {
+        opt native_goal: crate::goal::SessionGoalObservation,
+        req id: String,
+        tri { agent_id: String, agent_name: String, harness: String },
+        req { status: SessionStatus, created_at: i64 },
+        tri {
+            updated_at: i64, title: String, labels: BTreeMap<String, String>, runner_id: String,
+            host_id: String, runner_online: bool, host_online: bool, reasoning_effort: String,
+            reported_reasoning_effort: NativeReasoningEffort, permission_level: i64, owner: String,
+            external_session_id: String, pending_elicitations_count: u64,
+            pending_elicitation_mirrors: BTreeMap<String, u32>, background_work_running: bool,
+            blocked_on: String, turns_started: u64, workspace: String, git_branch: String,
+            archived: bool, comments_count: u64, comments_updated_at: i64, viewer_last_seen: i64,
+            viewer_unread: bool, search_snippet: String, parent_session_id: String,
+            project_id: String, pull_request: PullRequestSummary, pull_requests_synced: bool,
+            family: SessionFamily,
+        },
     }
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct SessionSnapshot => "`GET /v1/sessions/{id}` (`SessionResponse`): the snapshot used for hydration and reconnect." {
-        opt native_goal: crate::goal::SessionGoalObservation => "Latest observation from the session's native harness.",
-        req id: String => "Session id.",
-        tri agent_id: String => "Bound agent id.",
-        tri agent_name: String => "Bound agent name.",
-        req status: SessionStatus => "Lifecycle status.",
-        tri background_task_count: u64 => "Running background shells.",
-        tri background_tasks: Vec<BackgroundTaskInfo> => "Running background shell details.",
-        req created_at: i64 => "Unix seconds.",
-        tri updated_at: i64 => "Unix seconds.",
-        tri title: String => "Title.",
-        tri labels: BTreeMap<String, String> => "Session labels.",
-        tri runner_id: String => "Bound runner.",
-        tri host_id: String => "Launching host.",
-        tri runner_online: bool => "Runner liveness.",
-        tri host_online: bool => "Host tunnel liveness.",
-        tri host_resumable: bool => "A dormant host can be woken.",
-        tri reasoning_effort: String => "Reasoning-effort hint.",
-        tri reported_reasoning_effort: NativeReasoningEffort => "Observation from the bound harness.",
-        def items: Vec<ConversationItem> => "Committed items, oldest first.",
-        tri permission_level: i64 => "The caller's permission level.",
-        tri sub_agent_name: String => "Sub-agent name.",
-        tri kind: String => "`default` or `sub_agent`.",
-        tri parent_session_id: String => "Parent of a sub-agent session.",
-        tri root_conversation_id: String => "Spawn-tree root.",
-        tri llm_model: String => "The model the session is actually on.",
-        tri reported_model: String => "The harness observation alone.",
-        tri harness: String => "Canonical harness.",
-        tri model_override: String => "Per-session model override.",
-        tri cost_control_mode_override: String => "Cost-control mode override.",
-        tri subagent_routing_override: String => "Subagent-routing override.",
-        tri share_workspace_files: bool => "Owner shares workspace files.",
-        tri context_window: u64 => "Context window in tokens.",
-        tri last_total_tokens: u64 => "Last turn's total tokens.",
-        tri total_cost_usd: f64 => "Cumulative cost in USD.",
-        tri cost_hidden: bool => "The operator hides costs (`OMNIGENT_HIDE_COST`).",
-        tri usage_by_model: BTreeMap<String, ModelUsage> => "Per-model usage.",
-        tri usage_included: bool => "False when usage aggregation was skipped.",
-        tri last_task_error: BTreeMap<String, String> => "The most recent task error.",
-        tri external_session_id: String => "Runtime-native session id.",
-        tri permission_mode: String => "Effective permission mode resolved by the server.",
-        tri terminal_launch_args: Vec<String> => "Native terminal launch args.",
-        def pending_elicitations: Vec<ElicitationRequest> => "Outstanding approval prompts.",
-        def pending_inputs: Vec<PendingInput> => "Accepted messages awaiting consumption.",
-        /// Durable startup messages the server stopped waiting to deliver or confirm.
+    pub struct SessionSnapshot {
+        opt native_goal: crate::goal::SessionGoalObservation,
+        req id: String,
+        tri { agent_id: String, agent_name: String },
+        req status: SessionStatus,
+        tri { background_task_count: u64, background_tasks: Vec<BackgroundTaskInfo> },
+        req created_at: i64,
+        tri {
+            updated_at: i64, title: String, labels: BTreeMap<String, String>, runner_id: String,
+            host_id: String, runner_online: bool, host_online: bool, host_resumable: bool,
+            reasoning_effort: String, reported_reasoning_effort: NativeReasoningEffort,
+        },
+        def items: Vec<ConversationItem>,
+        tri {
+            permission_level: i64, sub_agent_name: String, kind: String, parent_session_id: String,
+            root_conversation_id: String, llm_model: String, reported_model: String,
+            harness: String, model_override: String, cost_control_mode_override: String,
+            subagent_routing_override: String, share_workspace_files: bool, context_window: u64,
+            last_total_tokens: u64, total_cost_usd: f64, cost_hidden: bool,
+            usage_by_model: BTreeMap<String, ModelUsage>, usage_included: bool,
+            last_task_error: BTreeMap<String, String>, external_session_id: String,
+            permission_mode: String, terminal_launch_args: Vec<String>,
+        },
+        def { pending_elicitations: Vec<ElicitationRequest>, pending_inputs: Vec<PendingInput> },
         #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
         failed_inputs: Vec<FailedInput>,
-        tri workspace: String => "Workspace path.",
-        tri git_branch: String => "Git branch.",
-        tri archived: bool => "Archived.",
-        tri todos: Vec<Value> => "Native plan items, as sent.",
-        tri model_options: Vec<NativeModelOption> => "Native model-picker rows.",
-        tri inference_configured: bool => "Inference is configured.",
-        tri inference_error: String => "Inference configuration error.",
-        tri terminal_pending: bool => "The runner is auto-creating a terminal.",
-        tri sandbox_profile: Value => "Managed sandbox profile, as sent.",
-        tri sandbox_status: SandboxStatus => "Managed sandbox launch progress.",
-        tri mcp_startup: BTreeMap<String, McpServerStartup> => "MCP server startup states.",
-        tri active_response_id: String => "The in-flight turn's response id.",
-        tri project_id: String => "Project.",
-        tri side_chat_allowed: bool => "The caller may start side chats here.",
-        tri family: SessionFamily => "Its session family.",
-
+        tri {
+            workspace: String, git_branch: String, archived: bool, todos: Vec<Value>,
+            model_options: Vec<NativeModelOption>, inference_configured: bool,
+            inference_error: String, terminal_pending: bool, sandbox_profile: Value,
+            sandbox_status: SandboxStatus, mcp_startup: BTreeMap<String, McpServerStartup>,
+            active_response_id: String, project_id: String, side_chat_allowed: bool,
+            family: SessionFamily,
+        },
     }
 }
 
 impl SessionListItem {
-    /// The caller's capabilities.
     #[must_use]
     pub const fn permissions(&self) -> SessionPermissions {
         SessionPermissions {
@@ -353,7 +225,6 @@ impl SessionListItem {
 }
 
 impl SessionSnapshot {
-    /// The caller's capabilities.
     #[must_use]
     pub const fn permissions(&self) -> SessionPermissions {
         SessionPermissions {
@@ -361,7 +232,6 @@ impl SessionSnapshot {
         }
     }
 
-    /// For a failed session, `last_task_error.message` or [`DEFAULT_FAILURE_MESSAGE`].
     #[must_use]
     pub fn failure_message(&self) -> Option<&str> {
         if self.status != SessionStatus::Failed {

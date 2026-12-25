@@ -25,76 +25,30 @@ pub const NAME_MAX_CHARS: usize = 80;
 /// The server's limit on a workflow's description, in characters.
 pub const DESCRIPTION_MAX_CHARS: usize = 2_000;
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SavedWorkflow => "One of the caller's saved workflows, or one someone shared with them, as a list shows it." {
-        pub id: String => "Bare 32-character hex id.",
-        pub name: String => "One line, unique among its owner's workflows.",
-        pub description: String => "What it does and what a run needs.",
-        pub is_draft: bool => "It has no saved plan and cannot run yet.",
-        pub shared_with_me: bool => "Someone shared it with the caller, who may view, run and copy it.",
-        pub owner_display_name: Option<String> => "The owner's name, on one shared with the caller.",
-        pub shareable: bool => "`false` when the server can't keep its grants, e.g. one saved before sharing existed.",
-        pub created_at: i64 => "When it was saved, in epoch seconds; 0 when the server didn't say.",
-        pub updated_at: i64 => "Its last write, in epoch seconds; 0 when the server didn't say.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct WorkflowDetail => "A saved workflow with its steps, as its page shows it (`GET /v1/workflows/{id}`)." {
-        pub workflow: SavedWorkflow => "What a list shows of it.",
-        pub steps: Vec<PlanStep> => "The saved plan; empty for a draft.",
-        pub planning_session_id: Option<String> => "The conversation where its owner revises the plan.",
-        pub description_source: Option<String> => "The planning chat's proposal the description was saved from or kept over.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct WorkflowPage => "One page of workflows, and the cursor for the next." {
-        pub workflows: Vec<SavedWorkflow> => "The page's workflows.",
-        pub next_cursor: Option<String> => "Pass as `after` for the next page; `None` on the last.",
-    }
-}
-
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum RunSessionStatus => "A run's session status, including its active direct sub-agents." {
-        Idle => "Not working.",
-        Running => "Working.",
-        Failed => "Failed.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum RunSessionStatus { Idle, Running, Failed }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RunProgress => "Where a run's latest plan stands, counted by each step's newest status." {
-        pub total: u32 => "Steps in the plan.",
-        pub started: u32 => "Steps in progress.",
-        pub done: u32 => "Steps done.",
-        pub needs_input: u32 => "Steps waiting for the user.",
-        pub failed: u32 => "Steps that failed.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SavedWorkflow {
+        pub id: String, pub name: String, pub description: String, pub is_draft: bool, pub shared_with_me: bool,
+        pub owner_display_name: Option<String>, pub shareable: bool, pub created_at: i64, pub updated_at: i64,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RunStarter => "The session that started a workflow run." {
-        pub session_id: String => "Its id.",
-        pub title: String => "Its title; empty when it has none yet.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct WorkflowDetail {
+        pub workflow: SavedWorkflow, pub steps: Vec<PlanStep>, pub planning_session_id: Option<String>, pub description_source: Option<String>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[allow(clippy::struct_excessive_bools, reason = "independent facts of the server's record, mirrored one to one")] #[allow(clippy::use_self, reason = "UniFFI names the nested runs' record type from the field as written")] pub struct WorkflowRun => "One run of a saved workflow: a session that started it." {
-        pub id: String => "The id of the plan entry that started the run.",
-        pub workflow_id: String => "The saved workflow the run follows; empty on servers that don't say.",
-        pub plan_graph_revision: Option<GraphRevision> => "The graph's id or legacy position; `None` on older servers.",
-        pub session_id: String => "The run's session.",
-        pub title: String => "The session's title; empty when it has none yet.",
-        pub started_at: i64 => "When the run's plan was written, in epoch seconds.",
-        pub is_current: bool => "Only the session's current run can use its activity and take actions.",
-        pub session_status: RunSessionStatus => "The session's status.",
-        pub background_work_running: bool => "Work outlives the session's turn, such as background shells or an active goal.",
-        pub sandbox_launching: bool => "The session's sandbox is still launching, so the run is starting.",
-        pub archived: bool => "The session is archived.",
-        pub progress: RunProgress => "The run's steps, counted by their current status.",
-        pub steps: Vec<PlanStep> => "The latest plan's steps within this invocation.",
-        pub statuses: Vec<JournalEntry> => "Each of those steps' newest status entry.",
-        pub workflow_name: Option<String> => "Its workflow's name when the workflow is the caller's; `None` for someone else's or a deleted one.",
-        pub started_by: Option<RunStarter> => "The session that started it, when another session did and the caller can read it.",
-        pub descendant_runs: Vec<WorkflowRun> => "The first page of the workflow runs below this one, each right after its starter.",
-        pub descendant_run_count: u32 => "How many workflow runs are below this one, on every page.",
-        pub descendant_runs_cursor: Option<String> => "Continues `descendant_runs`; `None` when they are all here.",
-        pub descendant_runs_active: bool => "Some run below this one, on any page, is working or waiting for input.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct WorkflowPage { pub workflows: Vec<SavedWorkflow>, pub next_cursor: Option<String> }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RunProgress { pub total: u32, pub started: u32, pub done: u32, pub needs_input: u32, pub failed: u32 }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RunStarter { pub session_id: String, pub title: String }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[allow(clippy::struct_excessive_bools, reason = "independent facts of the server's record, mirrored one to one")] #[allow(clippy::use_self, reason = "UniFFI names the nested runs' record type from the field as written")] pub struct WorkflowRun {
+        pub id: String, pub workflow_id: String, pub plan_graph_revision: Option<GraphRevision>, pub session_id: String, pub title: String,
+        pub started_at: i64, pub is_current: bool, pub session_status: RunSessionStatus, pub background_work_running: bool,
+        pub sandbox_launching: bool, pub archived: bool, pub progress: RunProgress, pub steps: Vec<PlanStep>, pub statuses: Vec<JournalEntry>,
+        pub workflow_name: Option<String>, pub started_by: Option<RunStarter>, pub descendant_runs: Vec<WorkflowRun>,
+        pub descendant_run_count: u32, pub descendant_runs_cursor: Option<String>, pub descendant_runs_active: bool,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct WorkflowRunPage => "One page of runs, newest first, and the cursor for the next." {
-        pub runs: Vec<WorkflowRun> => "The page's runs.",
-        pub next_cursor: Option<String> => "Pass as `before` (runs) or `after` (descendant runs) for the next page.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct WorkflowRunPage { pub runs: Vec<WorkflowRun>, pub next_cursor: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SavedWorkflowRun { pub id: String, pub name: String, pub details: String }
 }
 
 fn opt_i64(object: &Map<String, Value>, key: &str) -> Result<Option<i64>, String> {
@@ -164,9 +118,13 @@ impl WorkflowDetail {
     }
 }
 
-fn workflows_of(object: &Map<String, Value>) -> Result<Vec<SavedWorkflow>, String> {
-    opt_array(object, "data")?
-        .map(|rows| rows.iter().map(SavedWorkflow::from_value).collect())
+fn opt_vec<T>(
+    object: &Map<String, Value>,
+    key: &str,
+    parse: fn(&Value) -> Result<T, String>,
+) -> Result<Vec<T>, String> {
+    opt_array(object, key)?
+        .map(|rows| rows.iter().map(parse).collect())
         .transpose()
         .map(Option::unwrap_or_default)
 }
@@ -180,7 +138,7 @@ impl WorkflowPage {
         let has_more = opt_bool(object, "has_more")?.unwrap_or(false);
         let cursor = opt_str(object, "next_cursor")?.or(opt_str(object, "last_id")?);
         Ok(Self {
-            workflows: workflows_of(object)?,
+            workflows: opt_vec(object, "data", SavedWorkflow::from_value)?,
             next_cursor: if has_more { cursor } else { None },
         })
     }
@@ -190,7 +148,7 @@ impl WorkflowPage {
     /// A description of the first field with the wrong shape.
     pub fn from_shared_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, "shared workflow list")?;
-        let workflows = workflows_of(object)?
+        let workflows = opt_vec(object, "data", SavedWorkflow::from_value)?
             .into_iter()
             .map(|workflow| SavedWorkflow {
                 shared_with_me: true,
@@ -243,14 +201,8 @@ impl WorkflowRun {
                 })
             })
             .transpose()?;
-        let statuses = opt_array(object, "statuses")?
-            .map(|rows| rows.iter().map(JournalEntry::from_value).collect())
-            .transpose()?
-            .unwrap_or_default();
-        let descendant_runs = opt_array(object, "descendant_runs")?
-            .map(|rows| rows.iter().map(Self::from_value).collect())
-            .transpose()?
-            .unwrap_or_default();
+        let statuses = opt_vec(object, "statuses", JournalEntry::from_value)?;
+        let descendant_runs = opt_vec(object, "descendant_runs", Self::from_value)?;
         Ok(Self {
             id: req_str(object, "id")?,
             workflow_id: opt_str(object, "workflow_id")?.unwrap_or_default(),
@@ -283,10 +235,7 @@ impl WorkflowRunPage {
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, "workflow run list")?;
         Ok(Self {
-            runs: opt_array(object, "data")?
-                .map(|rows| rows.iter().map(WorkflowRun::from_value).collect())
-                .transpose()?
-                .unwrap_or_default(),
+            runs: opt_vec(object, "data", WorkflowRun::from_value)?,
             next_cursor: opt_str(object, "next_cursor")?,
         })
     }
@@ -375,6 +324,15 @@ pub fn workflow_message(skill_prefix: &str, description: &str, review_plan_first
     }
 }
 
+fn append_run_options(paragraphs: &mut Vec<String>, details: &str, review_plan_first: bool) {
+    if !details.trim().is_empty() {
+        paragraphs.push(details.trim().to_owned());
+    }
+    if review_plan_first {
+        paragraphs.push(REVIEW_PLAN_FIRST.to_owned());
+    }
+}
+
 /// The message that runs one of the caller's saved workflows, which the skill loads by id.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -388,12 +346,7 @@ pub fn saved_workflow_message(
     let mut paragraphs = vec![format!(
         "Run the saved workflow \"{workflow_name}\" (ID {workflow_id})."
     )];
-    if !details.trim().is_empty() {
-        paragraphs.push(details.trim().to_owned());
-    }
-    if review_plan_first {
-        paragraphs.push(REVIEW_PLAN_FIRST.to_owned());
-    }
+    append_run_options(&mut paragraphs, details, review_plan_first);
     format!("{skill_prefix}{WORKFLOW_SKILL} {}", paragraphs.join("\n\n"))
 }
 
@@ -422,12 +375,7 @@ pub fn run_saved_workflow_prompt(
         ),
         "If the session journal already contains this workflow's plan, continue that run without writing a second starting plan.".to_owned(),
     ];
-    if !details.trim().is_empty() {
-        paragraphs.push(details.trim().to_owned());
-    }
-    if review_plan_first {
-        paragraphs.push(REVIEW_PLAN_FIRST.to_owned());
-    }
+    append_run_options(&mut paragraphs, details, review_plan_first);
     paragraphs.join("\n\n")
 }
 
@@ -456,14 +404,6 @@ pub fn edit_workflow_plan_prompt(workflow: &WorkflowDetail) -> String {
         },
     ]
     .join("\n\n")
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SavedWorkflowRun => "A saved workflow's run, read back from a message or an automation's instructions." {
-        pub id: String => "The workflow's id.",
-        pub name: String => "Its name when the message was written.",
-        pub details: String => "The run's details; empty when there are none.",
-    }
 }
 
 pub(crate) fn is_workflow_id(id: &str) -> bool {

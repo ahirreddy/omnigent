@@ -1,14 +1,4 @@
-//! Older history above the newest page.
-//!
-//! Hydration reads only the newest page. The items known above it are kept here, with the cursor
-//! for the next older page, so a rehydration or reconnect shows them again instead of collapsing
-//! the transcript to the newest page: the pages a reader loaded, and the items new output pushed
-//! out of the newest page. They are kept while the new newest page still shares an item with
-//! what was known; otherwise the gap cannot be filled and they are dropped (the reader can load
-//! them again).
-//!
-//! A server-forked side chat shows only its own turns (web `SideChatPane`): the history it copied
-//! from its parent, created before the side chat was, is left out and never paged in.
+//! Older history above the newest page, retained across rehydrations while pages overlap; side chats omit parent-inherited items.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -23,43 +13,16 @@ use crate::message_cache::{MAX_SAVED_ITEMS, SavedConversation};
 use crate::reducer::{ProjectionError, Row};
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] pub struct HistoryPaging => "Whether older history exists and whether a page of it is loading." {
-        pub has_older: bool => "Older items exist above the loaded ones.",
-        pub is_loading: bool => "A page of older items is being read.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct HistoryItems => "The history a sync holds, for the device's saved copy ([`crate::message_cache`])." {
-        pub older: Vec<ConversationItem> => "Items above the newest page, oldest first.",
-        pub newest: Vec<ConversationItem> => "The newest page as last read, oldest first.",
-        pub cursor: Option<String> => "The cursor for the page above `older`; `None` when history is complete or not read.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct OlderHistoryRequest => "A read of older history the host must perform: `GET /v1/sessions/{id}/items` with\n`after = cursor`, then [`ConversationSync::finish_older_history`] with this request." {
-        pub session_id: String => "The session.",
-        pub cursor: String => "The `after` cursor of the read.",
-        generation: u64,
-        ticket: u64,
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] pub struct HistoryPaging { pub has_older: bool, pub is_loading: bool }
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct HistoryItems { pub older: Vec<ConversationItem>, pub newest: Vec<ConversationItem>, pub cursor: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct OlderHistoryRequest { pub session_id: String, pub cursor: String, generation: u64, ticket: u64 }
+    #[derive(Debug, Clone, Default)] pub(super) struct OlderHistory {
+        pub(super) failed_inputs: Vec<omnigent_protocol::sessions::FailedInput>, items: Vec<ConversationItem>,
+        newest: Vec<ConversationItem>, cursor: Option<String>, loading: Option<u64>, next_ticket: u64, pub(super) inherited_before: Option<i64>,
     }
 }
 
-/// The history known above the newest page.
-#[derive(Debug, Clone, Default)]
-pub(super) struct OlderHistory {
-    /// Startup messages without receipts, repositioned as more of their neighbors become visible.
-    pub(super) failed_inputs: Vec<omnigent_protocol::sessions::FailedInput>,
-    /// Known items older than `newest`, oldest first.
-    items: Vec<ConversationItem>,
-    /// The newest page as last read, oldest first.
-    newest: Vec<ConversationItem>,
-    /// The cursor for the next older page; `None` when history is complete or not read yet.
-    cursor: Option<String>,
-    /// The ticket of the read in flight.
-    loading: Option<u64>,
-    next_ticket: u64,
-    /// A side chat's start: items created before it were copied from its parent.
-    pub(super) inherited_before: Option<i64>,
-}
-
-/// `items` (oldest first) without those created before `inherited_before`, and the cursor for
-/// older items, which is dropped once a page reaches the copied history.
+/// `items` (oldest first) without those before `inherited_before`, dropping `cursor` once copied history is reached.
 pub(super) fn own_items<'a>(
     items: &[ConversationItem],
     cursor: Option<&'a str>,
@@ -151,8 +114,7 @@ impl OlderHistory {
         }
     }
 
-    /// The newest page landed with `page` (oldest first) and its cursor for older items.
-    /// Returns the whole known history, oldest first.
+    /// The newest page landed with `page` (oldest first) and its older cursor; returns all known history, oldest first.
     pub(super) fn compose(
         &mut self,
         page: &[ConversationItem],
@@ -258,13 +220,8 @@ impl ConversationSync {
         self.older.items(MAX_SAVED_ITEMS)
     }
 
-    /// Shows the device's saved copy of the session before its first hydration, as a hydration
-    /// would show it: the rows of its items under its saved header, paging on from its cursor.
-    /// A saved copy shows no turn as running, since nothing is known to run while it shows. It
-    /// changes nothing once rows are shown, or for another session; the next hydration replaces
-    /// it with the server's state, keeping the saved older pages while they still join up.
+    /// Shows the device's saved copy before first hydration (never marking a turn running).
     /// # Errors
-    ///
     /// The saved copy cannot be shown; nothing changes.
     pub fn restore_saved(&mut self, saved: &SavedConversation) -> Result<SyncUpdate, SyncError> {
         if self.link == Link::Stopped
@@ -348,11 +305,8 @@ impl ConversationSync {
         true
     }
 
-    /// The read for `request` finished with `items` (oldest first) and the cursor for the next
-    /// page. The rows are prepended above the transcript; rows already shown stay as they are.
-    /// A stale request (stopped, or a rehydration restarted paging) changes nothing.
+    /// Prepends the loaded older page above the transcript; stale requests change nothing.
     /// # Errors
-    ///
     /// An item cannot be shown. Paging stops loading and the sync is otherwise unchanged.
     pub fn finish_older_history(
         &mut self,

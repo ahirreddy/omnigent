@@ -31,7 +31,7 @@ use serde_json::Value;
 use crate::client::ClientCore;
 use crate::creation::{CreationReceipt, CreationSelection, RunnerLaunch};
 use crate::macros::{
-    bidi_struct_from, export_fns, ffi_enums, ffi_records, session_methods, struct_from,
+    bidi_struct_from, enum_from, export_fns, ffi_enums, ffi_records, session_methods, struct_from,
 };
 use crate::sessions::{ProjectSummary, SessionSummary};
 
@@ -97,54 +97,66 @@ pub enum ExtensionHostFault {
     Failed { code: String, message: String },
 }
 
-struct_from!(core::ServerSettingsInfo => ServerSettingsInfo {
-    same: [
-        user_id, single_user, accounts_enabled, mcp_registry, connections,
-        archive_worktree_cleanup, has_login_session, custom_agents, agent_detail,
-        agent_config_edit, session_title_instructions, nested_agents, advisor,
-    ],
-    pre(i): { admin_view: i.offers_admin_view() },
-    set(i): { admin_view_on: !i.admin_view_off, is_admin: i.is_admin && !i.admin_view_off },
-});
-struct_from!(CoreMcpService => McpServiceRecord {
-    same: [id, title, description, connected, tools],
-    pre(s): {
-        accepts_token: s.accepts_token(),
-        can_disconnect: s.can_disconnect(),
-        connects_in_browser: !s.connected && !s.accepts_token() && s.auth != "none",
-    },
-});
-struct_from!(omnigent_core::creation::CreationHost => ImportHostRecord { same: [host_id, name] });
-struct_from!(omnigent_core::sessions::SessionPage => ArchivedSessionPage {
-    same: [next_cursor], vec_into: [sessions],
-});
-struct_from!(omnigent_core::sessions::ArchivedProjectMemberships => ArchivedProjectMembershipPage {
-    same: [next_cursor],
-    set(p): { labels: p.labels.into_iter().collect(), ids: p.ids.into_iter().collect() },
-});
-bidi_struct_from!(policy_core::PolicyRegistryEntry, PolicyRegistryEntry {
-    same: [handler, name, description, is_factory, params],
-    pre_b(e): { suggested_name: policy_core::suggested_policy_name(e) },
-});
-struct_from!(agents_core::ManagedAgent => ManagedAgent {
-    same: [id, name, description, harness, created_at, updated_at, builtin],
-    pre(a): { harness_label: a.harness_label() },
-});
-struct_from!(AgentDraft => agents_core::AgentDraft {
-    same: [name, description, instructions, harness, model],
-    set(d): {
-        mcp_servers: d.mcp_servers.into_iter().map(|s| match s.transport {
-            McpTransport::Stdio => agents_core::McpServerDraft::Stdio {
-                name: s.name, command: s.command,
-                args: s.arguments.split_whitespace().map(str::to_owned).collect(),
-                env: agents_core::key_value_lines(&s.environment),
-            },
-            McpTransport::Http => agents_core::McpServerDraft::Http {
-                name: s.name, url: s.url, headers: agents_core::key_value_lines(&s.headers),
-            },
-        }).collect(),
-    },
-});
+bidi_struct_from! {
+    policy_core::PolicyRegistryEntry, PolicyRegistryEntry {
+        same: [handler, name, description, is_factory, params],
+        pre_b(e): { suggested_name: policy_core::suggested_policy_name(e) },
+    };
+}
+
+struct_from! {
+    core::ServerSettingsInfo => ServerSettingsInfo {
+        same: [
+            user_id, single_user, accounts_enabled, mcp_registry, connections,
+            archive_worktree_cleanup, has_login_session, custom_agents, agent_detail,
+            agent_config_edit, session_title_instructions, nested_agents, advisor,
+        ],
+        pre(i): { admin_view: i.offers_admin_view() },
+        set(i): { admin_view_on: !i.admin_view_off, is_admin: i.is_admin && !i.admin_view_off },
+    };
+    CoreMcpService => McpServiceRecord {
+        same: [id, title, description, connected, tools],
+        pre(s): {
+            accepts_token: s.accepts_token(), can_disconnect: s.can_disconnect(),
+            connects_in_browser: !s.connected && !s.accepts_token() && s.auth != "none",
+        },
+    };
+    omnigent_core::creation::CreationHost => ImportHostRecord { same: [host_id, name] };
+    omnigent_core::sessions::SessionPage => ArchivedSessionPage { same: [next_cursor], vec_into: [sessions] };
+    omnigent_core::sessions::ArchivedProjectMemberships => ArchivedProjectMembershipPage {
+        same: [next_cursor],
+        set(p): { labels: p.labels.into_iter().collect(), ids: p.ids.into_iter().collect() },
+    };
+    agents_core::ManagedAgent => ManagedAgent {
+        same: [id, name, description, harness, created_at, updated_at, builtin],
+        pre(a): { harness_label: a.harness_label() },
+    };
+    AgentDraft => agents_core::AgentDraft {
+        same: [name, description, instructions, harness, model],
+        set(d): {
+            mcp_servers: d.mcp_servers.into_iter().map(|s| match s.transport {
+                McpTransport::Stdio => agents_core::McpServerDraft::Stdio {
+                    name: s.name, command: s.command,
+                    args: s.arguments.split_whitespace().map(str::to_owned).collect(),
+                    env: agents_core::key_value_lines(&s.environment),
+                },
+                McpTransport::Http => agents_core::McpServerDraft::Http {
+                    name: s.name, url: s.url, headers: agents_core::key_value_lines(&s.headers),
+                },
+            }).collect(),
+        },
+    };
+}
+
+enum_from! {
+    ext_core::ExtensionInbound => ExtensionInbound {
+        unit: [Ready],
+        S::Incompatible { sdk_api_version } => Self::Incompatible { sdk_api_version },
+        S::Failed { message } => Self::Failed { message },
+        S::Request { request_id, method, params } => Self::Request { request_id, method, params_json: params.map(|p| p.to_string()) },
+        S::Cancel { request_id } => Self::Cancel { request_id },
+    };
+}
 
 impl From<ext_core::ExtensionHostError> for ExtensionHostFault {
     fn from(e: ext_core::ExtensionHostError) -> Self {
@@ -185,15 +197,8 @@ export_fns! {
     fn agent_harness_choices() -> Vec<AgentHarnessChoice>
         => agents_core::AGENT_HARNESSES.iter().map(|(id, label)| AgentHarnessChoice { id: (*id).to_owned(), label: (*label).to_owned() }).collect();
     fn agent_draft_problem(draft: AgentDraft) -> Option<String> => agents_core::AgentDraft::from(draft).problem();
-    fn extension_inbound(text: String, identity: ExtensionIdentity) -> Option<ExtensionInbound> => Some(match ext_core::parse_inbound(&text, &identity)? {
-        ext_core::ExtensionInbound::Ready => ExtensionInbound::Ready,
-        ext_core::ExtensionInbound::Incompatible { sdk_api_version } => ExtensionInbound::Incompatible { sdk_api_version },
-        ext_core::ExtensionInbound::Failed { message } => ExtensionInbound::Failed { message },
-        ext_core::ExtensionInbound::Request { request_id, method, params } => ExtensionInbound::Request {
-            request_id, method, params_json: params.map(|p| p.to_string()),
-        },
-        ext_core::ExtensionInbound::Cancel { request_id } => ExtensionInbound::Cancel { request_id },
-    });
+    fn extension_inbound(text: String, identity: ExtensionIdentity) -> Option<ExtensionInbound>
+        => ext_core::parse_inbound(&text, &identity).map(Into::into);
     fn extension_response_message(identity: ExtensionIdentity, request_id: String, method: String, result_json: String) -> String
         => serde_json::from_str::<Value>(&result_json).map_or_else(
             |_| ext_core::error_response_message(&identity, &request_id, "HostError", "Host call failed"),
@@ -255,9 +260,6 @@ session_methods! {
     fwd import_hosts() -> Vec<ImportHostRecord> => vec;
     fwd import_local_sessions(host_id: String = r, source: String = r, limit: u32, session_id: Option<String> = d) -> ImportResultRecord;
     fwd import_review(host_id: String = r) -> ImportReview;
-}
-
-session_methods! {
     fwd policy_registry() -> Vec<PolicyRegistryEntry> => vec;
     async fn add_default_policy(entry: PolicyRegistryEntry, name: String, values: HashMap<String, String>) -> DefaultPolicyRecord => |s| async move {
         let values: BTreeMap<_, _> = values.into_iter().collect();

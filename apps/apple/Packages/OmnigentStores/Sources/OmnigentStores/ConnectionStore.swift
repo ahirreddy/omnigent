@@ -263,7 +263,23 @@ public import os
     store.composer.uploadHTTP = uploadHTTP
     store.composer.draftChanged = { [weak sessionList] in sessionList?.setDraft(sessionID, $0) }
     store.composer.eventsBeforeAnswer = { [weak self] in await self?.eventsSentSoFarApplied() }
-    if pendingComposer == nil { keepDraft(of: store) }
+    if pendingComposer == nil {
+      store.composer.draftStored = { [weak self] draft in
+        guard let self, let archive = draftArchive, let account = connectedServer?.accountId
+        else { return }
+        archive.record(draft, account: account, session: sessionID) { [weak self] message in
+          self?.record(scope: .session(sessionId: sessionID), .InvalidState(message: message))
+        }
+      }
+      if let account = connectedServer?.accountId,
+        let saved = draftArchive?.draft(account: account, session: sessionID)
+      {
+        do {
+          let current = try core.composerText(sessionId: sessionID)
+          if current.isEmpty || current == saved.message { store.composer.restore(saved) }
+        } catch { record(scope: .session(sessionId: sessionID), coreError(error)) }
+      }
+    }
     withMutation(keyPath: \.[open: sessionID]) { conversations[sessionID] = store }
     core.openSession(sessionId: sessionID)
     return store
@@ -280,7 +296,15 @@ public import os
       sharedOnlyIDs.insert(sessionID)
       return
     }
-    preservePendingComposer(sessionID)
+    if let composer = conversations[sessionID]?.composer, composer.needsSendReceipt {
+      pendingComposers[sessionID] = composer
+      composer.sendFinished = { [weak self, weak composer] in
+        guard let self, let composer, !composer.needsSendReceipt,
+          pendingComposers[sessionID] === composer
+        else { return }
+        pendingComposers.removeValue(forKey: sessionID)
+      }
+    }
     _conversations[sessionID]?.tools.goalChanged = nil
     sessionList.setOpenGoal(nil, for: sessionID)
     withMutation(keyPath: \.[open: sessionID]) { conversations[sessionID] = nil }
@@ -406,12 +430,12 @@ public import os
   public func createAccount(invite: String?, username: String, password: String) async
     -> ConnectedServer?
   {
-    await connectionCall { core in
+    await connectionCall {
       if let invite {
-        return try await core.registerAccount(
-          invite: invite, username: username, password: password)
+        try await $0.registerAccount(invite: invite, username: username, password: password)
+      } else {
+        try await $0.createFirstAdmin(username: username, password: password)
       }
-      return try await core.createFirstAdmin(username: username, password: password)
     }
   }
   private func forgetAccount() {
@@ -429,40 +453,12 @@ public import os
     if let signedInUserID, signedInUserID != userID { forgetAccount() }
     signedInUserID = userID
   }
-  private func preservePendingComposer(_ sessionID: String) {
-    guard let composer = conversations[sessionID]?.composer, composer.needsSendReceipt
-    else { return }
-    pendingComposers[sessionID] = composer
-    composer.sendFinished = { [weak self, weak composer] in
-      guard let self, let composer, !composer.needsSendReceipt,
-        pendingComposers[sessionID] === composer
-      else { return }
-      pendingComposers.removeValue(forKey: sessionID)
-    }
-  }
   func markSavedDrafts() {
     guard let archive = draftArchive, let account = connectedServer?.accountId else { return }
     if let failure = archive.lastError {
       record(scope: .connection, .InvalidState(message: failure))
     }
     for sessionID in archive.sessions(account: account) { sessionList.setDraft(sessionID, true) }
-  }
-  private func keepDraft(of store: ConversationStore) {
-    let sessionID = store.sessionID
-    store.composer.draftStored = { [weak self] draft in
-      guard let self, let archive = draftArchive, let account = connectedServer?.accountId
-      else { return }
-      archive.record(draft, account: account, session: sessionID) { [weak self] message in
-        self?.record(scope: .session(sessionId: sessionID), .InvalidState(message: message))
-      }
-    }
-    guard let core, let account = connectedServer?.accountId,
-      let saved = draftArchive?.draft(account: account, session: sessionID)
-    else { return }
-    do {
-      let current = try core.composerText(sessionId: sessionID)
-      if current.isEmpty || current == saved.message { store.composer.restore(saved) }
-    } catch { record(scope: .session(sessionId: sessionID), coreError(error)) }
   }
   static func watchBackgroundTitles(_ core: ClientCore) -> Task<Void, Never> {
     watchBackgroundTitles(in: .standard) { [weak core] in
@@ -513,7 +509,13 @@ public import os
 extension ConnectionStore {
   func apply(_ event: CoreEvent) {
     eventsApplied += 1
-    defer { if !eventWaiters.isEmpty { resumeEventWaiters() } }
+    defer {
+      if !eventWaiters.isEmpty {
+        let reached = eventWaiters.filter { $0.target <= eventsApplied }
+        eventWaiters.removeAll { $0.target <= eventsApplied }
+        for waiter in reached { waiter.resume.resume() }
+      }
+    }
     if case .error(_, let error) = event, case .MessageCache = error {
       Self.savedCopyLogger.error("\(error.message, privacy: .public)")
     }
@@ -539,11 +541,6 @@ extension ConnectionStore {
     case .savedListShown(let serverURL, let viewerID): savedListShown(serverURL, viewerID: viewerID)
     case .unreadChanged(let ids): setIfChanged(on: sessionList, \.unreadIDs, to: Set(ids))
     case .mutedUnseenChanged(let ids): setIfChanged(on: self, \.mutedUnseenIDs, to: Set(ids))
-    default: applySessionEvent(event)
-    }
-  }
-  private func applySessionEvent(_ event: CoreEvent) {
-    switch event {
     case .sessionOfflineChanged(let id, let offline): conversations[id]?.offlineChanged(offline)
     case .sessionLinkChanged(let id, let state):
       conversations[id]?.linkChanged(state)
@@ -559,16 +556,15 @@ extension ConnectionStore {
     case .decisionsChanged(let id, let decisions): conversations[id]?.decisions.replace(decisions)
     case .sessionFailure(let id, let message): conversations[id]?.failure(message)
     case .sessionClosed(let id): conversations[id]?.closed()
-    default: applyWorkspaceEvent(event)
-    }
-  }
-  private func applyWorkspaceEvent(_ event: CoreEvent) {
-    switch event {
     case .sessionSuperseded(let id, let target): conversations[id]?.superseded(by: target)
     case .sessionJournalAppended(let id, let entry): tasksStores[id]?.journalAppended(entry)
     case .changedFiles(let id, let environment, let update):
       workspaceStores[id]?.changedFilesInvalidated(environmentID: environment, update: update)
-      countFileChange(in: id)
+      let changed = sessionList.session(id)
+      for open in workspaceStores.keys
+      where open == id || Self.sharesWorkspace(changed, sessionList.session(open)) {
+        withMutation(keyPath: \.[fileChangesIn: open]) { fileChangeCounts[open, default: 0] += 1 }
+      }
     case .terminalsChanged(let id, let rows, let harness):
       terminals(id)?.apply(terminals: rows, harness: harness)
     case .sessionListPagingChanged(let hasMore, let isLoading):
@@ -579,11 +575,6 @@ extension ConnectionStore {
     case .projectFoldersChanged(let folders): sessionList.paging.foldersChanged(folders)
     case .projectFolderFailed(let folderID, let error):
       sessionList.paging.folderFailed(folderID, error)
-    default: applyServerEvent(event)
-    }
-  }
-  private func applyServerEvent(_ event: CoreEvent) {
-    switch event {
     case .credentialRotated(let expiresAt):
       (credentialExpiresAtMs, credentialRotations) = (expiresAt, credentialRotations + 1)
       reloadOfferedPages()
@@ -599,8 +590,14 @@ extension ConnectionStore {
       reloadHosts()
     case .projectsChanged: projectsRevision += 1
     case .unknownUpdate(let frameType): unknownUpdates.appendCapped(frameType, limit: 20)
-    case .error(let scope, let error): applyReadFailure(scope: scope, error: error)
-    default: break
+    case .error(let scope, let error):
+      if isSignedIn && error.isAwaitingConnection { return }
+      if case .session(let id) = scope, let conversation = conversations[id] {
+        conversation.recordStreamFailure(error)
+      } else {
+        record(scope: scope, error)
+      }
+      if scope == .sessionList { sessionList.failed(error) }
     }
   }
   /// Discovers `serverURL`, then connects.
@@ -620,11 +617,6 @@ extension ConnectionStore {
     let target = relay.eventsSent
     guard eventsApplied < target else { return }
     await withCheckedContinuation { eventWaiters.append((target, $0)) }
-  }
-  private func resumeEventWaiters() {
-    let reached = eventWaiters.filter { $0.target <= eventsApplied }
-    eventWaiters.removeAll { $0.target <= eventsApplied }
-    for waiter in reached { waiter.resume.resume() }
   }
   private func connectionChanged(_ phase: ConnectionPhase) {
     setIfChanged(on: self, \.phase, to: phase)
@@ -648,43 +640,36 @@ extension ConnectionStore {
     Task { offlineHosts?.observe(await list.loadHosts(serverURL: server.baseUrl)) }
   }
   func reloadHosts() { if let server = connectedServer { loadServerLists(server) } }
-  private func applyReadFailure(scope: ErrorScope, error: CoreError) {
-    if isSignedIn && error.isAwaitingConnection { return }
-    if case .session(let id) = scope, let conversation = conversations[id] {
-      conversation.recordStreamFailure(error)
-    } else {
-      record(scope: scope, error)
-    }
-    if scope == .sessionList { sessionList.failed(error) }
-  }
   /// Clears ``issues`` after the user has seen them.
   public func dismissIssues() { issues = [] }
-  private var reachabilitySignal: ReachabilitySignal {
-    if isOffline { return .disrupted(.offline) }
-    if case .failed(_, let error) = phase, error.isConnectivityProblem {
-      return .disrupted(.unreachable(error))
-    }
-    guard isSignedIn else { return .unsettled }
-    return switch updatesLink {
-    case .live: .reachable
-    case .reconnecting(let reason, let failures, _):
-      failures > 0 ? .disrupted(.reconnecting(reason: reason, failures: failures)) : .unsettled
-    case .failed(let error): error.requiresSignIn ? .unsettled : .disrupted(.unreachable(error))
-    case .idle, .connecting, .closed, .stopped: .unsettled
-    }
-  }
-  private var reachabilityServer: String? {
-    if let offlineServerURL { return offlineServerURL }
-    return switch phase {
-    case .discovering(let url), .failed(let url, _), .connecting(let url): url
-    case .connected(let server): server.baseUrl
-    case .disconnected, .signInRequired, .signingIn, .awaitingBrowserLogin: nil
-    }
-  }
   private func observeReachability() {
-    if health.observe(server: reachabilityServer, signal: reachabilitySignal) {
-      connectionRecovered()
-    }
+    let signal: ReachabilitySignal =
+      if isOffline {
+        .disrupted(.offline)
+      } else if case .failed(_, let error) = phase, error.isConnectivityProblem {
+        .disrupted(.unreachable(error))
+      } else if !isSignedIn {
+        .unsettled
+      } else {
+        switch updatesLink {
+        case .live: .reachable
+        case .reconnecting(let reason, let failures, _):
+          failures > 0 ? .disrupted(.reconnecting(reason: reason, failures: failures)) : .unsettled
+        case .failed(let error): error.requiresSignIn ? .unsettled : .disrupted(.unreachable(error))
+        case .idle, .connecting, .closed, .stopped: .unsettled
+        }
+      }
+    let server: String? =
+      if let offlineServerURL {
+        offlineServerURL
+      } else {
+        switch phase {
+        case .discovering(let url), .failed(let url, _), .connecting(let url): url
+        case .connected(let server): server.baseUrl
+        case .disconnected, .signInRequired, .signingIn, .awaitingBrowserLogin: nil
+        }
+      }
+    if health.observe(server: server, signal: signal) { connectionRecovered() }
   }
   private func clearConnectivityErrors() {
     issues.removeAll { $0.error.isConnectivityProblem }
@@ -721,22 +706,24 @@ extension ConnectionStore {
     guard let server = savedListServerURL, let viewer = savedListViewerID else { return nil }
     return "\(server)\n\(viewer)"
   }
+  private func syncListDisplay(serverURL: String?) {
+    sessionList.paging.restoreOpenFolders(for: sessionListAccountID)
+    if serverURL == nil, !showsSessions { sessionList.clear() }
+  }
   func offlineChanged(_ serverURL: String?) {
     if serverURL != offlineServerURL {
       offlineListAccountID = serverURL == savedListServerURL ? savedListAccountID : nil
       offlineServerURL = serverURL
-      sessionList.paging.restoreOpenFolders(for: sessionListAccountID)
     }
-    if serverURL == nil, !showsSessions { sessionList.clear() }
+    syncListDisplay(serverURL: serverURL)
   }
   func savedListShown(_ serverURL: String?, viewerID: String?) {
     setIfChanged(on: self, \.savedListServerURL, to: serverURL)
     setIfChanged(on: self, \.savedListViewerID, to: serverURL == nil ? nil : viewerID)
-    sessionList.paging.restoreOpenFolders(for: sessionListAccountID)
     if serverURL != nil, let viewerID, !isSignedIn, sessionList.viewerID != viewerID {
       sessionList.viewerID = viewerID
     }
-    if serverURL == nil, !showsSessions { sessionList.clear() }
+    syncListDisplay(serverURL: serverURL)
   }
   /// Deletes this device's saved copy of `serverURL`'s sessions, for every account.
   public func forgetSavedServer(_ serverURL: String) {
@@ -757,42 +744,33 @@ extension ConnectionStore {
     offeredPagesReload?.cancel()
     offeredPagesReload = Task { [weak self] in
       var failures = 0
-      while let delay = await self?.readOfferedPages(pages, failuresBefore: failures) {
-        failures += 1
-        guard await sleepIfNotCancelled(for: delay) else { return }
+      while let self {
+        let read = await pages.readOffered()
+        guard !Task.isCancelled else { return }
+        switch read {
+        case .read:
+          if let id = offeredPagesIssueID {
+            offeredPagesIssueID = nil
+            issues.removeAll { $0.id == id }
+          }
+          return
+        case .superseded: return
+        case .failed(let error):
+          guard isSignedIn else { return }
+          failures += 1
+          if pages.offered == nil || failures > Self.quietOfferedPagesRetries {
+            if let id = offeredPagesIssueID {
+              if let index = issues.firstIndex(where: { $0.id == id }) {
+                issues[index] = CoreIssue(id: id, scope: .connection, error: error)
+              }
+            } else {
+              offeredPagesIssueID = record(scope: .connection, error)
+            }
+          }
+          guard await sleepIfNotCancelled(for: offeredPagesRetryDelay(failures)) else { return }
+        }
       }
     }
-  }
-  private func readOfferedPages(_ pages: PagesStore, failuresBefore: Int) async -> Duration? {
-    let read = await pages.readOffered()
-    guard !Task.isCancelled else { return nil }
-    switch read {
-    case .read:
-      clearOfferedPagesIssue()
-      return nil
-    case .superseded: return nil
-    case .failed(let error):
-      guard isSignedIn else { return nil }
-      let failures = failuresBefore + 1
-      if pages.offered == nil || failures > Self.quietOfferedPagesRetries {
-        recordOfferedPagesIssue(error)
-      }
-      return offeredPagesRetryDelay(failures)
-    }
-  }
-  private func recordOfferedPagesIssue(_ error: CoreError) {
-    guard let id = offeredPagesIssueID else {
-      offeredPagesIssueID = record(scope: .connection, error)
-      return
-    }
-    if let index = issues.firstIndex(where: { $0.id == id }) {
-      issues[index] = CoreIssue(id: id, scope: .connection, error: error)
-    }
-  }
-  private func clearOfferedPagesIssue() {
-    guard let id = offeredPagesIssueID else { return }
-    offeredPagesIssueID = nil
-    issues.removeAll { $0.id == id }
   }
   nonisolated static func offeredPagesBackoff(_ failures: Int) -> Duration {
     .seconds(min(60, 1 << min(max(failures - 1, 0), 6)))
@@ -803,13 +781,6 @@ extension ConnectionStore {
     return self[fileChangesIn: sessionID]
   }
   subscript(fileChangesIn sessionID: String) -> Int { fileChangeCounts[sessionID, default: 0] }
-  private func countFileChange(in sessionID: String) {
-    let changed = sessionList.session(sessionID)
-    for open in workspaceStores.keys
-    where open == sessionID || Self.sharesWorkspace(changed, sessionList.session(open)) {
-      withMutation(keyPath: \.[fileChangesIn: open]) { fileChangeCounts[open, default: 0] += 1 }
-    }
-  }
   private nonisolated static func sharesWorkspace(
     _ first: SessionSummary?, _ second: SessionSummary?
   ) -> Bool {
@@ -819,11 +790,9 @@ extension ConnectionStore {
     {
       return false
     }
-    let (firstPath, secondPath) = (directories(first.workspace), directories(second.workspace))
+    let split: (String) -> [Substring] = { $0.split { $0 == "/" || $0 == "\\" } }
+    let (firstPath, secondPath) = (split(first.workspace), split(second.workspace))
     return firstPath.starts(with: secondPath) || secondPath.starts(with: firstPath)
-  }
-  private nonisolated static func directories(_ workspace: String) -> [Substring] {
-    workspace.split { $0 == "/" || $0 == "\\" }
   }
   /// Stops `run`'s plan from its row; its session's Tasks tab shows "Stopping…" at once too.
   @discardableResult public func stopWorkflowRun(
@@ -970,8 +939,11 @@ nonisolated public enum SidebarLoadSignposts {
   /// What a sidebar event is, with its rows; `nil` for other events.
   public static func kind(of event: CoreEvent) -> String? {
     switch event {
-    case .connectionChanged(let phase): "phase \(phase.signpostName)"
-    case .sessionListChanged(let change): listChangeKind(change)
+    case .connectionChanged(let phase):
+      "phase \(String(describing: phase).prefix { $0 != "(" })"
+    case .sessionListChanged(.reset(let sessions)): "reset \(sessions.count)"
+    case .sessionListChanged(.upsert(let sessions)): "upsert \(sessions.count)"
+    case .sessionListChanged(.remove(let ids)): "remove \(ids.count)"
     case .sessionListLoaded: "loaded"
     case .offlineChanged(let url): "offline \(url != nil)"
     case .savedListShown(let url, _): "saved list \(url != nil)"
@@ -982,28 +954,7 @@ nonisolated public enum SidebarLoadSignposts {
     default: nil
     }
   }
-  private static func listChangeKind(_ change: SessionListChange) -> String {
-    switch change {
-    case .reset(let sessions): "reset \(sessions.count)"
-    case .upsert(let sessions): "upsert \(sessions.count)"
-    case .remove(let ids): "remove \(ids.count)"
-    }
-  }
   static func threadCPUMilliseconds() -> UInt64 {
     clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) / 1_000_000
-  }
-}
-extension ConnectionPhase {
-  nonisolated var signpostName: String {
-    switch self {
-    case .disconnected: "disconnected"
-    case .discovering: "discovering"
-    case .signInRequired: "signInRequired"
-    case .signingIn: "signingIn"
-    case .awaitingBrowserLogin: "awaitingBrowserLogin"
-    case .connecting: "connecting"
-    case .connected: "connected"
-    case .failed: "failed"
-    }
   }
 }

@@ -7,7 +7,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Where a new project's sessions can run: an online host or a new sandbox.
 nonisolated public struct ProjectRunChoice: Hashable, Sendable, Identifiable {
   /// Host or sandbox identifier.
@@ -21,7 +20,6 @@ nonisolated public struct ProjectRunChoice: Hashable, Sendable, Identifiable {
     (self.id, self.title, self.isSandbox) = (id, title, isSandbox)
   }
 }
-
 /// Repository and working directory fields for creating a new project.
 nonisolated public struct ProjectRepositoryDraft: Hashable, Sendable {
   /// Chosen ``ProjectRunChoice`` identifier.
@@ -46,7 +44,6 @@ nonisolated public struct ProjectRepositoryDraft: Hashable, Sendable {
   public var createsFolder = false
   /// Previously created folder reused across retries.
   public var createdFolder: CreatedFolder?
-
   /// A folder created on a host for a project.
   public struct CreatedFolder: Hashable, Sendable {
     /// Host identifier.
@@ -60,7 +57,6 @@ nonisolated public struct ProjectRepositoryDraft: Hashable, Sendable {
       (self.hostID, self.name, self.path) = (hostID, name, path)
     }
   }
-
   /// Creates an empty draft.
   public init() {}
   /// Whether the project starts from a repository (always on a sandbox, optional on a host).
@@ -75,7 +71,6 @@ nonisolated public struct ProjectRepositoryDraft: Hashable, Sendable {
     return base.isEmpty ? name : "\(base)/\(name)"
   }
 }
-
 /// Callbacks for creating repository- or folder-backed projects.
 public struct ProjectCreationActions {
   /// Creates a repository project and returns an error message on failure.
@@ -102,52 +97,45 @@ public struct ProjectCreationActions {
   /// Creates actions with all callbacks unset.
   public init() {}
 }
-
 struct ProjectRepositoryFields {
   let choices: [ProjectRunChoice]
   @NativeValue var draft: ProjectRepositoryDraft
   let actions: ProjectCreationActions
   let projectName: String
-
   func makeView(in context: NativeViewContext) -> NativeView {
     makeView(name: { projectName }, in: context)
   }
-
   func makeView(name: @escaping @MainActor () -> String, in context: NativeViewContext)
     -> NativeView
   {
     if draft.targetID == nil { draft.targetID = choices.first?.id }
-    let form = NativeStack(.vertical, spacing: Theme.Spacing.medium)
-    form.append(
-      ProjectChoicePicker(
-        "Run on", id: "project-run-on",
-        choices: choices.map { ProjectSettingsChoice(id: $0.id, title: $0.title) },
-        selection: NativeValue(
-          get: { draft.targetID },
-          set: { (draft.targetID, draft.targetChosen) = ($0, true) }),
-        optional: false, in: context))
-    form.append(
-      ObservedContent(reading: { choice?.isSandbox == false }) { visible in
-        guard visible else { return nil }
-        let source = ContentSegments(
-          "Source", labels: ["Folder", "Repository"],
-          selection: NativeValue<Int>(
-            get: { draft.fromRepository ? 1 : 0 }, set: { draft.fromRepository = $0 == 1 }),
-          in: context)
-        source.content?.identify("project-source")
-        return source
-      })
-    form.append(
-      ObservedContent(reading: { mode }) { mode in
-        switch mode {
-        case .none: nil
-        case .folder: workingDirectory(name: name, in: context)
-        case .repository: repository(in: context)
-        }
-      })
-    return form
+    return vCol(
+      Theme.Spacing.medium,
+      [
+        ProjectChoicePicker(
+          "Run on", id: "project-run-on",
+          choices: choices.map { ProjectSettingsChoice(id: $0.id, title: $0.title) },
+          selection: NativeValue(
+            { draft.targetID }, { (draft.targetID, draft.targetChosen) = ($0, true) }),
+          optional: false, in: context),
+        ObservedContent({ choice?.isSandbox == false }) { visible in
+          guard visible else { return nil }
+          let source = ContentSegments(
+            "Source", labels: ["Folder", "Repository"],
+            selection: NativeValue<Int>(
+              { draft.fromRepository ? 1 : 0 }, { draft.fromRepository = $0 == 1 }), in: context)
+          source.content?.identify("project-source")
+          return source
+        },
+        ObservedContent({ mode }) { mode in
+          switch mode {
+          case .none: nil
+          case .folder: workingDirectory(name: name, in: context)
+          case .repository: repository(in: context)
+          }
+        },
+      ])
   }
-
   private enum Mode: Equatable {
     case none, folder
     case repository(ProjectRunChoice?)
@@ -156,49 +144,45 @@ struct ProjectRepositoryFields {
   private var mode: Mode {
     draft.startsFromRepository(choices) ? .repository(choice) : (choice == nil ? .none : .folder)
   }
-
   private func workingDirectory(
     name: @escaping @MainActor () -> String, in context: NativeViewContext
   ) -> NativeView {
-    let directory = NativeStack(.vertical, spacing: Theme.Spacing.small)
-    directory.append(contentLabel("Working Directory", font: context.font(.headline)))
-    directory.append(
-      SidebarOption(
-        "Create a folder using the project name", value: $draft.createsFolder,
-        id: "project-create-folder", in: context))
     let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
     row.append(contentLabel("Folder", font: context.font(.body)))
     row.append(
-      ObservedContent(reading: { folderShown(name()) }) { path in
+      ObservedContent({ folderShown(name()) }) { path in
         let label = contentLabel(path, font: context.font(.body), color: .secondaryText, lines: 1)
         label.lineBreakMode = .byTruncatingMiddle
         label.explain(path)
         return label
       }, share: 1)
     row.append(
-      ObservedContent(reading: { draft.createsFolder }) { creates in
+      ObservedContent({ draft.createsFolder }) { creates in
         let browse = ContentAction("Browse…", in: context) {
           browseFolder(working: true, in: context)
         }
         browse.isEnabled = !creates && actions.browse != nil && context.isEnabled
         return browse.named("project-workspace-browse")
       })
-    directory.append(row)
-    directory.append(
-      contentLabel(
-        "Optional. Sessions in this project start here.", font: context.font(.caption1),
-        color: .secondaryText))
-    return directory
+    return vCol(
+      Theme.Spacing.small,
+      [
+        contentLabel("Working Directory", font: context.font(.headline)),
+        SidebarOption(
+          "Create a folder using the project name", value: $draft.createsFolder,
+          id: "project-create-folder", in: context), row,
+        contentLabel(
+          "Optional. Sessions in this project start here.", font: context.font(.caption1),
+          color: .secondaryText),
+      ])
   }
-
   private func folderShown(_ displayed: String) -> String {
     if draft.createsFolder {
-      let name = displayed.trimmingCharacters(in: .whitespacesAndNewlines)
+      let name = displayed.trimmed
       return ProjectRepositoryDraft.join("~", name.isEmpty ? "Project name" : name)
     }
     return draft.workspace.isEmpty ? "Not selected" : draft.workspace
   }
-
   private func browseFolder(working: Bool, in context: NativeViewContext) {
     guard let host = draft.targetID, let browse = actions.browse else { return }
     let workspace = draft.workspace.isEmpty ? nil : draft.workspace
@@ -215,14 +199,12 @@ struct ProjectRepositoryFields {
       }
     }
   }
-
   private func cloneDestination(_ url: String) -> String {
     guard let suggested = actions.cloneDestination?(url),
       let name = suggested.split(separator: "/").last
     else { return "" }
     return ProjectRepositoryDraft.join(draft.cloneParent, String(name))
   }
-
   private var location: NativeValue<String> {
     NativeValue(
       get: { draft.url },
@@ -232,7 +214,6 @@ struct ProjectRepositoryFields {
         if !draft.destinationEdited { draft.destination = cloneDestination(url) }
       })
   }
-
   private func repository(in context: NativeViewContext) -> NativeView {
     let section = NativeStack(.vertical, spacing: Theme.Spacing.small)
     section.append(contentLabel("Repository", font: context.font(.headline)))
@@ -290,7 +271,6 @@ struct ProjectRepositoryFields {
     return section
   }
 }
-
 private final class RepositoryPickerSlot: NativeSlot {
   private let observation = NativeObservation()
   func observe(
@@ -299,19 +279,19 @@ private final class RepositoryPickerSlot: NativeSlot {
     observation.observe { [weak self] in
       guard let self else { return }
       let editor = model()
-      if let content { editor.update(content, in: context) } else {
+      if let content {
+        editor.update(content, in: context)
+      } else {
         content = editor.makeView(in: context)
       }
     }
   }
 }
-
 /// New-session defaults for a project: host, working directory, worktree, and agent.
 public struct ProjectSettingsSheet {
   fileprivate let state: ProjectSettingsViewState
   @NativeValue fileprivate var draft: ProjectSettingsDraft
   fileprivate let actions: ProjectSettingsActions
-
   /// Creates the project settings sheet.
   public init(
     state: ProjectSettingsViewState, draft: NativeValue<ProjectSettingsDraft>,
@@ -320,32 +300,27 @@ public struct ProjectSettingsSheet {
     (self.state, self.actions) = (state, actions)
     _draft = draft
   }
-
   /// Builds the native settings form in the presenting window.
   public func makeView(in context: NativeViewContext) -> NativeView {
     let pane = ProjectSettingsPane(frame: .zero)
     update(pane, in: context)
     return pane
   }
-
   /// Refreshes available choices, validation, and save status while retaining the editor.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? ProjectSettingsPane)?.show(self, in: context)
   }
 }
-
 private final class ProjectSettingsPane: NativeSlot {
   private var model: ProjectSettingsSheet?
   private var context = NativeViewContext()
   private let root = NativeStack(
     .vertical, spacing: Theme.Spacing.medium, insets: ContentInsets(18))
   private let form = NativeStack(.vertical, spacing: Theme.Spacing.medium)
-  private let controls = NativeSlot(frame: .zero)
-  private let saveError = NativeSlot(frame: .zero)
+  private let (controls, saveError) = (NativeSlot(frame: .zero), NativeSlot(frame: .zero))
   private weak var browser: NativeSheet?
   private let host = NativeObservation()
   private var current: ProjectSettingsViewState?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     root.append(NativeScrollPane(content: form), share: 1)
@@ -353,8 +328,6 @@ private final class ProjectSettingsPane: NativeSlot {
     content = root
     identify("project-settings-sheet")
   }
-  @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
   func show(_ next: ProjectSettingsSheet, in context: NativeViewContext) {
     model = next
     let state = next.state
@@ -377,7 +350,6 @@ private final class ProjectSettingsPane: NativeSlot {
     )
     form.invalidateMeasurement()
   }
-
   private func configure(_ state: ProjectSettingsViewState, in context: NativeViewContext) {
     form.reset()
     form.append(contentLabel("Project Settings", font: context.font(.headline)))
@@ -397,7 +369,6 @@ private final class ProjectSettingsPane: NativeSlot {
     }
     form.append(saveError)
   }
-
   private func error(_ text: String, in context: NativeViewContext) -> NativeView {
     let (warning, color) = (
       NativeStack(.horizontal, spacing: 6, alignment: .start), Theme.failure.resolve(in: context)
@@ -407,7 +378,6 @@ private final class ProjectSettingsPane: NativeSlot {
       contentLabel(text, font: context.font(.body), color: color, selectable: true), share: 1)
     return warning
   }
-
   private func configureFields(_ state: ProjectSettingsViewState, in context: NativeViewContext) {
     let draft = NativeValue(
       get: { [weak self] in self?.model?.draft ?? ProjectSettingsDraft() },
@@ -418,7 +388,9 @@ private final class ProjectSettingsPane: NativeSlot {
         "Host", id: "project-settings-host", choices: state.hosts, selection: draft.hostID,
         in: context))
     form.append(directory)
-    host.bind { draft.value.hostID } update: { [weak self, weak directory] identifier in
+    host.bind {
+      draft.value.hostID
+    } update: { [weak self, weak directory] identifier in
       guard let self else { return }
       browser?.dismiss()
       browser = nil
@@ -465,7 +437,6 @@ private final class ProjectSettingsPane: NativeSlot {
           in: context))
     }
   }
-
   private func workspace(_ draft: NativeValue<ProjectSettingsDraft>, in context: NativeViewContext)
     -> NativeView
   {
@@ -486,7 +457,6 @@ private final class ProjectSettingsPane: NativeSlot {
     return row
   }
 }
-
 enum ProjectPrompt: Identifiable {
   case create(moving: SessionSummary?)
   case rename(SessionProject)
@@ -497,14 +467,12 @@ enum ProjectPrompt: Identifiable {
     }
   }
 }
-
 struct ProjectDialogs {
   @NativeValue var prompt: ProjectPrompt?
   @NativeValue var name: String
   @NativeValue var confirmingDelete: SessionProject?
   let actions: SidebarActions
   var runChoices: [ProjectRunChoice] = []
-
   @discardableResult func present(
     in context: NativeViewContext, presenter: ProjectFormPresenter? = nil
   ) -> Bool {
@@ -536,7 +504,6 @@ struct ProjectDialogs {
       })
   }
 }
-
 final class ProjectFormPresenter {
   fileprivate weak var form: ProjectNameSheet?
   fileprivate weak var presentation: NativeSheet?
@@ -544,7 +511,6 @@ final class ProjectFormPresenter {
     if presentation != nil, form?.choices != choices { form?.choices = choices }
   }
 }
-
 @Observable private final class ProjectNameSheet {
   let prompt: ProjectPrompt
   let actions: SidebarActions
@@ -555,22 +521,20 @@ final class ProjectFormPresenter {
   private var repository = ProjectRepositoryDraft()
   private var creating = false
   private var failure: String?
-
   init(
     _ prompt: ProjectPrompt, name: NativeValue<String>, actions: SidebarActions,
     choices: [ProjectRunChoice]
   ) {
     (self.prompt, self.actions, self.choices, editedName, self.name) = (
-      prompt, actions, choices, name, name.value)
+      prompt, actions, choices, name, name.value
+    )
     icon = if case .rename(let project) = prompt { project.icon ?? "" } else { "" }
   }
-
   private var isRename: Bool { if case .rename = prompt { true } else { false } }
   var title: String { isRename ? "Rename Project" : "New Project" }
-  private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var trimmed: String { name.trimmed }
   private var valid: Bool { !trimmed.isEmpty && trimmed.count <= 120 && !creating }
   private var creation: ProjectCreationActions { actions.repositoryProjects }
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let root = NativeStack(
       .vertical, spacing: Theme.Spacing.medium, insets: ContentInsets(Theme.Spacing.large))
@@ -620,7 +584,6 @@ final class ProjectFormPresenter {
       })
     return root
   }
-
   private func iconEditor(in context: NativeViewContext) -> NativeView {
     let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
     row.append(contentLabel("Icon", font: context.font(.body)), share: 1)
@@ -647,18 +610,15 @@ final class ProjectFormPresenter {
       })
     return row
   }
-
   private var repositoryProblem: String? {
-    repository.url.trimmingCharacters(in: .whitespaces).isEmpty
+    repository.url.trimmedSpaces.isEmpty
       ? "Add the repository this project starts from."
       : creation.problem?(repository.url, repository.branch)
   }
-
   private func create(_ dismiss: @escaping @MainActor () -> Void) {
     guard valid else { return }
     let (title, image, clones) = (
-      trimmed, icon.trimmingCharacters(in: .whitespacesAndNewlines).first.map(String.init),
-      repository.startsFromRepository(choices)
+      trimmed, icon.trimmed.first.map(String.init), repository.startsFromRepository(choices)
     )
     let action = clones ? creation.create : creation.createFolderProject
     if choices.isEmpty || (!clones && !repository.namesHost) || action == nil {
@@ -689,7 +649,6 @@ final class ProjectFormPresenter {
       if failure == nil { dismiss() }
     }
   }
-
   private func folder(for draft: ProjectRepositoryDraft, name: String) async -> Result<
     String, FolderBrowseError
   > {
@@ -706,10 +665,8 @@ final class ProjectFormPresenter {
     return result
   }
 }
-
 final class ProjectChoicePicker: NativeSlot {
   private let observation = NativeObservation()
-
   init(
     _ title: String, id: String, choices: [ProjectSettingsChoice], selection: NativeValue<String?>,
     optional: Bool = true, in context: NativeViewContext
@@ -726,7 +683,9 @@ final class ProjectChoicePicker: NativeSlot {
       }
     }
     picker.isEnabled = context.isEnabled && !options.isEmpty
-    observation.bind { selection.value } update: { [weak picker] value in
+    observation.bind {
+      selection.value
+    } update: { [weak picker] value in
       guard let picker, let index = options.firstIndex(where: { $0.id == value }) else { return }
       picker.selectedID = String(index)
       picker.configureAccessibility(value: options[index].title)
@@ -734,9 +693,7 @@ final class ProjectChoicePicker: NativeSlot {
     content = ContentPair(
       contentLabel(title, font: context.font(.body)), picker, minimumLeading: 66)
   }
-  @available(*, unavailable) required init?(coder: NSCoder) { nil }
 }
-
 extension NativeViewContext {
   func projectField(_ label: String, prompt: String? = nil, id: String, value: NativeValue<String>)
     -> NativeView
@@ -753,7 +710,6 @@ extension NativeViewContext {
     return prompt == nil
       ? field : ContentPair(contentLabel(label, font: font(.body)), field, minimumLeading: 110)
   }
-
   func projectFolder(
     host: String, initialPath: String?,
     browse:

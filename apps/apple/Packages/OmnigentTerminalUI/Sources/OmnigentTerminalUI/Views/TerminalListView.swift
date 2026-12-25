@@ -7,12 +7,7 @@ public import OmnigentPlatform
 #endif
 
 /// A terminal's badge in the list. Mirrors the core's `TerminalStatus`.
-public enum TerminalListStatus: Hashable, Sendable {
-  case active
-  case idle
-  case exited
-  case unknown
-}
+public enum TerminalListStatus: Hashable, Sendable { case active, idle, exited, unknown }
 
 /// One row of the terminal list. The store builds it from the core's `TerminalInventory` rows.
 public struct TerminalListItem: Identifiable, Hashable, Sendable {
@@ -26,10 +21,7 @@ public struct TerminalListItem: Identifiable, Hashable, Sendable {
   public let isAgentTerminal: Bool
   /// Creates a terminal list row item.
   public init(id: String, title: String, status: TerminalListStatus, isAgentTerminal: Bool) {
-    self.id = id
-    self.title = title
-    self.status = status
-    self.isAgentTerminal = isAgentTerminal
+    (self.id, self.title, self.status, self.isAgentTerminal) = (id, title, status, isAgentTerminal)
   }
 }
 
@@ -43,43 +35,33 @@ public final class TerminalListView: NativeLayoutView {
   private let selectionObserver = NativeObservation()
   private let onCreate: (String) -> Void
   private let onClose: (TerminalListItem.ID) -> Void
-  private var canEdit = false
+  private var (canEdit, syncingSelection) = (false, false)
   private var shellChoices: [String] = []
   private(set) var items: [TerminalListItem] = []
-  private var syncingSelection = false
   /// Creates the session terminal list view.
   public init(
     items: [TerminalListItem], shellChoices: [String], canEdit: Bool, errorMessage: String?,
     selection: NativeValue<TerminalListItem.ID?>, onCreate: @escaping (String) -> Void,
     onClose: @escaping (TerminalListItem.ID) -> Void
   ) {
-    self.selection = selection
-    self.onCreate = onCreate
-    self.onClose = onClose
+    (self.selection, self.onCreate, self.onClose) = (selection, onCreate, onClose)
     super.init(frame: .zero)
     table.owner = self
     for view in [table, empty, message, create] as [NativeView] { addSubview(view) }
     message.textColor = .systemOrange
     update(items: items, shellChoices: shellChoices, canEdit: canEdit, errorMessage: errorMessage)
-    selectionObserver.bind {
-      selection.value
-    } update: { [weak self] _ in
-      self?.refreshSelection()
-    }
+    selectionObserver.bind { selection.value } update: { [weak self] _ in self?.refreshSelection() }
   }
   /// Refreshes the inventory and edit access without replacing the list or scrolling to the top.
   public func update(
     items: [TerminalListItem], shellChoices: [String], canEdit: Bool, errorMessage: String?
   ) {
     let changed = self.items != items
-    self.items = items
-    self.canEdit = canEdit
-    self.shellChoices = shellChoices
-    message.isHidden = errorMessage == nil
-    message.value = errorMessage ?? ""
-    empty.isHidden = !items.isEmpty
-    table.isHidden = items.isEmpty
-    create.isHidden = !canEdit || shellChoices.isEmpty
+    (self.items, self.canEdit, self.shellChoices) = (items, canEdit, shellChoices)
+    (message.isHidden, message.value) = (errorMessage == nil, errorMessage ?? "")
+    (empty.isHidden, table.isHidden, create.isHidden) = (
+      !items.isEmpty, items.isEmpty, !canEdit || shellChoices.isEmpty
+    )
     create.update(shellChoices) { [weak self] name in
       if let self, self.canEdit, self.shellChoices.contains(name) { self.onCreate(name) }
     }
@@ -120,11 +102,12 @@ public final class TerminalListView: NativeLayoutView {
   public override func arrange(in rect: CGRect) {
     let width = max(0, rect.width - 24)
     var top: CGFloat = 8
-    let size = create.contentSizeThatFits()
     if !create.isHidden {
+      let size = create.contentSizeThatFits()
       let height = max(28, size.height)
-      let left = isLayoutRightToLeft ? 12 : max(12, rect.width - size.width - 12)
-      create.place(x: left, y: top, width: min(width, size.width), height: height)
+      create.place(
+        x: isLayoutRightToLeft ? 12 : max(12, rect.width - size.width - 12), y: top,
+        width: min(width, size.width), height: height)
       top += height + 8
     }
     if !message.isHidden {
@@ -166,8 +149,7 @@ private final class TerminalTable: NativeLayoutView {
       list.selectionMode = .single(allowsEmpty: false)
     #else
       list = NativeListView(style: .plain, rowHeight: .automatic(estimated: 52))
-      list.selectionMode = .single(allowsEmpty: true)
-      list.showsSeparators = true
+      (list.selectionMode, list.showsSeparators) = (.single(allowsEmpty: true), true)
     #endif
     super.init(frame: frame)
     list.reuseID = { _ in "terminal" }
@@ -240,9 +222,11 @@ public final class TerminalStatusBadge: NativeLayoutView {
   public func update(_ value: TerminalListStatus) {
     status = value
     let style = value.style
-    name.value = style.title
-    name.font = .systemFont(
-      ofSize: NativeFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .medium)
+    (name.value, name.font) = (
+      style.title,
+      .systemFont(
+        ofSize: NativeFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .medium)
+    )
     configureAccessibility(label: "Status: \(style.title)")
     dot.setSurface(background: style.color, cornerRadius: 3.5, continuous: false)
     applyCapsule(radius: bounds.midY)
@@ -290,14 +274,12 @@ private final class TerminalListRow: NativeLayoutView {
     invalidateMeasurement()
   }
   func show(_ item: TerminalListItem) {
-    name.value = item.title
-    detail.isHidden = !item.isAgentTerminal
+    (name.value, detail.isHidden) = (item.title, !item.isAgentTerminal)
     badge.update(item.status)
     symbol.show(symbol: item.isAgentTerminal ? "sparkles.rectangle.stack" : "terminal")
-    let parts = [
-      item.title, item.isAgentTerminal ? "Agent terminal" : nil, item.status.style.title,
-    ]
-    configureAccessibility(label: parts.compactMap(\.self).joined(separator: ", "))
+    configureAccessibility(
+      label: ([item.title, item.isAgentTerminal ? "Agent terminal" : nil, item.status.style.title]
+        as [String?]).compactMap(\.self).joined(separator: ", "))
     invalidateMeasurement()
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -307,16 +289,13 @@ private final class TerminalListRow: NativeLayoutView {
     return CGSize(width: limit.width ?? NativeView.noIntrinsicMetric, height: max(44, total + 14))
   }
   override func arrange(in rect: CGRect) {
-    let rtl = isLayoutRightToLeft
-    let size = badge.contentSizeThatFits()
+    let (rtl, size) = (isLayoutRightToLeft, badge.contentSizeThatFits())
     let width = min(size.width, max(0, rect.width * 0.42))
-    let textW = max(0, rect.width - 60 - width)
-    let left = rtl ? 20 + width : 40
+    let (textW, left) = (max(0, rect.width - 60 - width), rtl ? 20 + width : 40)
     let height = ceil(name.intrinsicContentSize.height)
     let detailH = detail.isHidden ? 0 : ceil(detail.intrinsicContentSize.height)
-    let top = (rect.height - height - detailH) / 2
     symbol.place(x: rtl ? rect.width - 30 : 10, y: rect.midY - 10, width: 20, height: 20)
-    name.place(x: left, y: top, width: textW, height: height)
+    name.place(x: left, y: (rect.height - height - detailH) / 2, width: textW, height: height)
     detail.place(x: left, y: name.frame.maxY, width: textW, height: detailH)
     badge.place(
       x: rtl ? 12 : rect.width - width - 12, y: rect.midY - size.height / 2, width: width,

@@ -32,8 +32,7 @@ final class ToolDiffDocument {
     }
   }
   init() {
-    (container.lineFragmentPadding, container.widthTracksTextView, container.heightTracksTextView) =
-      (0, false, false)
+    container.configureForMessageText()
     storage.addLayoutManager(layout)
     layout.addTextContainer(container)
   }
@@ -99,7 +98,6 @@ final class ToolDiffDocument {
     return answer
   }
 }
-
 private nonisolated final class ToolDiffLayoutManager: NSLayoutManager {
   static let fillKey = NSAttributedString.Key("OmnigentDiffLineFill")
   func enumerateFills(for glyphs: NSRange, _ visit: @escaping (CGRect, PlatformColor) -> Void) {
@@ -114,7 +112,6 @@ private nonisolated final class ToolDiffLayoutManager: NSLayoutManager {
       visit(rect, fill)
     }
   }
-
   #if os(macOS)
     var drawingWidth: CGFloat = 0
     var horizontalInset: CGFloat = 0
@@ -132,7 +129,6 @@ private nonisolated final class ToolDiffLayoutManager: NSLayoutManager {
     }
   #endif
 }
-
 final class NativeToolDiffPanel: NativeLayoutView {
   fileprivate let files = NativeLabel(lines: 1)
   fileprivate let counts = NativeLabel(lines: 1)
@@ -148,8 +144,7 @@ final class NativeToolDiffPanel: NativeLayoutView {
     copyPatch = Self.makeCopyButton()
     expand = Self.makeExpandButton()
     super.init(frame: frame)
-    files.lineBreakMode = .byTruncatingMiddle
-    counts.lineBreakMode = .byTruncatingTail
+    (files.lineBreakMode, counts.lineBreakMode) = (.byTruncatingMiddle, .byTruncatingTail)
     copyPatch.identify("copy-diff")
     expand.identify("preview-show-all")
     expand.setPrimaryAction(target: self, action: #selector(showAll))
@@ -157,7 +152,6 @@ final class NativeToolDiffPanel: NativeLayoutView {
     configureSemanticGroup()
     configurePlatformChrome()
   }
-  func show(_ card: DiffView, environment: NativeViewContext) { show(card, in: environment) }
   func show(_ next: DiffView, in environment: NativeViewContext) {
     let patchChanged = card?.diff != next.diff
     card = next
@@ -287,7 +281,6 @@ final class NativeToolDiffPanel: NativeLayoutView {
     }
   }
 }
-
 final class NativeToolCopyButton: ContentButton {
   private var showsLabel = false
   private var copyLabel = ""
@@ -305,19 +298,16 @@ final class NativeToolCopyButton: ContentButton {
   }
   required init?(coder: NSCoder) { nil }
   func show(
-    label: String, enabled: Bool, sourceChanged: Bool = false, source: @escaping () -> String
+    label: String, enabled: Bool? = nil, sourceChanged: Bool = false, source: @escaping () -> String
   ) {
     self.source = source
-    isEnabled = enabled
+    if let enabled { isEnabled = enabled }
     if copyLabel != label || sourceChanged {
       copyLabel = label
       setToolTip(label)
       reset.cancel()
       setCopied(false)
     }
-  }
-  func show(label: String, sourceChanged: Bool, source: @escaping () -> String) {
-    show(label: label, enabled: isEnabled, sourceChanged: sourceChanged, source: source)
   }
   @objc private func copySource() {
     guard let source else { return }
@@ -332,7 +322,6 @@ final class NativeToolCopyButton: ContentButton {
     configureAccessibility(label: label)
   }
 }
-
 typealias MacToolCopyButton = NativeToolCopyButton
 typealias MobileToolCopyButton = NativeToolCopyButton
 #if os(macOS)
@@ -341,7 +330,6 @@ typealias MobileToolCopyButton = NativeToolCopyButton
       (layout.drawingWidth, layout.horizontalInset) = (width, horizontalInset)
     }
   }
-
   extension NativeToolDiffPanel {
     fileprivate static func makeCopyButton() -> NativeToolCopyButton { NativeToolCopyButton() }
     fileprivate static func makeExpandButton() -> ContentButton { ContentButton(frame: .zero) }
@@ -359,12 +347,10 @@ typealias MobileToolCopyButton = NativeToolCopyButton
     fileprivate var expandSize: CGSize { expand.intrinsicContentSize }
     fileprivate func updateAccessibilityOrder() {}
   }
-
   extension NativeToolCopyButton {
     fileprivate func configurePlatformButton() {
       cell = AccessibleCell()
-      isBordered = false
-      contentTintColor = .secondaryLabel
+      (isBordered, contentTintColor) = (false, .secondaryLabel)
       applyLabelMode()
     }
     fileprivate func applyLabelMode() {
@@ -409,9 +395,7 @@ typealias MobileToolCopyButton = NativeToolCopyButton
       ) { [text] range in if text.selectedRange() != range { text.setSelectedRange(range) } }
       guard changed || self.wraps != wraps else { return }
       self.wraps = wraps
-      hasHorizontalScroller = !wraps
-      needsLayout = true
-      text.needsDisplay = true
+      (hasHorizontalScroller, needsLayout, text.needsDisplay) = (!wraps, true, true)
     }
     func size(fitting proposed: CGFloat?) -> CGSize {
       let width = proposed.flatMap { $0.isFinite ? max(0, $0) : nil }
@@ -445,7 +429,6 @@ typealias MobileToolCopyButton = NativeToolCopyButton
       layout.enumerateFills(for: glyphs, visit)
     }
   }
-
   extension NativeToolDiffPanel {
     fileprivate static func makeCopyButton() -> NativeToolCopyButton {
       NativeToolCopyButton(type: .system)
@@ -475,7 +458,6 @@ typealias MobileToolCopyButton = NativeToolCopyButton
       }
     }
   }
-
   extension NativeToolCopyButton {
     fileprivate func configurePlatformButton() { tintColor = .secondaryLabel }
     fileprivate func applyLabelMode() {}
@@ -554,8 +536,7 @@ typealias MobileToolCopyButton = NativeToolCopyButton
       }
       (paintedSize, paintedScale) = (geometry, scale)
       let format = UIGraphicsImageRendererFormat()
-      format.scale = scale
-      format.opaque = false
+      (format.scale, format.opaque) = (scale, false)
       let pixels = Int(ceil(size.height * scale))
       var count = 0
       for start in stride(from: 0, to: pixels, by: 4096) {

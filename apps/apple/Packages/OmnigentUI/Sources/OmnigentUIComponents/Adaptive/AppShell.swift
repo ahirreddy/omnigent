@@ -10,7 +10,6 @@ public import OmnigentPlatform
   public import UIKit
   typealias WindowSizeClass = UIUserInterfaceSizeClass
 #endif
-
 /// Fold state of the display hosting the current window.
 nonisolated public enum HingePosture: Equatable, Sendable {
   /// The device has no hinge or does not report posture.
@@ -31,18 +30,15 @@ extension LayoutWidth {
   }
 }
 nonisolated enum ShortWindowLayout {
-  static func horizontalClass(
-    horizontal: WindowSizeClass?, vertical: WindowSizeClass?
-  ) -> WindowSizeClass? { vertical == .compact ? .compact : horizontal }
+  static func horizontalClass(horizontal: WindowSizeClass?, vertical: WindowSizeClass?)
+    -> WindowSizeClass?
+  { vertical == .compact ? .compact : horizontal }
 }
 typealias UnmeasuredMinimum = MinimumSizeLayout
-extension UnmeasuredMinimum {
-  nonisolated static let column = CGSize(width: 240, height: 200)
-}
+extension UnmeasuredMinimum { nonisolated static let column = CGSize(width: 240, height: 200) }
 nonisolated enum SidebarVisibility: Equatable { case automatic, detailOnly, doubleColumn, all }
 /// Shows or hides a window's sidebar from outside ``AppShell``.
-@MainActor
-public final class SidebarToggle {
+@MainActor public final class SidebarToggle {
   var toggle: (@MainActor () -> Void)?
   /// Creates an empty toggle.
   public init() {}
@@ -53,8 +49,7 @@ public final class SidebarToggle {
   }
 }
 /// Persists the workspace sidebar visibility for fresh and restored windows.
-@MainActor
-public final class WindowSidebarVisibility {
+@MainActor public final class WindowSidebarVisibility {
   private static let key = "omnigent:workspace-sidebar-hidden"
   private let defaults: UserDefaults
   /// Whether this window opens with only its detail column visible.
@@ -104,7 +99,7 @@ extension NativeViewContext {
   }
   var hasDeviceHinge: Bool { hingePosture != .unavailable }
   private enum HingePostureOption: NativeContextKey {
-    static let defaultValue: HingePosture = .unavailable
+    static let defaultValue = HingePosture.unavailable
   }
   private enum TrailingItemsKey: NativeContextKey {
     static let defaultValue: (@MainActor (Int?) -> Void)? = nil
@@ -128,8 +123,7 @@ enum SidebarLaunchState: String {
   }
 }
 enum AppShellMetrics {
-  static let sidebarMinWidth: CGFloat = 220
-  static let sidebarIdealWidth: CGFloat = 248
+  static let (sidebarMinWidth, sidebarIdealWidth): (CGFloat, CGFloat) = (220, 248)
   static let sidebarMaxWidth: CGFloat = 320
 }
 /// Titlebar tab state source for the active window.
@@ -141,8 +135,7 @@ public struct ShellTabs {
     (self.isShown, self.content) = (isShown, content)
   }
 }
-@MainActor
-final class ShellColumns {
+@MainActor final class ShellColumns {
   var visibility: SidebarVisibility { didSet { saved?.remember(visibility) } }
   private let saved: WindowSidebarVisibility?
   let stripSpace: TitlebarStripSpace
@@ -150,17 +143,13 @@ final class ShellColumns {
     weak var sidebar: NSSplitViewItem?
     func applySidebarRequest(_ visibility: SidebarVisibility, in window: NSWindow?) -> Bool {
       guard let window, window.isVisible, !window.inLiveResize,
-        visibility == .all || visibility == .detailOnly,
-        let sidebar, sidebar.canCollapse, SidebarSlide.collapsesAtOnce(sidebar),
-        !splitViewShows(visibility),
+        visibility == .all || visibility == .detailOnly, let sidebar, sidebar.canCollapse,
+        SidebarSlide.collapsesAtOnce(sidebar), !splitViewShows(visibility),
         let controller = sidebar.viewController.parent as? NSSplitViewController
       else { return false }
       controller.toggleSidebar(nil)
       return splitViewShows(visibility)
     }
-    func needsLayoutAroundToggle(
-      to visibility: SidebarVisibility, holdsAnimations: Bool, liveResize: Bool
-    ) -> Bool { liveResize || !holdsAnimations || !splitViewShows(visibility) }
     func splitViewShows(_ visibility: SidebarVisibility) -> Bool {
       sidebar.map { $0.isCollapsed == (visibility == .detailOnly) } ?? false
     }
@@ -178,9 +167,7 @@ final class ShellColumns {
     self.init(hidden ? .detailOnly : .all, saved: override ? nil : saved)
   }
 }
-@MainActor
-@Observable
-final class TitlebarStripSpace {
+@MainActor @Observable final class TitlebarStripSpace {
   var detailWidth: CGFloat = 0
   var isSidebarHidden: Bool
   var trailingItems: Int?
@@ -203,17 +190,12 @@ final class TitlebarStripSpace {
   }
 }
 enum TitlebarMetrics {
-  #if os(macOS)
-    static let collapsedLeading: CGFloat = 150
-    static let trailingReserve: CGFloat = 236
-    static func trailingWidth(items: Int) -> CGFloat { 32 + 36 * CGFloat(items) }
-  #else
-    static let collapsedLeading: CGFloat = 64
-    static let trailingReserve: CGFloat = 300
-    static func trailingWidth(items: Int) -> CGFloat { trailingReserve }
-  #endif
-  static let minimumStrip: CGFloat = 220
-  static let newTabControls: CGFloat = 64
+  static let collapsedLeading: CGFloat = platformValue(mac: 150, ios: 64)
+  static let trailingReserve: CGFloat = platformValue(mac: 236, ios: 300)
+  static let (minimumStrip, newTabControls): (CGFloat, CGFloat) = (220, 64)
+  static func trailingWidth(items: Int) -> CGFloat {
+    platformValue(mac: 32 + 36 * CGFloat(items), ios: trailingReserve)
+  }
   static func stripWidth(
     detailWidth: CGFloat, isSidebarHidden: Bool, trailingItems: Int?, controlWidth: CGFloat = 0
   ) -> CGFloat {
@@ -246,12 +228,10 @@ public struct AppShell {
     updateDetail: ((NativeView, SidebarDestination?, NativeViewContext) -> Void)? = nil,
     detail: @escaping (SidebarDestination?, NativeViewContext) -> NativeView
   ) {
-    self.sidebar = { sidebar }
-    self.selection = selection
-    self.searchText = { searchText }
-    self.actions = actions
+    (self.sidebar, self.selection, self.searchText, self.actions, visibility) = (
+      { sidebar }, selection, { searchText }, actions, nil
+    )
     self.tabs = tabs.map { snapshot in ShellTabs(isShown: { true }, content: { snapshot }) }
-    visibility = nil
     (self.detail, self.updateDetail) = (detail, updateDetail)
   }
   /// Creates a shell whose detail maintains its own mounted pages when selection changes.
@@ -381,14 +361,11 @@ private final class ShellBody: NativeLayoutView {
   }
   private func showDetail() {
     guard let input else { return }
-    let destination = input.selection.value
-    let values = panes.detailContext(context)
+    let (destination, values) = (input.selection.value, panes.detailContext(context))
     defer { previousDestination = destination }
     if let view = panes.detail.content, let update = input.updateDetail {
       update(view, destination, values)
-    } else if panes.detail.content != nil, previousDestination == destination {
-      return
-    } else {
+    } else if panes.detail.content == nil || previousDestination != destination {
       panes.detail.content = input.detail(destination, values)
     }
   }
@@ -399,8 +376,8 @@ private final class ShellBody: NativeLayoutView {
       RenderTally.count("sidebar")
     #endif
     let sidebar = SidebarView(
-      state: state, selection: panes.destination(input.selection),
-      searchText: input.searchText(), actions: input.actions)
+      state: state, selection: panes.destination(input.selection), searchText: input.searchText(),
+      actions: input.actions)
     panes.showSidebar(sidebar, in: context)
   }
   override func arrange(in rect: CGRect) {
@@ -410,11 +387,8 @@ private final class ShellBody: NativeLayoutView {
 }
 extension NativeSlot {
   func showSidebar(_ sidebar: SidebarView, in context: NativeViewContext) {
-    if let content {
-      sidebar.update(content, in: context)
-    } else {
-      content = sidebar.makeView(in: context)
-    }
+    mountOrUpdate(
+      make: { sidebar.makeView(in: context) }, update: { sidebar.update($0, in: context) })
   }
   func showStrip(_ tabs: TabStripContent?, in context: NativeViewContext) {
     guard let tabs else {
@@ -423,11 +397,7 @@ extension NativeSlot {
     }
     let strip = TabStrip(
       state: tabs.state, actions: tabs.actions, isInTitlebar: true, includesControls: false)
-    if let content {
-      strip.update(content, in: context)
-    } else {
-      content = strip.makeView(in: context)
-    }
+    mountOrUpdate(make: { strip.makeView(in: context) }, update: { strip.update($0, in: context) })
   }
   func showConversation(_ items: ConversationToolbarItems?, in context: NativeViewContext) {
     guard let items else {
@@ -435,15 +405,11 @@ extension NativeSlot {
       return
     }
     let controls = ConversationToolbar(items: items)
-    if let content {
-      controls.update(content, in: context)
-    } else {
-      content = controls.makeView(in: context)
-    }
+    mountOrUpdate(
+      make: { controls.makeView(in: context) }, update: { controls.update($0, in: context) })
   }
 }
 #if os(macOS)
-
   final class WorkspaceColumns: NativeLayoutView {
     let columns: ShellColumns
     let detail = BelowTitlebar(frame: .zero)
@@ -490,8 +456,7 @@ extension NativeSlot {
       tracking.panelWidth = AppShellMetrics.sidebarIdealWidth + Theme.Spacing.small * 2
       tracking.peek = SidebarPeek(isShown: isPeeking)
       tracking.visibility = NativeValue(
-        { [weak self] in self?.isPeeking ?? false },
-        { [weak self] in self?.setPeeking($0) })
+        { [weak self] in self?.isPeeking ?? false }, { [weak self] in self?.setPeeking($0) })
       titlebar.toggle = { [weak self] in self?.toggle() }
       detail.widthChanged = { [weak self] width in self?.measure(width) }
       if SidebarSlideMode.launchValue != .animated {
@@ -510,8 +475,6 @@ extension NativeSlot {
         }
       }
     }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
     override func viewWillMove(toWindow next: NSWindow?) {
       if next == nil {
         slide?.finish()
@@ -560,9 +523,9 @@ extension NativeSlot {
       installToolbarIfNeeded()
       (tracking.isRightToLeft, compact) = (context.isRightToLeft, context.layoutWidth == .compact)
     }
-    func destination(_ selection: NativeValue<SidebarDestination?>)
-      -> NativeValue<SidebarDestination?>
-    { selection }
+    func destination(_ selection: NativeValue<SidebarDestination?>) -> NativeValue<
+      SidebarDestination?
+    > { selection }
     func selected(_ destination: SidebarDestination?) {
       switch destination {
       case .newSession: titlebar.title("New Session", subtitle: "")
@@ -592,8 +555,7 @@ extension NativeSlot {
     func title(_ title: String, subtitle: String) { titlebar.title(title, subtitle: subtitle) }
     private func measure(_ width: CGFloat) {
       guard width > 0 else { return }
-      let space = columns.stripSpace
-      let span = controller.splitView.bounds.width - width
+      let (space, span) = (columns.stripSpace, controller.splitView.bounds.width - width)
       if !space.isSidebarHidden, span >= AppShellMetrics.sidebarMinWidth { sidebarSpan = span }
       if width != space.detailWidth { space.detailWidth = width }
       let next = LayoutWidth.measuring(width, compactBelow: 560, previous: measured)
@@ -614,8 +576,8 @@ extension NativeSlot {
       let top = safeAreaInsets.top + margin
       peek.place(
         in: CGRect(
-          x: isLayoutRightToLeft ? rect.maxX - margin - width : margin, y: top,
-          width: width, height: max(0, rect.height - top - margin)))
+          x: isLayoutRightToLeft ? rect.maxX - margin - width : margin, y: top, width: width,
+          height: max(0, rect.height - top - margin)))
     }
   }
   final class BelowTitlebar: NativeSlot {
@@ -653,18 +615,14 @@ extension NativeSlot {
     init(_ input: SidebarView, in context: NativeViewContext) {
       glass = ThemeBackdrop(.glass(), in: context, radius: Theme.Radius.large)
       super.init(frame: .zero)
-      addSubview(glass)
-      addSubview(panel)
+      addSubviews([glass, panel])
       update(input, in: context)
     }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
     func update(_ input: SidebarView, in context: NativeViewContext) {
       panel.showSidebar(input, in: context.setting(\.isSidebarPeek, true))
     }
   }
-  @MainActor
-  final class TitlebarControlMeasurement: NSObject {
+  @MainActor final class TitlebarControlMeasurement: NSObject {
     private weak var anchor: TitlebarStripAnchorView?
     private var controls: [NSView] = []
     private var pending = false
@@ -687,12 +645,10 @@ extension NativeSlot {
     func schedule() {
       guard anchor != nil, !pending else { return }
       pending = true
-      MainRunLoop.performAfterDisplay { [weak self] in
-        MainActor.assumeIsolated {
-          guard let self else { return }
-          self.pending = false
-          self.measure()
-        }
+      MainRunLoop.onMainAfterDisplay { [weak self] in
+        guard let self else { return }
+        self.pending = false
+        self.measure()
       }
     }
     private func measure() {
@@ -780,12 +736,10 @@ extension NativeSlot {
     private func settleSidebarWidth() {
       guard unsafe window != nil, !waitsForSidebarLayout else { return }
       waitsForSidebarLayout = true
-      MainRunLoop.perform { [weak self] in
-        MainActor.assumeIsolated {
-          guard let self else { return }
-          self.waitsForSidebarLayout = false
-          if unsafe self.window != nil { self.sizeItem() }
-        }
+      MainRunLoop.onMain { [weak self] in
+        guard let self else { return }
+        self.waitsForSidebarLayout = false
+        if unsafe self.window != nil { self.sizeItem() }
       }
     }
     @objc private func contentResized(_ notification: Notification) {

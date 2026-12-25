@@ -28,15 +28,7 @@ const LOGIN_PATHS: [&str; 2] = ["/auth/login", "/auth/cli-consent"];
 type LoginQuery = Vec<(&'static str, String)>;
 
 pub_structs! {
-    #[derive(Clone, PartialEq, Eq)] pub struct BrowserLogin => "A started browser login. `Debug` is redacted: the ticket and verifier are secrets." {
-        pub login_url: String => "The page to open in the system browser, mapped through the API mount.",
-        pub user_code: Option<String> => "The code the browser's consent page shows, when the server sent one.",
-        pub expires_at_ms: u64 => "When the ticket stops working, in ms since the Unix epoch.",
-        started_at_ms: u64,
-        ticket: SecretString,
-        verifier: SecretString,
-        base_url: String,
-    }
+    #[derive(Clone, PartialEq, Eq)] pub struct BrowserLogin { pub login_url: String, pub user_code: Option<String>, pub expires_at_ms: u64, started_at_ms: u64, ticket: SecretString, verifier: SecretString, base_url: String }
 }
 
 impl std::fmt::Debug for BrowserLogin {
@@ -46,10 +38,7 @@ impl std::fmt::Debug for BrowserLogin {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum PollStatus => "The outcome of one poll." {
-        Pending => "The user has not finished in the browser yet.",
-        Complete(AccountCredential) => "Signed in.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum PollStatus { Pending, Complete(AccountCredential) }
 }
 
 /// Discovers the mode and, only for OIDC, starts a browser ticket with a fresh PKCE pair.
@@ -286,6 +275,7 @@ mod tests {
     use super::*;
     use crate::auth::pkce::code_challenge_s256;
     use crate::auth::testing::{FixedEntropy, ScriptedTransport, body_text, header, response};
+    use crate::testing::{asserts, eqs};
     use futures::executor::block_on;
     const MOUNT: &str = "/api/2.0/omnigent";
     const NOW: u64 = 1_700_000_000_000;
@@ -316,7 +306,6 @@ mod tests {
             NOW,
         ))
         .unwrap();
-        assert!(!format!("{login:?}").contains("t1"));
         let ch = serde_json::from_str::<Value>(&body_text(&t.take()[1])).unwrap()["code_challenge"]
             .as_str()
             .unwrap()
@@ -325,36 +314,28 @@ mod tests {
             block_on(poll_browser_login(&t, &ep(), &login, NOW + 1)),
             Ok(PollStatus::Pending)
         );
-        assert_eq!(
-            code_challenge_s256(header(&t.take()[0], CODE_VERIFIER_HEADER).unwrap()),
-            ch
-        );
+        let verifier_ch = code_challenge_s256(header(&t.take()[0], CODE_VERIFIER_HEADER).unwrap());
         let PollStatus::Complete(cred) =
             block_on(poll_browser_login(&t, &ep(), &login, NOW + 2)).unwrap()
         else {
             panic!("cred")
         };
-        assert_eq!(
-            (cred.user_id.as_str(), cred.expires_at_ms),
-            ("alice", NOW + 3_600_000)
-        );
-        assert_eq!(
-            block_on(poll_browser_login(&t, &ep(), &login, login.expires_at_ms)),
-            Err(E::BrowserLoginExpired { reason: None })
-        );
         for bad in [
             "https://other.invalid/auth/login?ticket=t1",
             "/auth/login?ticket=t1&return_to=x",
             "/auth/login?ticket=t1#f",
         ] {
             let body = json!({"ticket": "t1", "login_url": bad}).to_string();
-            let got = browser_login_from_response(
-                &ep(),
-                &response(200, "application/json", &body),
-                SecretString::new("v"),
-                NOW,
+            assert_eq!(
+                browser_login_from_response(
+                    &ep(),
+                    &response(200, "application/json", &body),
+                    SecretString::new("v"),
+                    NOW
+                ),
+                Err(E::RedirectNotAllowed),
+                "{bad}"
             );
-            assert_eq!(got, Err(E::RedirectNotAllowed), "{bad}");
         }
         let up = browser_login_from_response(
             &ep(),
@@ -366,16 +347,11 @@ mod tests {
             SecretString::new("v"),
             NOW,
         );
-        assert_eq!(
-            up,
-            Err(E::LoginUpgradeRequired {
-                message: Some("Update".into())
-            })
-        );
-        assert!(is_jwt_shaped("aaa.bbb.ccc") && !is_jwt_shaped("aaa.bbb.ccc; Domain=x"));
-        assert!(
-            should_keep_polling(&E::HttpStatus { status: 502 })
-                && !should_keep_polling(&E::BrowserLoginExpired { reason: None })
-        );
+        asserts! { !format!("{login:?}").contains("t1"); is_jwt_shaped("aaa.bbb.ccc"); !is_jwt_shaped("aaa.bbb.ccc; Domain=x"); should_keep_polling(&E::HttpStatus { status: 502 }); !should_keep_polling(&E::BrowserLoginExpired { reason: None }); }
+        eqs! {
+            verifier_ch => ch; (cred.user_id.as_str(), cred.expires_at_ms) => ("alice", NOW + 3_600_000);
+            block_on(poll_browser_login(&t, &ep(), &login, login.expires_at_ms)) => Err(E::BrowserLoginExpired { reason: None });
+            up => Err(E::LoginUpgradeRequired { message: Some("Update".into()) });
+        }
     }
 }

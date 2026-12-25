@@ -9,7 +9,6 @@ import OmnigentPlatform
   import UIKit
   private typealias ChoiceToggleControl = UISwitch
 #endif
-
 struct PullRequestSummaryView: PRMountable {
   let state: PullRequestDetailViewState
   let extras: PullRequestPanelExtras
@@ -92,8 +91,8 @@ final class RequestSummaryView: NativeLayoutView, PRViewHost {
     }
     merge.isHidden = merge.content == nil
     detailsDivider.isHidden = !summary.showsChecks && merge.isHidden
-    PullRequestDescriptionSection(state: summary.state, extras: extras, draft: summary.draft)
-      .mount(in: details, context: ctx)
+    PullRequestDescriptionSection(state: summary.state, extras: extras, draft: summary.draft).mount(
+      in: details, context: ctx)
   }
 }
 final class RequestPeopleContent: NativeLayoutView {
@@ -219,8 +218,8 @@ final class RequestMergeContent: NativeSlot {
     return row
   }
   private func showMethods(
-    _ state: PullRequestDetailViewState, identity: Target,
-    extras: PullRequestPanelExtras, in ctx: NativeViewContext
+    _ state: PullRequestDetailViewState, identity: Target, extras: PullRequestPanelExtras,
+    in ctx: NativeViewContext
   ) {
     if case .failed(let message) = extras.mergeMethods {
       (content as? NativeStack)?.append(ctx.prLabel(message, color: Theme.failure.resolve(in: ctx)))
@@ -252,21 +251,30 @@ private func chipMenuHost(
 ) -> NativeView {
   ContentMenuHost(view) { _ in [.action(.init(title: title, enabled: enabled, run: action))] }
 }
-struct PullRequestReviewersSection {
-  let reviewers: [PullRequestChip]
-  var requested: Set<String> = []
-  var author: String?
-  let editable: Bool
-  let extras: PullRequestPanelExtras
-  private var canEdit: Bool { editable && extras.actions.setReviewer != nil }
+protocol RequestPeopleSectionKind {
+  var sectionTitle: String { get }
+  var actionTitle: String { get }
+  func update(_ view: RequestPeopleSection, in ctx: NativeViewContext)
+}
+extension RequestPeopleSectionKind {
   func makeView(in ctx: NativeViewContext) -> RequestPeopleSection {
-    let view = RequestPeopleSection(title: "Reviewers", action: "Request a review", in: ctx)
+    let view = RequestPeopleSection(title: sectionTitle, action: actionTitle, in: ctx)
     update(view, in: ctx)
     return view
   }
   func mount(in slot: NativeSlot, context ctx: NativeViewContext) {
     update(slot.reuse { makeView(in: ctx) }, in: ctx)
   }
+}
+struct PullRequestReviewersSection: RequestPeopleSectionKind {
+  let reviewers: [PullRequestChip]
+  var requested: Set<String> = []
+  var author: String?
+  let editable: Bool
+  let extras: PullRequestPanelExtras
+  var sectionTitle: String { "Reviewers" }
+  var actionTitle: String { "Request a review" }
+  private var canEdit: Bool { editable && extras.actions.setReviewer != nil }
   func update(_ view: RequestPeopleSection, in ctx: NativeViewContext) {
     let picker = PullRequestReviewerPicker(
       choices: extras.reviewerChoices, requested: requested, author: author,
@@ -306,19 +314,13 @@ struct PullRequestReviewersSection {
       in: ctx)
   }
 }
-struct PullRequestLabelsSection {
+struct PullRequestLabelsSection: RequestPeopleSectionKind {
   let labels: [PullRequestChip]
   let editable: Bool
   let extras: PullRequestPanelExtras
+  var sectionTitle: String { "Labels" }
+  var actionTitle: String { "Edit labels" }
   private var canEdit: Bool { editable && extras.actions.setLabel != nil }
-  func makeView(in ctx: NativeViewContext) -> RequestPeopleSection {
-    let view = RequestPeopleSection(title: "Labels", action: "Edit labels", in: ctx)
-    update(view, in: ctx)
-    return view
-  }
-  func mount(in slot: NativeSlot, context ctx: NativeViewContext) {
-    update(slot.reuse { makeView(in: ctx) }, in: ctx)
-  }
   func update(_ view: RequestPeopleSection, in ctx: NativeViewContext) {
     let picker = PullRequestChoiceList(
       title: "Labels", choices: extras.labelChoices, selected: Set(labels.map(\.id)),
@@ -360,11 +362,9 @@ final class RequestPeopleSection: NativeSlot {
     super.init(frame: .zero)
     content = prCol([ctx.prHeading(title, trailing: button), rows])
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   func show(
-    _ body: NativeView, picker: (any RequestPicker)?, load: (@MainActor () -> Void)?,
-    busy: Bool, in ctx: NativeViewContext
+    _ body: NativeView, picker: (any RequestPicker)?, load: (@MainActor () -> Void)?, busy: Bool,
+    in ctx: NativeViewContext
   ) {
     (rows.content, button.isHidden, button.isEnabled) = (
       body, picker == nil, !busy && ctx.isEnabled
@@ -483,8 +483,6 @@ final class RequestChoicesContent: NativeSlot {
     }
     refresh()
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize { input.size }
   func show(_ input: any RequestPicker, in ctx: NativeViewContext) {
     let gainedSearch = self.input.search == nil && input.search != nil
@@ -575,8 +573,7 @@ final class PullRequestChoiceTableView: NativeLayoutView {
 }
 private final class PullRequestChoiceRowView: InspectorMeasuredRow {
   private static let minHeight: CGFloat = platformValue(mac: 24, ios: 44)
-  fileprivate let control = ChoiceToggleControl()
-  fileprivate let title = NativeLabel(lines: 0)
+  fileprivate let (control, title) = (ChoiceToggleControl(), NativeLabel(lines: 0))
   fileprivate let detail = NativeLabel(lines: 0)
   private let stack = prRow(
     spacing: platformValue(mac: 4, ios: 12),
@@ -621,11 +618,6 @@ private final class PullRequestChoiceRowView: InspectorMeasuredRow {
         text, color: failed ? Theme.failure.resolve(in: ctx) : .secondaryLabel, role: .staticText)
     }
     invalidateMeasurement()
-  }
-  func measure(width: CGFloat) {
-    guard width > 0 else { return }
-    setMeasuredHeight(preferredSize(in: .init(width: width)).height)
-    requestLayout()
   }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let size = stack.preferredSize(in: limit)

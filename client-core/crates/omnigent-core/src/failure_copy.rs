@@ -61,42 +61,23 @@ pub fn failure_headline(title: Option<&str>, code: &str, is_info: bool) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{asserts, eqs, for_cases};
 
     #[test]
     fn descriptions_headlines_and_neutral_codes() {
-        for (code, phrase) in [
-            ("required_terminal_exited", "terminal exited"),
-            ("connection_error", "connection to the agent dropped"),
-            ("session_agent_missing", "no longer exists"),
-            ("codex_thread_reset", "fresh thread"),
-            ("databricks_sign_in_completed", "sign-in completed"),
-            ("codex_thread_not_started", "before it could start"),
-            ("transient_upstream_error", "temporary error"),
-            ("codex_compaction_model_failed", "compact the conversation"),
-            ("codex_provider_auth_failed", "sign-in command"),
-            ("client_update_required", "too old"),
-            ("output_limit_exceeded", "maximum output length"),
-        ] {
-            assert!(
-                failure_description(code).unwrap().contains(phrase),
-                "{code}"
-            );
+        for_cases! { (code, phrase) in {
+            ("required_terminal_exited", "terminal exited"); ("connection_error", "connection to the agent dropped");
+            ("session_agent_missing", "no longer exists"); ("codex_thread_reset", "fresh thread");
+            ("databricks_sign_in_completed", "sign-in completed"); ("codex_thread_not_started", "before it could start");
+            ("transient_upstream_error", "temporary error"); ("codex_compaction_model_failed", "compact the conversation");
+            ("codex_provider_auth_failed", "sign-in command"); ("client_update_required", "too old"); ("output_limit_exceeded", "maximum output length");
+        } { assert!(failure_description(code).unwrap().contains(phrase), "{code}"); } }
+        eqs! {
+            failure_headline(Some("Signed in"), "rate_limit_exceeded", false) => "Signed in";
+            failure_headline(Some("  "), "rate_limit_exceeded", false) => "The model's rate limit was reached. You can retry this turn.";
+            failure_headline(None, "unheard_of", false) => "Something went wrong";
+            failure_headline(None, "unheard_of", true) => "Notice";
         }
-        assert_eq!(
-            failure_headline(Some("Signed in"), "rate_limit_exceeded", false),
-            "Signed in"
-        );
-        assert_eq!(
-            failure_headline(Some("  "), "rate_limit_exceeded", false),
-            "The model's rate limit was reached. You can retry this turn."
-        );
-        assert_eq!(
-            failure_headline(None, "unheard_of", false),
-            "Something went wrong"
-        );
-        assert_eq!(failure_headline(None, "unheard_of", true), "Notice");
-        assert!(
-            is_neutral_failure("budget_exhausted") && !is_neutral_failure("runner_unavailable")
-        );
+        asserts! { is_neutral_failure("budget_exhausted"); !is_neutral_failure("runner_unavailable"); }
     }
 }

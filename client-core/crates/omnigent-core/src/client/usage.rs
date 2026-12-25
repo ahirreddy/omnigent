@@ -4,9 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use super::json::{
-    as_object, opt_array, opt_f64, opt_object, opt_objects, opt_str, opt_str_non_empty, req_str,
-};
+use super::json::Obj;
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 use crate::macros::pub_structs;
@@ -14,36 +12,24 @@ use crate::schedule::{MAX_DATE_YEAR, days_from_civil, number as number_in};
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct DailyCost => "Spend on one UTC day." {
-        pub day: String => "`YYYY-MM-DD`.",
-        pub cost_usd: f64 => "US dollars.",
+        pub day: String, pub cost_usd: f64,
     }
-    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ModelCost => "A model's recorded cost in one session." {
-        pub model: String => "The model id.",
-        pub cost_usd: f64 => "US dollars.",
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ModelCost => "Model cost in one session." {
+        pub model: String, pub cost_usd: f64,
     }
-    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SessionUsage => "One session's spend, its sub-agents included." {
-        pub id: String => "Session id.",
-        pub title: Option<String> => "Title, when it has one.",
-        pub created_at: i64 => "Created, Unix seconds.",
-        pub updated_at: i64 => "Last activity, Unix seconds.",
-        pub cost_usd: f64 => "US dollars.",
-        pub models: Vec<ModelCost> => "Recorded cost per model, highest first; it need not add up to `cost_usd`.",
-        pub harness: Option<String> => "The main harness.",
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SessionUsage => "One session's spend, sub-agents included." {
+        pub id: String, pub title: Option<String>, pub created_at: i64, pub updated_at: i64,
+        pub cost_usd: f64, pub models: Vec<ModelCost>, pub harness: Option<String>,
     }
-    #[derive(Debug, Clone, PartialEq, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct UsageReport => "The report." {
-        pub daily_costs: Vec<DailyCost> => "Spend per day, oldest first.",
-        pub sessions: Vec<SessionUsage> => "Sessions, newest activity first.",
+    #[derive(Debug, Clone, PartialEq, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct UsageReport => "Spend report." {
+        pub daily_costs: Vec<DailyCost>, pub sessions: Vec<SessionUsage>,
     }
-    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CostShare => "A name and its cost, for the breakdowns." {
-        pub name: String => "Harness or model, or \"Unknown\".",
-        pub cost_usd: f64 => "US dollars.",
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CostShare => "Harness or model cost breakdown row." {
+        pub name: String, pub cost_usd: f64,
     }
-    #[derive(Debug, Clone, PartialEq, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct UsageWindow => "The report narrowed to a window of days." {
-        pub total_cost_usd: f64 => "The window's total: its daily spend, or its sessions' when no day recorded any.",
-        pub daily_costs: Vec<DailyCost> => "Days in the window.",
-        pub sessions: Vec<SessionUsage> => "Sessions active in the window.",
-        pub by_harness: Vec<CostShare> => "Cost by harness, highest first.",
-        pub by_model: Vec<CostShare> => "Cost by model, highest first.",
+    #[derive(Debug, Clone, PartialEq, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct UsageWindow => "Usage report filtered to a date window." {
+        pub total_cost_usd: f64, pub daily_costs: Vec<DailyCost>, pub sessions: Vec<SessionUsage>,
+        pub by_harness: Vec<CostShare>, pub by_model: Vec<CostShare>,
     }
 }
 
@@ -158,57 +144,42 @@ fn seconds(object: &Map<String, Value>, key: &str) -> Result<i64, String> {
 }
 
 fn session_from(value: &Value) -> Result<SessionUsage, String> {
-    let object = as_object(value, "a session")?;
-    let mut models = Vec::new();
-    if let Some(map) = opt_object(object, "models")? {
-        for (model, cost) in map {
-            let cost_usd = cost
-                .as_f64()
-                .ok_or_else(|| format!("model `{model}` cost is not a number"))?;
-            models.push(ModelCost {
-                model: model.clone(),
-                cost_usd,
-            });
-        }
-    }
+    let obj = Obj::of(value, "a session")?;
+    let mut models = obj
+        .obj("models")?
+        .map(|map| {
+            map.0
+                .iter()
+                .map(|(model, cost)| {
+                    Ok(ModelCost {
+                        model: model.clone(),
+                        cost_usd: cost
+                            .as_f64()
+                            .ok_or_else(|| format!("model `{model}` cost is not a number"))?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()
+        })
+        .transpose()?
+        .unwrap_or_default();
     models.sort_by(|left, right| right.cost_usd.total_cmp(&left.cost_usd));
-    Ok(SessionUsage {
-        id: req_str(object, "id")?,
-        title: opt_str_non_empty(object, "title")?,
-        created_at: seconds(object, "created_at")?,
-        updated_at: seconds(object, "updated_at")?,
-        cost_usd: opt_f64(object, "cost_usd")?.unwrap_or(0.0),
-        models,
-        harness: opt_str(object, "harness")?,
-    })
+    decode_obj! { obj => SessionUsage {
+        id: req_str, title: non_empty, created_at = seconds(obj.0, "created_at")?,
+        updated_at = seconds(obj.0, "updated_at")?, cost_usd = obj.opt_f64("cost_usd")?.unwrap_or(0.0),
+        = models, harness: str,
+    }}
 }
 
 fn report_from(value: &Value) -> Result<UsageReport, String> {
-    let object = as_object(value, "the usage report")?;
-    let daily_costs = opt_objects(object, "daily_costs")?
-        .into_iter()
-        .map(|day| {
-            Ok(DailyCost {
-                day: req_str(day, "day")?,
-                cost_usd: opt_f64(day, "cost_usd")?.unwrap_or(0.0),
-            })
-        })
-        .collect::<Result<_, String>>()?;
-    let sessions = opt_array(object, "sessions")?
-        .into_iter()
-        .flatten()
-        .map(session_from)
-        .collect::<Result<_, _>>()?;
-    Ok(UsageReport {
-        daily_costs,
-        sessions,
-    })
+    let obj = Obj::of(value, "the usage report")?;
+    decode_obj! { obj => UsageReport {
+        daily_costs: map_objs("daily_costs", |d| decode_obj! { d => DailyCost { day: req_str, cost_usd = d.opt_f64("cost_usd")?.unwrap_or(0.0) } }),
+        sessions: list("sessions", session_from),
+    }}
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The caller's spend (`GET /v1/usage`).
-    /// # Errors
-    /// The read errors; [`SessionError::MalformedResponse`].
     pub async fn usage_report(&self) -> Result<UsageReport, SessionError> {
         self.get_decoded("/v1/usage", &[], report_from).await
     }

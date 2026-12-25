@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::json::{as_object, opt_bool};
+use super::json::Obj;
 use super::requests::{refused_write, uncertain_ack};
 use super::{ClientCore, SessionError, lock};
 use crate::http::HttpTransport;
@@ -8,8 +8,6 @@ use crate::recovery::{CONTINUE_PROMPT, FailureRecovery};
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Recovers `session_id`'s failed turn as `recovery` says.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`]; [`SessionError::ReadOnly`] from the cached row or the server's `403`; [`SessionError::SessionNotFound`] for its `404`; [`SessionError::MessageDenied`] when a policy blocks the continuation; the write errors; and [`SessionError::DeliveryUncertain`] for an unreadable acknowledgement.
     pub async fn recover_turn(
         &self,
         session_id: &str,
@@ -38,16 +36,17 @@ fn acknowledged(
     value: &Value,
     recovery: FailureRecovery,
 ) -> Result<Result<bool, SessionError>, String> {
-    let object = as_object(value, "acknowledgement")?;
-    if opt_bool(object, "denied")? == Some(true) {
+    let obj = Obj::of(value, "acknowledgement")?;
+    if obj.opt_bool("denied")? == Some(true) {
         return Ok(Err(SessionError::MessageDenied {
-            reason: super::json::opt_str(object, "reason")?,
+            reason: obj.str("reason")?,
         }));
     }
-    Ok(Ok(match recovery {
-        FailureRecovery::Continue => opt_bool(object, "queued")?.ok_or("`queued` is missing")?,
-        FailureRecovery::Resume => {
-            opt_bool(object, "recovered")?.ok_or("`recovered` is missing")?
-        }
-    }))
+    let key = match recovery {
+        FailureRecovery::Continue => "queued",
+        FailureRecovery::Resume => "recovered",
+    };
+    Ok(Ok(obj
+        .opt_bool(key)?
+        .ok_or_else(|| format!("`{key}` is missing"))?))
 }

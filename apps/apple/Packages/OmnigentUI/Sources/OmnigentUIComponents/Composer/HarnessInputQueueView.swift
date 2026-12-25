@@ -8,23 +8,19 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 struct HarnessInputStyle: Equatable {
   let locale: Locale
   let rtl: Bool
   let enabled: Bool
   let bold: Bool
   let size: CGFloat
-
   init(_ values: NativeViewContext) {
     (locale, rtl, enabled, bold, size) = (
       values.locale, values.layoutDirection == .rightToLeft, values.isEnabled,
       values.legibilityWeight == .bold, values.font(.caption1).pointSize
     )
   }
-
   var font: NativeFont { .systemFont(ofSize: size, weight: bold ? .semibold : .regular) }
-
   func status(_ value: HarnessInputRows.Status) -> (title: String, symbol: String) {
     switch value {
     case .active: (String(localized: "Active", locale: locale), "play.fill")
@@ -32,11 +28,9 @@ struct HarnessInputStyle: Equatable {
     case .submitted: (String(localized: "Submitted", locale: locale), "paperplane")
     }
   }
-
   func title(_ promotion: HarnessInputRows.Promotion) -> String {
     PendingSubmission.title(startsAll: promotion.startsAll, locale: locale)
   }
-
   func hint(_ promotion: HarnessInputRows.Promotion) -> String {
     promotion.interrupts
       ? String(
@@ -44,14 +38,12 @@ struct HarnessInputStyle: Equatable {
       : String(localized: "Ask the harness to start its queued input now.", locale: locale)
   }
 }
-
 struct HarnessInputLayout {
   var icon: CGRect
   var title: CGRect
   var preview: CGRect
   var button: CGRect
   let height: CGFloat
-
   init(
     width: CGFloat, symbolSize: CGFloat, titleSize: CGSize, previewHeight: CGFloat,
     buttonSize: CGSize, rtl: Bool
@@ -91,7 +83,6 @@ struct HarnessInputLayout {
     }
   }
 }
-
 struct HarnessInputRows: Equatable {
   enum Status { case active, queued, submitted }
   struct Row: Equatable {
@@ -106,13 +97,11 @@ struct HarnessInputRows: Equatable {
     let interrupts: Bool
     let enabled: Bool
   }
-
   let active: Row?
   let queue: [HarnessQueuedPrompt]
   private let scope: String?
   private let offersPromotion: Bool
   private let canPromote: Bool
-
   init(_ state: ComposerViewState, hasStart: Bool) {
     // Active prompt state is highlighted directly on the user message bubble in the transcript.
     active = nil
@@ -121,17 +110,14 @@ struct HarnessInputRows: Equatable {
       state.isEditable && !state.startingHarnessQueue
     )
   }
-
   var scrollsQueue: Bool { queue.count > 3 }
   enum QueueChange { case unchanged, availability, rows }
-
   func queueChange(from previous: Self) -> QueueChange {
     guard queue == previous.queue, scope == previous.scope,
       offersPromotion == previous.offersPromotion
     else { return .rows }
     return canPromote == previous.canPromote ? .unchanged : .availability
   }
-
   func row(for input: HarnessQueuedPrompt) -> Row {
     Row(
       status: input.isQueued ? .queued : .submitted, text: input.text,
@@ -139,26 +125,22 @@ struct HarnessInputRows: Equatable {
       promotion: offersPromotion
         ? input.action.map {
           Promotion(
-            token: $0, startsAll: scope == "all" && queue.count > 1,
-            interrupts: scope == "first", enabled: canPromote)
+            token: $0, startsAll: scope == "all" && queue.count > 1, interrupts: scope == "first",
+            enabled: canPromote)
         } : nil)
   }
 }
-
 final class HarnessInputRowView: NativeLayoutView {
-  private var row: HarnessInputRows.Row?
-  private var style: HarnessInputStyle?
+  private var (row, style): (HarnessInputRows.Row?, HarnessInputStyle?) = (nil, nil)
   private var start: (@MainActor (String) -> Void)?
   private var measured: (width: CGFloat, layout: HarnessInputLayout)?
-  let title = NativeLabel("", lines: 1)
-  let preview = NativeLabel("", secondary: true, lines: 2)
+  let (title, preview) = (NativeLabel("", lines: 1), NativeLabel("", secondary: true, lines: 2))
   private let icon = NativeIcon(tintColor: .primaryLabel)
   #if os(macOS)
     let button = MacDecisionButton(frame: .zero)
   #else
     let button = UIButton(type: .system)
   #endif
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     for child in [icon, title, preview, button] as [NativeView] { addSubview(child) }
@@ -175,7 +157,6 @@ final class HarnessInputRowView: NativeLayoutView {
       button.addTarget(self, action: #selector(promote), for: .primaryActionTriggered)
     #endif
   }
-
   func apply(
     _ value: HarnessInputRows.Row, style next: HarnessInputStyle,
     start: (@MainActor (String) -> Void)?
@@ -209,17 +190,14 @@ final class HarnessInputRowView: NativeLayoutView {
     #endif
     invalidateMeasurement()
   }
-
   @objc private func promote() {
     if button.isEnabled, let promotion = row?.promotion { start?(promotion.token) }
   }
-
   func size(at width: CGFloat) -> CGSize {
-    width.isFinite && width >= 0 ? CGSize(width: width, height: geometry(at: width)?.height ?? 0) : .zero
+    width.isFinite && width >= 0
+      ? CGSize(width: width, height: geometry(at: width)?.height ?? 0) : .zero
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize { size(at: limit.width ?? 0) }
-
   private func geometry(at width: CGFloat) -> HarnessInputLayout? {
     if let measured, measured.width == width { return measured.layout }
     guard let row, let style else { return nil }
@@ -235,7 +213,6 @@ final class HarnessInputRowView: NativeLayoutView {
     measured = (width, layout)
     return layout
   }
-
   override func arrange(in rect: CGRect) {
     guard let layout = geometry(at: rect.width) else { return }
     icon.place(in: layout.icon)
@@ -244,20 +221,16 @@ final class HarnessInputRowView: NativeLayoutView {
     button.place(in: layout.button)
   }
 }
-
 struct HarnessInputStatus: NativeControlConfiguration {
   let rows: HarnessInputRows
   let start: (@MainActor (String) -> Void)?
-
   init(state: ComposerViewState, actions: ComposerExtraActions) {
     rows = HarnessInputRows(state, hasStart: actions.startHarnessQueue != nil)
     start = actions.startHarnessQueue
   }
-
   var isEmpty: Bool { rows.active == nil && rows.queue.isEmpty }
   typealias Control = HarnessInputStatusView
   typealias Coordinator = Void
-
   func makeControl(context: Context) -> HarnessInputStatusView { .init(frame: .zero) }
   func refresh(_ view: HarnessInputStatusView, context: Context) {
     view.apply(rows, style: HarnessInputStyle(context.environment), start: start)
@@ -266,22 +239,16 @@ struct HarnessInputStatus: NativeControlConfiguration {
     -> CGSize?
   { control.size(at: limit.width ?? 400) }
 }
-
 final class HarnessInputStatusView: NativeLayoutView {
-  private var rows: HarnessInputRows?
-  private var style: HarnessInputStyle?
+  private var (rows, style): (HarnessInputRows?, HarnessInputStyle?) = (nil, nil)
   private var start: (@MainActor (String) -> Void)?
-  private var lines: [String: HarnessInputRowView] = [:]
-  private var ordered: [NativeView] = []
-  private var queue: HarnessInputQueueView?
-  private var pendingFocus: HarnessInputFocus?
-
+  private var (lines, ordered): ([String: HarnessInputRowView], [NativeView]) = ([:], [])
+  private var (queue, pendingFocus): (HarnessInputQueueView?, HarnessInputFocus?) = (nil, nil)
   override init(frame: CGRect) {
     super.init(frame: frame)
     identify("harness-input-status")
     configureSemanticGroup()
   }
-
   func apply(
     _ next: HarnessInputRows, style nextStyle: HarnessInputStyle,
     start: (@MainActor (String) -> Void)?
@@ -293,7 +260,8 @@ final class HarnessInputStatusView: NativeLayoutView {
       pendingFocus = focus?.previewID == next.active?.previewID ? nil : focus
     }
     (rows, style) = (next, nextStyle)
-    let visible = (next.active.map { [$0] } ?? []) + (next.scrollsQueue ? [] : next.queue.map(next.row(for:)))
+    let visible =
+      (next.active.map { [$0] } ?? []) + (next.scrollsQueue ? [] : next.queue.map(next.row(for:)))
     let previous = lines
     lines.removeAll(keepingCapacity: true)
     var items: [NativeView] = []
@@ -321,17 +289,13 @@ final class HarnessInputStatusView: NativeLayoutView {
     }
     invalidateMeasurement()
   }
-
   func size(at width: CGFloat) -> CGSize {
     width.isFinite && width >= 0
       ? CGSize(width: width, height: arrangeRows(width: width, place: false)) : .zero
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize { size(at: limit.width ?? 400) }
   override func arrange(in rect: CGRect) { arrangeRows(width: rect.width, place: true) }
-
-  @discardableResult
-  private func arrangeRows(width: CGFloat, place: Bool) -> CGFloat {
+  @discardableResult private func arrangeRows(width: CGFloat, place: Bool) -> CGFloat {
     let inset = min(Theme.Spacing.medium, width / 2)
     let contentWidth = width - 2 * inset
     var top: CGFloat = 0
@@ -346,24 +310,22 @@ final class HarnessInputStatusView: NativeLayoutView {
       if let line = lines[focus.previewID] {
         focus.restore(to: line)
       } else if let rows, let queue,
-        let index = rows.queue.firstIndex(where: { rows.row(for: $0).previewID == focus.previewID }),
-        let line = queue.revealReceipt(at: index)
-      { focus.restore(to: line) }
+        let index = rows.queue.firstIndex(where: { rows.row(for: $0).previewID == focus.previewID }
+        ), let line = queue.revealReceipt(at: index)
+      {
+        focus.restore(to: line)
+      }
     }
     return top
   }
 }
-
 final class HarnessInputQueueView: NativeLayoutView {
   let list: NativeListView<Int, String>
-  private var rows: HarnessInputRows?
-  private var style: HarnessInputStyle?
+  private var (rows, style): (HarnessInputRows?, HarnessInputStyle?) = (nil, nil)
   private var start: (@MainActor (String) -> Void)?
   private let measuring = HarnessInputRowView(frame: .zero)
-  private var heights: [Int: CGFloat] = [:]
-  private var measuredWidth: CGFloat?
+  private var (heights, measuredWidth): ([Int: CGFloat], CGFloat?) = ([:], nil)
   private var indexByID: [String: Int] = [:]
-
   override init(frame: CGRect) {
     let list = NativeListView<Int, String>(style: .plain, scrolls: true, nestedScrolling: true)
     self.list = list
@@ -388,9 +350,7 @@ final class HarnessInputQueueView: NativeLayoutView {
     #endif
     addSubview(list)
   }
-
   override func arrange(in rect: CGRect) { list.place(in: rect) }
-
   func apply(
     _ next: HarnessInputRows, style nextStyle: HarnessInputStyle,
     start: (@MainActor (String) -> Void)?
@@ -407,7 +367,6 @@ final class HarnessInputQueueView: NativeLayoutView {
     list.apply(rows: next.queue.map(\.id))
     if !first && change == .rows { list.invalidateRowHeights() }
   }
-
   func revealReceipt(at index: Int) -> HarnessInputRowView? {
     guard let queue = rows?.queue, queue.indices.contains(index) else { return nil }
     let id = queue[index].id
@@ -421,12 +380,10 @@ final class HarnessInputQueueView: NativeLayoutView {
       return list.visibleRowView(for: id) as? HarnessInputRowView
     #endif
   }
-
   private func configure(_ view: HarnessInputRowView, at index: Int) {
     guard let rows, let style, rows.queue.indices.contains(index) else { return }
     view.apply(rows.row(for: rows.queue[index]), style: style) { [weak self] in self?.start?($0) }
   }
-
   private func rowHeight(at index: Int, width: CGFloat) -> CGFloat {
     if measuredWidth != width {
       measuredWidth = width
@@ -439,13 +396,10 @@ final class HarnessInputQueueView: NativeLayoutView {
     return height
   }
 }
-
 #if os(macOS)
-  @MainActor
-  struct HarnessInputFocus {
+  @MainActor struct HarnessInputFocus {
     let previewID: String
     private let range: NSRange?
-
     init?(in panel: HarnessInputStatusView) {
       guard let window = unsafe panel.window else { return nil }
       if let button = window.firstResponder as? NSButton,
@@ -458,9 +412,10 @@ final class HarnessInputQueueView: NativeLayoutView {
         row.isDescendant(of: panel)
       {
         (previewID, range) = (field.accessibilityIdentifier(), editor.selectedRange())
-      } else { return nil }
+      } else {
+        return nil
+      }
     }
-
     func restore(to row: HarnessInputRowView) {
       if let range {
         guard unsafe row.window?.makeFirstResponder(row.preview) == true,
@@ -476,13 +431,11 @@ final class HarnessInputQueueView: NativeLayoutView {
     }
   }
 #else
-  @MainActor
-  struct HarnessInputFocus {
+  @MainActor struct HarnessInputFocus {
     private enum Part { case title, preview, button }
     let previewID: String
     private let part: Part
     private let voiceOver: Bool
-
     init?(in panel: HarnessInputStatusView) {
       let spoken =
         unsafe UIAccessibility.isVoiceOverRunning
@@ -494,7 +447,6 @@ final class HarnessInputQueueView: NativeLayoutView {
       (previewID, voiceOver) = (id, spoken != nil)
       part = focused === row.button ? .button : (focused === row.preview ? .preview : .title)
     }
-
     func restore(to row: HarnessInputRowView) {
       let target: UIView =
         switch part {

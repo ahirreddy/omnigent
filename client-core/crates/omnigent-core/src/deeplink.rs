@@ -17,17 +17,14 @@ pub const LOOPBACK_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
 // MARK: - Server origin
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ServerOriginError => "Why a scheme, host or port does not form a usable server origin." {
-        #[error("unsupported scheme '{0}'")] UnsupportedScheme(String) => "The scheme is not `http` or `https`.",
-        #[error("missing host")] MissingHost => "The host is empty.",
-        #[error("invalid host '{0}'")] InvalidHost(String) => "The host is not a valid DNS name, canonical IPv4 address, or bracketed IPv6 literal.",
-        #[error("invalid port '{0}'")] InvalidPort(String) => "The port is not a decimal number from 0 to 65535.",
-        #[error("credentials are not allowed")] CredentialsNotAllowed => "The origin includes a user name or password.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ServerOriginError {
+        #[error("unsupported scheme '{0}'")] UnsupportedScheme(String),
+        #[error("missing host")] MissingHost,
+        #[error("invalid host '{0}'")] InvalidHost(String),
+        #[error("invalid port '{0}'")] InvalidPort(String),
+        #[error("credentials are not allowed")] CredentialsNotAllowed,
     }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] pub enum OriginScheme => "An origin scheme." {
-        Http => "Plain HTTP, used for loopback servers.",
-        Https => "TLS.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] pub enum OriginScheme { Http, Https }
 }
 
 impl OriginScheme {
@@ -62,12 +59,11 @@ impl OriginScheme {
     }
 }
 
-/// An http(s) origin: scheme, lowercased host and non-default port, as in WHATWG `URL.origin`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ServerOrigin {
-    scheme: OriginScheme,
-    host: String,
-    port: Option<u16>,
+pub_structs! {
+    /// An http(s) origin: scheme, lowercased host and non-default port, as in WHATWG `URL.origin`.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)] pub struct ServerOrigin { scheme: OriginScheme, host: String, port: Option<u16> }
+    /// A one-time CLI handshake: `omnigent start --open-in-desktop` waits for `POST http://127.0.0.1:<port>/desktop-open/<nonce>` before deciding not to open a browser.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct DeepLinkAcknowledgment { port: u16, nonce: String }
 }
 
 impl ServerOrigin {
@@ -320,31 +316,16 @@ impl<'a> UrlParts<'a> {
 // MARK: - Deep links
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum DeepLinkPolicy => "Which shell's deep-link rules to apply. See the module docs for the differences." {
-        #[default] Desktop => "The macOS desktop app (and the Electron shell it replaces): home links, the CLI acknowledgment, and a minimal session-id check.",
-        Ios => "The iOS app: conversation links only, a stricter session-id denylist, and no acknowledgment.",
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum DeepLinkPolicy { #[default] Desktop, Ios }
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum DeepLinkError {
+        #[error("not an omnigent:// link")] UnsupportedScheme,
+        #[error("the link names no server")] MissingHost,
+        #[error("the link's server is invalid: {0}")] InvalidOrigin(#[from] ServerOriginError),
+        #[error("unsupported deep link path '{0}'")] UnsupportedPath(String),
+        #[error("the link contains whitespace or control characters")] InvalidCharacters,
+        #[error("invalid {ACKNOWLEDGMENT_PARAMETER} '{0}'")] InvalidAcknowledgment(String),
     }
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum DeepLinkError => "Why a string is not an `omnigent://` link the app handles." {
-        #[error("not an omnigent:// link")] UnsupportedScheme => "The scheme is missing or is not `omnigent`.",
-        #[error("the link names no server")] MissingHost => "There is no `//host` authority (`omnigent:` or `omnigent:///c/x`).",
-        #[error("the link's server is invalid: {0}")] InvalidOrigin(ServerOriginError) => "The host or port is invalid.",
-        #[error("unsupported deep link path '{0}'")] UnsupportedPath(String) => "The path is not one the policy routes.",
-        #[error("the link contains whitespace or control characters")] InvalidCharacters => "The link contains whitespace or control characters.",
-        #[error("invalid {ACKNOWLEDGMENT_PARAMETER} '{0}'")] InvalidAcknowledgment(String) => "`desktop_ack` is repeated or is not `<port>:<64 lowercase hex>`.",
-    }
-}
-
-impl From<ServerOriginError> for DeepLinkError {
-    fn from(error: ServerOriginError) -> Self {
-        Self::InvalidOrigin(error)
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum DeepLinkRoute => "Where inside a server a deep link points." {
-        Home => "The server home, `omnigent://host` or `omnigent://host/`.",
-        Conversation { session_id: String => "The decoded session id." } => "A conversation, `omnigent://host/c/<session_id>`. The id is percent-decoded.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum DeepLinkRoute { Home, Conversation { session_id: String } }
 }
 
 impl DeepLinkRoute {
@@ -365,13 +346,6 @@ impl DeepLinkRoute {
             Self::Conversation { session_id } => format!("/c/{}", encode_segment(session_id)),
         }
     }
-}
-
-/// A one-time CLI handshake: `omnigent start --open-in-desktop` waits for `POST http://127.0.0.1:<port>/desktop-open/<nonce>` before deciding not to open a browser.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct DeepLinkAcknowledgment {
-    port: u16,
-    nonce: String,
 }
 
 impl DeepLinkAcknowledgment {
@@ -426,19 +400,15 @@ impl DeepLinkAcknowledgment {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum DeepLinkBuildError => "Why a deep link could not be built." {
-        #[error("a deep link cannot carry the scheme of {0}")] SchemeNotInferable(ServerOrigin) => "An origin whose scheme differs from the inferred one cannot be expressed.",
-        #[error("the link would be rejected: {0}")] NotRoundTrippable(DeepLinkError) => "The built link would not parse back under the policy.",
-        #[error("the link would parse to a different destination")] Mismatch => "The built link parsed to a different value.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum DeepLinkBuildError {
+        #[error("a deep link cannot carry the scheme of {0}")] SchemeNotInferable(ServerOrigin),
+        #[error("the link would be rejected: {0}")] NotRoundTrippable(DeepLinkError),
+        #[error("the link would parse to a different destination")] Mismatch,
     }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct OmnigentDeepLink => "A parsed `omnigent://<host>[:port][/c/<session>]` link." {
-        pub origin: ServerOrigin => "The server origin with its inferred scheme.",
-        pub route: DeepLinkRoute => "The in-app destination.",
-        pub acknowledgment: Option<DeepLinkAcknowledgment> => "The CLI handshake, when the link came from `omnigent start --open-in-desktop`.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct OmnigentDeepLink { pub origin: ServerOrigin, pub route: DeepLinkRoute, pub acknowledgment: Option<DeepLinkAcknowledgment> }
 }
 
 impl OmnigentDeepLink {
@@ -502,19 +472,17 @@ impl OmnigentDeepLink {
         if ServerOrigin::inferred_scheme(self.origin.host()) != self.origin.scheme() {
             return Err(DeepLinkBuildError::SchemeNotInferable(self.origin.clone()));
         }
-        let mut link = format!(
-            "{SCHEME}://{}{}",
+        let query = self
+            .acknowledgment
+            .as_ref()
+            .map_or_else(String::new, |ack| {
+                format!("?{ACKNOWLEDGMENT_PARAMETER}={}:{}", ack.port, ack.nonce)
+            });
+        let link = format!(
+            "{SCHEME}://{}{}{query}",
             self.origin.authority(),
             self.route.encoded_path()
         );
-        if let Some(acknowledgment) = &self.acknowledgment {
-            link.push('?');
-            link.push_str(ACKNOWLEDGMENT_PARAMETER);
-            link.push('=');
-            link.push_str(&acknowledgment.port.to_string());
-            link.push(':');
-            link.push_str(&acknowledgment.nonce);
-        }
         let parsed =
             Self::parse_with(&link, policy).map_err(DeepLinkBuildError::NotRoundTrippable)?;
         if &parsed == self {
@@ -642,9 +610,7 @@ fn encode_segment(text: &str) -> String {
 // MARK: - Conversation URL
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ConversationUrlError => "Why a server URL cannot take a conversation route." {
-        #[error("'{0}' cannot hold a conversation path")] NotHierarchical(String) => "The server URL has no hierarchical path (`mailto:`, `data:`).",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ConversationUrlError { #[error("'{0}' cannot hold a conversation path")] NotHierarchical(String) }
 }
 
 /// The URL that opens `route` on a server, port of iOS `AppRootView.conversationURL`: the route is appended under the server URL's mount, and the query (`?o=` workspace selector) and fragment are kept.
@@ -669,103 +635,49 @@ pub fn conversation_url(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{asserts, chk, eqs, for_cases};
     fn ios(raw: &str) -> Result<OmnigentDeepLink, DeepLinkError> {
         OmnigentDeepLink::parse_with(raw, DeepLinkPolicy::Ios)
     }
-    fn conv(id: &str) -> DeepLinkRoute {
-        DeepLinkRoute::Conversation {
-            session_id: id.into(),
-        }
-    }
 
     #[test]
-    fn parses_valid_and_rejects_invalid_links() {
-        for (raw, origin, path) in [
-            (
-                "omnigent://localhost:8000/c/abc/",
-                "http://localhost:8000",
-                "/c/abc",
-            ),
-            (
-                "omnigent://[::1]:8000/c/conv_abc",
-                "http://[::1]:8000",
-                "/c/conv_abc",
-            ),
-            (
-                "  OMNIGENT://Example.COM:443/c/conv%5Fabc?q=1#f\n",
-                "https://example.com",
-                "/c/conv_abc",
-            ),
-        ] {
+    fn parses_valid_rejects_invalid_and_builds_urls() {
+        for_cases! { (raw, origin, path) in {
+            ("omnigent://localhost:8000/c/abc/", "http://localhost:8000", "/c/abc");
+            ("omnigent://[::1]:8000/c/conv_abc", "http://[::1]:8000", "/c/conv_abc");
+            ("  OMNIGENT://Example.COM:443/c/conv%5Fabc?q=1#f\n", "https://example.com", "/c/conv_abc");
+        } {
             let link = OmnigentDeepLink::parse(raw).unwrap();
-            assert_eq!(
-                (
-                    link.origin.serialized().as_str(),
-                    link.route.path().as_str()
-                ),
-                (origin, path)
-            );
+            assert_eq!((link.origin.serialized().as_str(), link.route.path().as_str()), (origin, path));
             assert!(ios(raw).is_ok());
-        }
-        assert_eq!(
-            OmnigentDeepLink::parse("omnigent://localhost")
-                .unwrap()
-                .route,
-            DeepLinkRoute::Home
-        );
-        assert!(matches!(
-            ios("omnigent://localhost"),
-            Err(DeepLinkError::UnsupportedPath(_))
-        ));
-        for bad in [
-            "https://localhost/c/x",
-            "omnigent://",
-            "not a url",
-            "omnigent://localhost/c/.. ",
-            "omnigent://localhost/c/id%2Fx",
-            "omnigent://u@evil.example/c/x",
-            "omnigent://0x7f000001/c/x",
-            "omnigent://localhost:99999/c/x",
-        ] {
-            assert!(OmnigentDeepLink::parse(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn ack_round_trip_and_conversation_url() {
+        }}
+        for_cases! { bad in {
+            "https://localhost/c/x"; "omnigent://"; "not a url"; "omnigent://localhost/c/.. ";
+            "omnigent://localhost/c/id%2Fx"; "omnigent://u@evil.example/c/x";
+            "omnigent://0x7f000001/c/x"; "omnigent://localhost:99999/c/x";
+        } { assert!(OmnigentDeepLink::parse(bad).is_err(), "{bad}"); }}
         let tok = "a".repeat(64);
-        let u = format!("omnigent://LOCALHOST:8000/c/a%20b?desktop_ack=9:{tok}");
-        let link = OmnigentDeepLink::parse(&u).unwrap();
-        assert_eq!(
-            link.acknowledgment
-                .as_ref()
-                .map(DeepLinkAcknowledgment::callback_path),
-            Some(format!("/desktop-open/{tok}"))
-        );
-        assert_eq!(
-            OmnigentDeepLink::parse(&link.to_link(DeepLinkPolicy::Desktop).unwrap()).unwrap(),
-            link
-        );
-        assert!(
-            OmnigentDeepLink::parse(&format!("omnigent://localhost/?desktop_ack=0:{tok}")).is_err()
-        );
-        assert!(
-            OmnigentDeepLink::parse(&format!(
-                "omnigent://localhost/?desktop_ack=1:{tok}&desktop_ack=1:{tok}"
-            ))
-            .is_err()
-        );
+        let link = OmnigentDeepLink::parse(&format!(
+            "omnigent://LOCALHOST:8000/c/a%20b?desktop_ack=9:{tok}"
+        ))
+        .unwrap();
         let base = Url::parse("https://h.example.com/m?o=1#f").unwrap();
-        assert_eq!(
-            conversation_url(&base, &conv("a?b#c/d%e f"))
-                .unwrap()
-                .as_str(),
-            "https://h.example.com/m/c/a%3Fb%23c%2Fd%25e%20f?o=1#f"
-        );
-        assert!(
-            conversation_url(&Url::parse("mailto:a@b.c").unwrap(), &DeepLinkRoute::Home).is_err()
-        );
-        assert_eq!(percent_decoded("%e2%82%ac"), Some("\u{20AC}".into()));
-        assert_eq!(percent_decoded("%e2%82"), None);
+        let conv = DeepLinkRoute::Conversation {
+            session_id: "a?b#c/d%e f".into(),
+        };
+        chk! { ios("omnigent://localhost") => Err(DeepLinkError::UnsupportedPath(_)); }
+        asserts! {
+            OmnigentDeepLink::parse(&format!("omnigent://localhost/?desktop_ack=0:{tok}")).is_err();
+            OmnigentDeepLink::parse(&format!("omnigent://localhost/?desktop_ack=1:{tok}&desktop_ack=1:{tok}")).is_err();
+            conversation_url(&Url::parse("mailto:a@b.c").unwrap(), &DeepLinkRoute::Home).is_err();
+        }
+        eqs! {
+            OmnigentDeepLink::parse("omnigent://localhost").unwrap().route => DeepLinkRoute::Home;
+            link.acknowledgment.as_ref().map(DeepLinkAcknowledgment::callback_path) => Some(format!("/desktop-open/{tok}"));
+            OmnigentDeepLink::parse(&link.to_link(DeepLinkPolicy::Desktop).unwrap()).unwrap() => link;
+            conversation_url(&base, &conv).unwrap().as_str() => "https://h.example.com/m/c/a%3Fb%23c%2Fd%25e%20f?o=1#f";
+            percent_decoded("%e2%82%ac") => Some("\u{20AC}".into());
+            percent_decoded("%e2%82") => None;
+        }
     }
 }

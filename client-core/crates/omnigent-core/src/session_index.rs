@@ -9,25 +9,9 @@ use crate::session_attention::{AttentionTotals, SessionAttention};
 use crate::session_query::{self, SessionFilter};
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SessionAttentionChange => "One session's attention after a change." {
-        pub session_id: String => "The session.",
-        pub attention: Option<SessionAttention> => "Its attention now; `None` when the session left the list.",
-    }
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SessionIndexChange => "What one change to a [`SessionIndex`] altered." {
-        pub visible: Option<Vec<String>> => "The matching sessions' ids in display order, when the order or the membership changed.",
-        pub needs_response: Option<Vec<String>> => "The ids of the sessions that need a response, in display order, when that changed.",
-        pub attention: Vec<SessionAttentionChange> => "Each session whose attention changed, by id, with its attention now; `None` for a session that left.",
-        pub totals: AttentionTotals => "The totals after the change.",
-    }
-    #[derive(Debug, Default)] pub struct SessionIndex => "The sessions, the ones matching a search and filter in display order, the ones needing a response in display order, and each one's attention." {
-        sessions: HashMap<String, SessionSummary>,
-        unread: HashSet<String>,
-        query: String,
-        filter: SessionFilter,
-        visible: Vec<String>,
-        needs_response: Vec<String>,
-        attention: HashMap<String, SessionAttention>,
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SessionAttentionChange { pub session_id: String, pub attention: Option<SessionAttention> }
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SessionIndexChange { pub visible: Option<Vec<String>>, pub needs_response: Option<Vec<String>>, pub attention: Vec<SessionAttentionChange>, pub totals: AttentionTotals }
+    #[derive(Debug, Default)] pub struct SessionIndex { sessions: HashMap<String, SessionSummary>, unread: HashSet<String>, query: String, filter: SessionFilter, visible: Vec<String>, needs_response: Vec<String>, attention: HashMap<String, SessionAttention> }
 }
 
 impl SessionIndex {
@@ -231,7 +215,7 @@ fn place(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::sessions::SummaryStatus;
+    use crate::{client::sessions::SummaryStatus, testing::eqs};
     fn next(seed: &mut u64) -> usize {
         *seed = seed
             .wrapping_mul(6_364_136_223_846_793_005)
@@ -250,10 +234,12 @@ mod tests {
             SummaryStatus::Running,
             SummaryStatus::NeedsResponse,
         ][r % 3];
-        s.pending_requests = u32::from(r.is_multiple_of(5));
-        s.is_pinned = r.is_multiple_of(7);
+        (s.pending_requests, s.is_pinned, s.is_archived) = (
+            u32::from(r.is_multiple_of(5)),
+            r.is_multiple_of(7),
+            r.is_multiple_of(6),
+        );
         s.pin_stamp = s.is_pinned.then(|| format!("{:04}", r % 11));
-        s.is_archived = r.is_multiple_of(6);
         s.failure_message = r.is_multiple_of(13).then(|| "failed".into());
         s.updated_at = i64::try_from(r % 9).unwrap();
         s
@@ -269,8 +255,9 @@ mod tests {
             ("build", F::NeedsResponse),
             ("", F::Archived),
         ];
-        let (mut seed, mut index) = (7_u64, SessionIndex::new());
-        let (mut rows, mut read) = (
+        let (mut seed, mut index, mut rows, mut read) = (
+            7_u64,
+            SessionIndex::new(),
             HashMap::<String, SessionSummary>::new(),
             HashSet::<String>::new(),
         );
@@ -310,18 +297,11 @@ mod tests {
                 }
             }
             let all: Vec<_> = rows.values().cloned().collect();
-            assert_eq!(
-                index.visible(),
-                ids(&session_query::matching(&all, text, filter))
-            );
-            assert_eq!(
-                index.needs_response(),
-                ids(&session_query::matching(&all, "", F::NeedsResponse))
-            );
-            assert_eq!(
-                index.totals(),
-                AttentionTotals::of(&all, |k| read.contains(k))
-            );
+            eqs! {
+                index.visible() => ids(&session_query::matching(&all, text, filter));
+                index.needs_response() => ids(&session_query::matching(&all, "", F::NeedsResponse));
+                index.totals() => AttentionTotals::of(&all, |k| read.contains(k));
+            }
         }
     }
 }

@@ -1,7 +1,4 @@
-// H.264 encoder backends. The host never links or loads libx264 (GPL): the x264 backend runs
-// the system `x264` or `ffmpeg -c:v libx264` command as a child process and talks to it over
-// pipes only. Other backends (OpenH264 in process, VA-API, NVENC, VideoToolbox) implement the
-// same interface.
+// H.264 encoder backends: subprocess x264 or ffmpeg -c:v libx264 over pipes.
 #pragma once
 
 #include <sys/types.h>
@@ -22,11 +19,11 @@
 namespace rb {
 
 struct EncoderSettings {
-  int width = 1280;  // Even.
-  int height = 800;  // Even.
-  int fps = 15;      // Nominal rate for rate control (frames may arrive less often).
+  int width = 1280;
+  int height = 800;
+  int fps = 15;
   int bitrate_kbps = 1500;
-  double vbv_frames = 2;  // VBV buffer in frames at `fps` (the streamer uses two seconds).
+  double vbv_frames = 2;
   int crf = 24;
   std::string preset = "ultrafast";
   int threads = 1;
@@ -35,11 +32,10 @@ struct EncoderSettings {
 struct EncodedFrame {
   std::vector<uint8_t> annexb;
   bool keyframe = false;
-  uint64_t frame_number = 0;  // Within the current encoder process.
+  uint64_t frame_number = 0;
   uint64_t pts_us = 0;
   uint64_t submit_us = 0;
   uint64_t output_us = 0;
-  /// Set when a keyframe was requested for this frame.
   bool keyframe_requested = false;
 };
 
@@ -50,20 +46,14 @@ class EncoderBackend {
 
   virtual ~EncoderBackend() = default;
   virtual const char* name() const = 0;
-  /// Starts encoding with `settings`. Callbacks run on the backend's reader thread.
   virtual bool Start(const EncoderSettings& settings, OutputCallback on_frame,
                      ErrorCallback on_error, std::string* error) = 0;
-  /// Encodes one frame; blocks until the encoder accepted the input. `keyframe` forces an IDR.
   virtual bool Submit(const I420Frame& frame, uint64_t pts_us, bool keyframe,
                       std::string* error) = 0;
-  /// Stops and releases the encoder. Pending frames are discarded.
   virtual void Stop() = 0;
   virtual bool running() const = 0;
-  /// Frames submitted but not yet output.
   virtual int pending() const = 0;
-  /// CPU seconds used by the encoder so far (all processes it started).
   virtual double CpuSeconds() const = 0;
-  /// How the backend forces IDRs, for logs and stats ("in_stream" or "restart").
   virtual std::string keyframe_mode() const = 0;
 };
 
@@ -76,18 +66,10 @@ struct EncoderInfo {
 };
 
 const char* EncoderKindName(EncoderKind kind);
-
-/// Finds the encoder: `requested` when set, else `x264` then `ffmpeg` on PATH. Verifies it runs
-/// (and, for ffmpeg, that it has libx264).
 bool ResolveEncoder(const std::string& requested, EncoderInfo* info, std::string* error);
 
-/// Runs x264 or ffmpeg as a child process, feeding raw I420 on stdin and reading FLV from
-/// stdout. x264 takes IDR requests through a qpfile it re-reads per frame; ffmpeg (and x264
-/// when that fails) restarts the process, whose first frame is an IDR.
 class SubprocessEncoder : public EncoderBackend {
  public:
-  /// `shim_library` is the unbuffered-stdout shim preloaded into x264 (which buffers stdout).
-  /// `work_dir` holds the qpfile.
   SubprocessEncoder(EncoderInfo info, std::string shim_library, std::string work_dir);
   ~SubprocessEncoder() override;
 
@@ -100,8 +82,6 @@ class SubprocessEncoder : public EncoderBackend {
   int pending() const override;
   double CpuSeconds() const override;
   std::string keyframe_mode() const override;
-
-  /// The argv the backend runs for `settings` (tests and logs).
   std::vector<std::string> CommandLine(const EncoderSettings& settings) const;
 
  private:
@@ -110,16 +90,15 @@ class SubprocessEncoder : public EncoderBackend {
     uint64_t pts_us;
     uint64_t submit_us;
     bool keyframe;
-    /// False when x264 cannot see this frame's IDR request (see RequestInStreamIdr).
     bool request_visible;
   };
 
   bool SpawnLocked(std::string* error);
-  void KillLocked();
+  void KillLocked(std::thread* reader_out, pid_t* pid_out);
+  void JoinAndReap(std::thread* reader, pid_t pid);
   void ReaderLoop(pid_t pid, int stdout_fd, int stderr_fd, uint64_t generation);
   bool RequestInStreamIdr(uint64_t frame_number, std::string* error);
   std::string StderrTail() const;
-  double ProcessCpuSeconds(pid_t pid) const;
 
   const EncoderInfo info_;
   const std::string shim_library_;
@@ -140,7 +119,6 @@ class SubprocessEncoder : public EncoderBackend {
   int qpfile_fd_ = -1;
   std::string qpfile_path_;
   off_t qpfile_sentinel_offset_ = 0;
-  /// The frame number of the last in-stream IDR request, if any.
   std::optional<uint64_t> last_idr_request_;
   double finished_cpu_seconds_ = 0;
   bool stopping_ = false;

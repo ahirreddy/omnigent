@@ -222,8 +222,8 @@ public struct TabGroupState {
   }
   private func snapshotForWrite(_ key: String, server: String) -> (file: TabFile, complete: Bool)? {
     guard !unreadable.contains(key), var file = load(key, server: server) else { return nil }
-    let (now, complete) = (Date(), true)
-    var ok = complete
+    let now = Date()
+    var ok = true
     for (window, provider) in providers[key] ?? [:] {
       let state: TabWindowState
       do { state = try provider() } catch {
@@ -672,35 +672,31 @@ nonisolated enum TabMigration {
         groups[sessionID, default: TabWindowSnapshot()].tabs.append(tab)
       }
     }
-    let selected = snapshot.tabs.first { $0.id == snapshot.selectedID }
+    let (selected, other) = (
+      snapshot.tabs.first { $0.id == snapshot.selectedID }, snapshot.split?.otherSelectedID
+    )
     let page: AppTabContent? =
       selected.flatMap { owners[$0.id] }.map { .chat(sessionID: $0) }
       ?? selected.flatMap { $0.content.destination }.map(AppTabContent.init)
-    for (sessionID, group) in groups {
-      groups[sessionID] = arranged(group, from: snapshot, sessionID: sessionID, page: page)
+    for (sessionID, var group) in groups {
+      let ids = Set(group.tabs.map(\.id))
+      group.selectedID = [snapshot.selectedID, other].compactMap(\.self).first(where: ids.contains)
+      let isPageSession = page == .chat(sessionID: sessionID)
+      group.closed = snapshot.closed.filter {
+        $0.content.sessionID.map { $0 == sessionID } ?? isPageSession
+      }
+      if let split = snapshot.split {
+        let trailing = split.trailingIDs.filter(ids.contains)
+        if !trailing.isEmpty, trailing.count < ids.count {
+          group.split = TabSplitSnapshot(
+            trailingIDs: trailing, focused: split.focused,
+            otherSelectedID: other.flatMap { ids.contains($0) ? $0 : nil }, fraction: split.fraction
+          )
+        }
+      }
+      groups[sessionID] = group
     }
     return Grouped(page: page, groups: groups)
-  }
-  private static func arranged(
-    _ group: TabWindowSnapshot, from window: TabWindowSnapshot, sessionID: String,
-    page: AppTabContent?
-  ) -> TabWindowSnapshot {
-    var group = group
-    let (ids, other) = (Set(group.tabs.map(\.id)), window.split?.otherSelectedID)
-    group.selectedID = [window.selectedID, other].compactMap(\.self).first(where: ids.contains)
-    let isPageSession = page == .chat(sessionID: sessionID)
-    group.closed = window.closed.filter {
-      $0.content.sessionID.map { $0 == sessionID } ?? isPageSession
-    }
-    if let split = window.split {
-      let trailing = split.trailingIDs.filter(ids.contains)
-      if !trailing.isEmpty, trailing.count < ids.count {
-        group.split = TabSplitSnapshot(
-          trailingIDs: trailing, focused: split.focused,
-          otherSelectedID: other.flatMap { ids.contains($0) ? $0 : nil }, fraction: split.fraction)
-      }
-    }
-    return group
   }
 }
 struct SharedTabChange {

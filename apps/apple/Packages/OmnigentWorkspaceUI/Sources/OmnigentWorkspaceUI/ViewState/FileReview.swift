@@ -33,11 +33,9 @@ nonisolated public struct FileCommentLine: Hashable, Sendable, Identifiable {
   /// 0-based rendered occurrence index for HTML comments.
   public var htmlOccurrence: Int?
   /// Creates a file comment line.
-  public init(id: String, line: UInt64?, body: String, anchor: String? = nil, author: String? = nil,
-    createdAt: Date = .now, isOpen: Bool = true, canModify: Bool = true) {
+  public init(id: String, line: UInt64?, body: String, anchor: String? = nil, author: String? = nil, createdAt: Date = .now, isOpen: Bool = true, canModify: Bool = true) {
     (self.id, self.line, self.body, self.anchor) = (id, line, body, anchor)
-    (self.author, self.createdAt, self.isOpen, self.canModify) = (
-      author, createdAt, isOpen, canModify)
+    (self.author, self.createdAt, self.isOpen, self.canModify) = (author, createdAt, isOpen, canModify)
   }
 }
 /// Fractional text highlight region on a PDF page.
@@ -51,6 +49,7 @@ nonisolated public struct PdfMark: Hashable, Sendable {
 }
 /// Selected or single-line text span in a file chosen for review.
 nonisolated public struct FileTextSpan: Hashable, Sendable {
+  private struct LineBounds { let first, last, beforeBreaks, withinBreaks: UInt64 }
   /// Environment-relative file path.
   public var path: String
   /// 0-based Unicode scalar start offset.
@@ -66,33 +65,25 @@ nonisolated public struct FileTextSpan: Hashable, Sendable {
   /// Optional PDF mark when selected from a PDF page.
   public var pdfMark: PdfMark?
   /// Creates a file text span.
-  public init(
-    path: String, start: UInt64, end: UInt64, firstLine: UInt64, lastLine: UInt64, text: String) {
-    (self.path, self.start, self.end, self.firstLine, self.lastLine, self.text) = (
-      path, start, end, firstLine, lastLine, text)
+  public init(path: String, start: UInt64, end: UInt64, firstLine: UInt64, lastLine: UInt64, text: String) {
+    (self.path, self.start, self.end, self.firstLine, self.lastLine, self.text) = (path, start, end, firstLine, lastLine, text)
   }
   /// Creates a span from `range` in `text`, returning `nil` for empty or whitespace selections.
-  public static func selection(
-    _ range: Range<String.Index>, in text: String, path: String, crlf: Bool = false) -> Self? {
+  public static func selection(_ range: Range<String.Index>, in text: String, path: String, crlf: Bool = false) -> Self? {
     let selected = String(text[range])
     guard !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-    let before = text[..<range.lowerBound].unicodeScalars
-    let scalars = text[range].unicodeScalars
-    let (firstLine, lastLine, breaksBefore, selectedBreaks) = lineBounds(
-      before: before, within: scalars)
-    let start = UInt64(before.count) + (crlf ? breaksBefore : 0)
-    let length = UInt64(scalars.count) + (crlf ? selectedBreaks : 0)
-    return Self(
-      path: path, start: start, end: start + length, firstLine: firstLine, lastLine: lastLine,
+    let (before, scalars) = (text[..<range.lowerBound].unicodeScalars, text[range].unicodeScalars)
+    let bounds = lineBounds(before: before, within: scalars)
+    let start = UInt64(before.count) + (crlf ? bounds.beforeBreaks : 0)
+    let length = UInt64(scalars.count) + (crlf ? bounds.withinBreaks : 0)
+    return Self(path: path, start: start, end: start + length, firstLine: bounds.first, lastLine: bounds.last,
       text: crlf ? selected.replacingOccurrences(of: "\n", with: "\r\n") : selected)
   }
   /// Creates a span covering 1-based `line` in `text` without its line break.
   public static func line(_ line: UInt64, in text: String, path: String) -> Self? {
     guard let range = range(ofLine: line, in: text) else { return nil }
-    let start = UInt64(text[..<range.lowerBound].unicodeScalars.count)
-    let content = text[range]
-    return Self(path: path, start: start, end: start + UInt64(content.unicodeScalars.count),
-      firstLine: line, lastLine: line, text: String(content))
+    let (start, content) = (UInt64(text[..<range.lowerBound].unicodeScalars.count), text[range])
+    return Self(path: path, start: start, end: start + UInt64(content.unicodeScalars.count), firstLine: line, lastLine: line, text: String(content))
   }
   static func range(ofLine line: UInt64, in text: String) -> Range<String.Index>? {
     guard line > 0 else { return nil }
@@ -108,40 +99,24 @@ nonisolated public struct FileTextSpan: Hashable, Sendable {
   /// Composer attachment reference (`path:first-last`).
   public var reference: String { "\(path):\(firstLine)-\(lastLine)" }
   /// Human-readable line or page range title.
-  public var linesTitle: String {
-    if let pdfMark { return "page \(pdfMark.page)" }
-    return firstLine == lastLine ? "line \(firstLine)" : "lines \(firstLine)-\(lastLine)"
-  }
+  public var linesTitle: String { pdfMark.map { "page \($0.page)" } ?? (firstLine == lastLine ? "line \(firstLine)" : "lines \(firstLine)-\(lastLine)") }
   /// Creates a span for rendered HTML text mapped to source scalar offsets.
-  public static func html(_ selected: String, range: Range<UInt64>?, in text: String, path: String
-  ) -> Self {
-    let scalars = text.unicodeScalars
-    let bounds = range ?? 0..<0
-    let lower = scalars.index(
-        scalars.startIndex, offsetBy: Int(clamping: bounds.lowerBound), limitedBy: scalars.endIndex)
-      ?? scalars.endIndex
-    let upper =
-      scalars.index(lower, offsetBy: Int(clamping: bounds.count), limitedBy: scalars.endIndex)
-      ?? scalars.endIndex
-    let (firstLine, lastLine, _, _) = lineBounds(
-      before: scalars[..<lower], within: scalars[lower..<upper])
-    return Self(path: path, start: bounds.lowerBound, end: bounds.upperBound, firstLine: firstLine,
-      lastLine: lastLine, text: selected)
+  public static func html(_ selected: String, range: Range<UInt64>?, in text: String, path: String) -> Self {
+    let (scalars, bounds) = (text.unicodeScalars, range ?? 0..<0)
+    let lower = scalars.index(scalars.startIndex, offsetBy: Int(clamping: bounds.lowerBound), limitedBy: scalars.endIndex) ?? scalars.endIndex
+    let upper = scalars.index(lower, offsetBy: Int(clamping: bounds.count), limitedBy: scalars.endIndex) ?? scalars.endIndex
+    let lines = lineBounds(before: scalars[..<lower], within: scalars[lower..<upper])
+    return Self(path: path, start: bounds.lowerBound, end: bounds.upperBound, firstLine: lines.first, lastLine: lines.last, text: selected)
   }
   /// Creates a span anchored to a PDF page selection.
   public static func pdf(_ text: String, mark: PdfMark, path: String) -> Self {
-    var span = Self(
-      path: path, start: 0, end: 0, firstLine: UInt64(mark.page), lastLine: UInt64(mark.page),
-      text: text)
+    var span = Self(path: path, start: 0, end: 0, firstLine: UInt64(mark.page), lastLine: UInt64(mark.page), text: text)
     span.pdfMark = mark
     return span
   }
-  private static func lineBounds(
-    before: Substring.UnicodeScalarView, within: Substring.UnicodeScalarView
-  ) -> (first: UInt64, last: UInt64, beforeBreaks: UInt64, withinBreaks: UInt64) {
-    let beforeBreaks = UInt64(before.count { $0 == "\n" })
-    let withinBreaks = UInt64(within.count { $0 == "\n" })
+  private static func lineBounds(before: Substring.UnicodeScalarView, within: Substring.UnicodeScalarView) -> LineBounds {
+    let (beforeBreaks, withinBreaks) = (UInt64(before.count { $0 == "\n" }), UInt64(within.count { $0 == "\n" }))
     let first = beforeBreaks + 1
-    return (first, first + withinBreaks - (within.last == "\n" ? 1 : 0), beforeBreaks, withinBreaks)
+    return LineBounds(first: first, last: first + withinBreaks - (within.last == "\n" ? 1 : 0), beforeBreaks: beforeBreaks, withinBreaks: withinBreaks)
   }
 }

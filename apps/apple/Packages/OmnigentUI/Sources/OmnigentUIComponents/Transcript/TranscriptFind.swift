@@ -18,14 +18,12 @@ public import OmnigentPlatform
   private(set) var selected: String?
   private(set) var navigationRequest = 0
   private var searchedQuery = ""
-
   /// Opens or refocuses the find field, optionally seeding it with `selection`.
   public func show(selection: String? = nil) {
     if let selection { query = selection }
     isPresented = true
     focusRequest += 1
   }
-
   /// Steps to the next or previous matching row, wrapping at the ends.
   public func step(forward: Bool) {
     guard isPresented else {
@@ -67,7 +65,6 @@ public import OmnigentPlatform
     return matches
   }
 }
-
 extension NativeViewContext {
   private enum TranscriptFindOption: NativeContextKey {
     static let defaultValue: TranscriptFind? = nil
@@ -78,26 +75,22 @@ extension NativeViewContext {
   private enum CommandReturnOwnerOption: NativeContextKey {
     static let defaultValue: CommandReturnOwner? = nil
   }
-
   /// The transcript or composer currently handling Edit > Find.
   public var transcriptFind: TranscriptFind? {
     get { self[TranscriptFindOption.self] }
     set { self[TranscriptFindOption.self] = newValue }
   }
-
   /// The window's message focus; `nil` where links can't point at messages.
   public var transcriptFocus: TranscriptFocus? {
     get { self[TranscriptFocusOption.self] }
     set { self[TranscriptFocusOption.self] = newValue }
   }
-
   /// Set by ``ConversationScreen``; `nil` leaves Send and Approve each with their own shortcut.
   public var commandReturnOwner: CommandReturnOwner? {
     get { self[CommandReturnOwnerOption.self] }
     set { self[CommandReturnOwnerOption.self] = newValue }
   }
 }
-
 struct TranscriptFindBar {
   let find: TranscriptFind
   let state: ConversationViewState
@@ -108,7 +101,6 @@ struct TranscriptFindBar {
     (view as? FindRegion)?.apply(self, in: context)
   }
 }
-
 private final class FindRegion: NativeSlot {
   private var input: TranscriptFindBar
   private var context: NativeViewContext
@@ -268,16 +260,12 @@ private final class FindRegion: NativeSlot {
   public private(set) var flashedRowID: String?
   @ObservationIgnored private var flashTimer: Task<Void, Never>?
   @ObservationIgnored var flashDuration: Duration = .seconds(2)
-
   /// Creates an empty focus.
   public init() {}
-
   /// Schedules `messageID` to be revealed when `sessionID`'s transcript is shown.
   public func focus(_ messageID: String, in sessionID: String) { messageIDs[sessionID] = messageID }
-
   /// Returns the waiting message id for `sessionID`, if any.
   public func messageID(in sessionID: String) -> String? { messageIDs[sessionID] }
-
   /// Drops `sessionID`'s waiting message.
   public func clear(_ sessionID: String) {
     if messageIDs[sessionID] != nil { messageIDs[sessionID] = nil }
@@ -313,7 +301,6 @@ private final class FindRegion: NativeSlot {
     }?.id
   }
 }
-
 @MainActor final class TranscriptMessageFocus {
   private var state: ConversationViewState
   private var pages: Bool
@@ -343,8 +330,7 @@ private final class FindRegion: NativeSlot {
     )
     let request = focus?.messageID(in: sessionID)
     if old.header.id != sessionID || linked != request || self.focus !== focus {
-      self.focus = focus
-      linked = request
+      (self.focus, linked) = (focus, request)
       pending?.cancel()
       (settled, pageRequest) = (nil, nil)
       guard let request else { return }
@@ -362,7 +348,6 @@ private final class FindRegion: NativeSlot {
       attempt()
     }
   }
-
   private struct PageRequest: Equatable { var topRowID: String? }
   private var sessionID: String { state.header.id }
   private var messageID: String? { focus?.messageID(in: sessionID) }
@@ -400,7 +385,6 @@ private final class FindRegion: NativeSlot {
     focus.clear(sessionID)
   }
 }
-
 struct EmptyTranscriptView {
   let state: ConversationViewState
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -447,7 +431,6 @@ struct EmptyTranscriptView {
     return "Send a message to get started."
   }
 }
-
 enum StatusBannerKind {
   case failure
   case uncertain
@@ -467,7 +450,6 @@ enum StatusBannerKind {
     }
   }
 }
-
 struct StatusBanner {
   let kind: StatusBannerKind
   let title: String?
@@ -515,7 +497,6 @@ struct StatusBanner {
     return stack.named(identifier)
   }
 }
-
 nonisolated struct TranscriptFailures: Equatable {
   var turnFailure: String?
   var sessionError: String?
@@ -531,7 +512,6 @@ nonisolated struct TranscriptFailures: Equatable {
     }
   }
 }
-
 struct ErrorBanner {
   let message: String
   var title: String?
@@ -561,19 +541,16 @@ struct ErrorBanner {
 nonisolated public enum CommandReturnOwner: Hashable, Sendable {
   case send
   case approve
-
   /// Resolves whether Send or Approve owns Command-Return.
   public static func resolve(canSend: Bool, approvableCardID: String?) -> Self {
     if canSend || approvableCardID == nil { return .send }
     return .approve
   }
 }
-
 @MainActor @Observable final class DraftPresence {
   private(set) var hasText = false
   func report(_ hasText: Bool) { if hasText != self.hasText { self.hasText = hasText } }
 }
-
 @MainActor struct CommandReturnArbitration {
   let presence: DraftPresence
   let sendIsOpen: Bool
@@ -589,13 +566,11 @@ nonisolated public enum CommandReturnOwner: Hashable, Sendable {
     return .resolve(canSend: canSend, approvableCardID: approvableCardID)
   }
 }
-
 #if os(macOS)
   enum OwedFocus {
     static func isFree(firstResponder: NSResponder?) -> Bool { !(firstResponder is NSText) }
   }
 #endif
-
 enum ComposerShowingKey {
   static func keepsFocusElsewhere(isKeyDown: Bool, hasCommand: Bool) -> Bool {
     isKeyDown && !hasCommand

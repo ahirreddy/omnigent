@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use super::create::raw_page;
 use super::fork::RunnerLaunch;
 use super::requests::{
-    Prepared, acknowledgement, invalid_input, malformed, uncertain, uncertain_ack,
+    Prepared, acknowledgement, invalid_input, malformed, resource_path, uncertain, uncertain_ack,
     validate_identifier,
 };
 use super::{ClientCore, SessionError};
@@ -14,15 +14,11 @@ use crate::custom_agents::{AgentConfig, AgentDraft, AgentRemoval, BundledSession
 use crate::http::{HttpHeader, HttpTransport};
 
 const AGENT_PAGE_LIMIT: usize = 50;
-
 const MAX_AGENT_PAGES: usize = 20;
-
 const MAX_BUNDLE_BYTES: usize = 10 * 1024 * 1024;
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Every agent in a list: the server's (`mine` false) or the caller's own (`mine` true).
-    /// # Errors
-    /// The read errors, [`SessionError::MalformedResponse`] and [`SessionError::InvalidPagination`].
     pub async fn managed_agents(&self, mine: bool) -> Result<Vec<ManagedAgent>, SessionError> {
         dispatched!(self, {
             let mut query = vec![("limit", AGENT_PAGE_LIMIT.to_string())];
@@ -45,8 +41,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Installs (or replaces, by name) the caller's agent from a `.tar.gz` bundle, sent as the multipart `bundle` part with `boundary` (random in production).
-    /// # Errors
-    /// [`SessionError::InvalidInput`] before any request (an empty or oversized bundle, or one holding the boundary), and the write errors; the server's reason for a bundle it refuses is in `Rejected`.
     pub async fn install_agent_bundle(
         &self,
         bundle: &[u8],
@@ -59,37 +53,31 @@ impl<T: HttpTransport> ClientCore<T> {
         if bundle.len() > MAX_BUNDLE_BYTES {
             return Err(invalid_input("The bundle is larger than 10 MB."));
         }
-        let parts = [Part::bundle(filename, bundle)];
-        let prepared = self.prepare_multipart("/v1/agents", &parts, boundary)?;
-        let response = self.write(prepared).await;
-        self.dispatch();
-        let value = acknowledgement("/v1/agents", &response?)?;
+        let prepared =
+            self.prepare_multipart("/v1/agents", &[Part::bundle(filename, bundle)], boundary)?;
+        let response = dispatch!(self, self.write(prepared).await)?;
+        let value = acknowledgement("/v1/agents", &response)?;
         ManagedAgent::from_value(&value).map_err(uncertain_ack("/v1/agents"))
     }
 
     /// The caller's agent `agent_id`'s configuration and its revision.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request, the read errors (`HttpStatus` 404 for an agent that is not the caller's, 409 for a bundle that cannot be edited) and [`SessionError::MalformedResponse`].
     pub async fn agent_config(&self, agent_id: &str) -> Result<AgentConfig, SessionError> {
-        validate_identifier(agent_id)?;
-        let path = format!("/v1/agents/{agent_id}/config");
-        let response = self.read(self.prepare("GET", &path, &[], None)?).await;
-        self.dispatch();
-        let response = response?;
+        let path = resource_path("/v1/agents", agent_id, "/config")?;
+        let response = dispatch!(
+            self,
+            self.read(self.prepare("GET", &path, &[], None)?).await
+        )?;
         decode_config(&response.body, response.header("ETag"), &path)
     }
 
     /// Changes `agent_id`'s configuration with a `PATCH` body from [`crate::custom_agents::config_patch`], checked against `etag` when given (a changed agent is `Rejected` 412).
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request, and the write errors.
     pub async fn update_agent_config(
         &self,
         agent_id: &str,
         etag: Option<&str>,
         patch: &Value,
     ) -> Result<AgentConfig, SessionError> {
-        validate_identifier(agent_id)?;
-        let route = format!("/v1/agents/{agent_id}");
+        let route = resource_path("/v1/agents", agent_id, "")?;
         let mut prepared = self.prepare("PATCH", &route, &[], Some(patch))?;
         if let Some(etag) = etag {
             prepared
@@ -97,33 +85,27 @@ impl<T: HttpTransport> ClientCore<T> {
                 .headers
                 .push(HttpHeader::new("If-Match", etag));
         }
-        let response = self.write(prepared).await;
-        self.dispatch();
-        let response = response?;
+        let response = dispatch!(self, self.write(prepared).await)?;
         decode_config(&response.body, response.header("ETag"), &route)
             .map_err(|error| uncertain(error.to_string()))
     }
 
     /// Removes the caller's agent `agent_id`.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request, and the write errors.
     pub async fn remove_agent(
         &self,
         agent_id: &str,
         force: bool,
     ) -> Result<AgentRemoval, SessionError> {
-        validate_identifier(agent_id)?;
-        let path = format!("/v1/agents/{agent_id}");
-        let query = if force {
-            vec![("force", "true".to_owned())]
-        } else {
-            Vec::new()
-        };
-        let result = self
-            .write(self.prepare("DELETE", &path, &query, None)?)
-            .await;
-        self.dispatch();
-        match result {
+        let path = resource_path("/v1/agents", agent_id, "")?;
+        let query: Vec<_> = force
+            .then(|| ("force", "true".to_owned()))
+            .into_iter()
+            .collect();
+        match dispatch!(
+            self,
+            self.write(self.prepare("DELETE", &path, &query, None)?)
+                .await
+        ) {
             Ok(_) => Ok(AgentRemoval::Removed),
             Err(SessionError::Rejected {
                 status: 409,
@@ -198,8 +180,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Creates a session running the unsaved custom agent `draft` (its bundle uploaded with the session, as the web's Create custom agent does; `agent_install` is not needed), then starts it on `selection`'s host in its workspace and worktree.
-    /// # Errors
-    /// [`SessionError::InvalidInput`] for a draft that cannot be saved; [`CreationError::Unavailable`] for a host that is offline or a sandbox, or a workspace or branch it would refuse; the creation errors of [`Self::create_session`].
     pub async fn create_session_with_agent(
         &self,
         draft: &AgentDraft,
@@ -235,17 +215,16 @@ impl<T: HttpTransport> ClientCore<T> {
                 )
                 .into());
             }
-            let mut metadata = Map::new();
-            metadata.insert("workspace".into(), Value::String(workspace.to_owned()));
             if let Some(project) = &selection.project_id {
                 validate_identifier(project)?;
-                metadata.insert("project_id".into(), Value::String(project.clone()));
             }
             let title = title.trim();
-            if !title.is_empty() {
-                metadata.insert("title".into(), Value::String(title.to_owned()));
-            }
-            let metadata = Value::Object(metadata).to_string();
+            let metadata = json_map!(
+                "workspace" => workspace;
+                "project_id" => selection.project_id.as_deref(),
+                "title" => (!title.is_empty()).then_some(title),
+            )
+            .to_string();
             let bundle = draft.bundle();
             let parts = [
                 Part {

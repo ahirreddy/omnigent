@@ -8,16 +8,13 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 struct ComposerPullRequestChip {
   let label: String
   let status: PullRequestSummary.Status?
   let preview: [PullRequestSummary]
   let open: (@MainActor () -> Void)?
   var openOne: (@MainActor (String) -> Void)?
-
   func makeView(in context: NativeViewContext) -> NativeView { RequestPreview(self, in: context) }
-
   func mount(in slot: NativeSlot, context: NativeViewContext) {
     if let preview = slot.content as? RequestPreview {
       preview.apply(self, in: context)
@@ -26,7 +23,6 @@ struct ComposerPullRequestChip {
     }
   }
 }
-
 private final class RequestPreview: NativeSlot {
   private var chip: ComposerPullRequestChip
   private var context: NativeViewContext
@@ -34,10 +30,8 @@ private final class RequestPreview: NativeSlot {
   private let button: PressableContent
   private let popover = PullRequestPopover()
   private weak var preview: ComposerPullRequestPreview.Body?
-  private var hovering = false
-  private var inside = false
+  private var (hovering, inside) = (false, false)
   private var work: Task<Void, Never>?
-
   init(_ chip: ComposerPullRequestChip, in context: NativeViewContext) {
     (self.chip, self.context) = (chip, context)
     button = PressableContent(face, label: "", in: context) {}
@@ -54,10 +48,6 @@ private final class RequestPreview: NativeSlot {
     attachmentDidChange = { [weak self] in if !$0 { self?.cancel() } }
     apply(chip, in: context)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   func apply(_ next: ComposerPullRequestChip, in values: NativeViewContext) {
     let redraw =
       face.content == nil || next.label != chip.label || next.status != chip.status
@@ -79,13 +69,11 @@ private final class RequestPreview: NativeSlot {
       popover.resize(preview.size)
     }
   }
-
   private func cancel() {
     work?.cancel()
     (inside, hovering) = (false, false)
     if popover.isShown { popover.close() }
   }
-
   private func update() {
     work?.cancel()
     if hovering, !chip.preview.isEmpty, context.isEnabled, !popover.isShown {
@@ -100,7 +88,6 @@ private final class RequestPreview: NativeSlot {
       }
     }
   }
-
   private var source: ComposerPullRequestPreview {
     let select: (@MainActor (String) -> Void)?
     if chip.openOne != nil || chip.open != nil {
@@ -109,10 +96,11 @@ private final class RequestPreview: NativeSlot {
         cancel()
         if let open = chip.openOne { open(url) } else { chip.open?() }
       }
-    } else { select = nil }
+    } else {
+      select = nil
+    }
     return ComposerPullRequestPreview(pullRequests: chip.preview, open: select)
   }
-
   private func present() {
     guard contentIsAttached, !chip.preview.isEmpty, context.isEnabled else { return }
     let body = source.makeView(in: context)
@@ -125,50 +113,36 @@ private final class RequestPreview: NativeSlot {
     popover.present(tracking, size: body.size, from: self, in: context)
   }
 }
-
 final class ComposerHover: NativeSlot {
   init(_ body: NativeView, changed: @escaping @MainActor (Bool) -> Void) {
     super.init(frame: .zero)
     content = body
     _ = onHover(changed)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 }
-
 struct ComposerPullRequestPreview {
   let pullRequests: [PullRequestSummary]
   var open: (@MainActor (String) -> Void)?
-
   func makeView(in context: NativeViewContext = .init()) -> Body {
     let body = Body()
     body.apply(self, in: context)
     return body
   }
-
   final class Body: NativeSlot {
     private let title = NativeSlot(frame: .zero)
     private let list = ComposerPullRequestListView(frame: .zero)
     private var textSize: InterfaceTextSize?
-
     init() {
       super.init(frame: .zero)
       let column = NativeStack(views: [
         NativeStack(
           insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small),
-          views: [title]),
-        contentDivider(),
+          views: [title]), contentDivider(),
       ])
       column.append(list, share: 1)
       content = column
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
     var size: CGSize { CGSize(width: 360, height: contentSizeThatFits(width: 360).height) }
-
     func apply(_ source: ComposerPullRequestPreview, in context: NativeViewContext = .init()) {
       if textSize != context.dynamicTypeSize {
         textSize = context.dynamicTypeSize
@@ -181,7 +155,6 @@ struct ComposerPullRequestPreview {
     }
   }
 }
-
 final class ComposerPullRequestFace: NativeLayoutView {
   struct Style: Equatable {
     fileprivate let appearance: LinkedPullRequestFace.Appearance
@@ -189,7 +162,6 @@ final class ComposerPullRequestFace: NativeLayoutView {
     fileprivate let captionHeight: CGFloat
     fileprivate let titleHeight: CGFloat
     let rtl: Bool
-
     init(_ environment: NativeViewContext) {
       appearance = .init(environment)
       rtl = environment.layoutDirection == .rightToLeft
@@ -200,19 +172,13 @@ final class ComposerPullRequestFace: NativeLayoutView {
         ceil(appearance.captionFont.lineHeight), ceil(titleFont.lineHeight)
       )
     }
-
     var rowHeight: CGFloat { captionHeight + Theme.Spacing.tiny + titleHeight }
   }
-
-  private let repository = NativeLabel("", lines: 1)
-  private let status = NativeLabel("", lines: 1)
-  private let title = NativeLabel("", lines: 1)
-  private let icon = NativeIcon()
-  private var style: Style?
-  private var request: PullRequestSummary?
+  private let (repository, status) = (NativeLabel("", lines: 1), NativeLabel("", lines: 1))
+  private let (title, icon) = (NativeLabel("", lines: 1), NativeIcon())
+  private var (style, request): (Style?, PullRequestSummary?) = (nil, nil)
   private var enabled = true
   private var statusWidth: CGFloat = 0
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     hitTestBehavior = .ignoreAll
@@ -223,11 +189,9 @@ final class ComposerPullRequestFace: NativeLayoutView {
     }
     hideFromAccessibilityTree()
   }
-
   static func spoken(_ request: PullRequestSummary) -> String {
     "\(request.repo) \(request.numberLabel), \(request.status.title), \(request.title)"
   }
-
   func show(_ next: PullRequestSummary, style nextStyle: Style, enabled: Bool) {
     let styleChanged = style != nextStyle
     guard request != next || styleChanged || self.enabled != enabled else { return }
@@ -255,11 +219,9 @@ final class ComposerPullRequestFace: NativeLayoutView {
     (request, style, self.enabled) = (next, nextStyle, enabled)
     requestLayout()
   }
-
   override func arrange(in rect: CGRect) {
     guard let style else { return }
-    let width = rect.width
-    let top = max(0, floor((rect.height - style.rowHeight) / 2))
+    let (width, top) = (rect.width, max(0, floor((rect.height - style.rowHeight) / 2)))
     let iconWidth = min(width, max(16, style.appearance.captionFont.pointSize))
     let leading = min(width, iconWidth + Theme.Spacing.small)
     let textWidth = width - leading
@@ -279,7 +241,6 @@ final class ComposerPullRequestFace: NativeLayoutView {
       leading, style.captionHeight + Theme.Spacing.tiny, textWidth, style.titleHeight)
   }
 }
-
 final class ComposerPullRequestListView: NativeLayoutView {
   private static let maximumPreviewHeight: CGFloat = 320
   let list: NativeListView<Int, String>
@@ -289,7 +250,6 @@ final class ComposerPullRequestListView: NativeLayoutView {
   private var style: ComposerPullRequestFace.Style?
   private var locale = Locale.current
   private var currentRowHeight: CGFloat = 0
-
   override init(frame: CGRect) {
     let list = NativeListView<Int, String>(style: .plain, scrolls: true)
     self.list = list
@@ -327,15 +287,14 @@ final class ComposerPullRequestListView: NativeLayoutView {
     list.tableView.identify("composer-pull-request-preview")
     addSubview(list)
   }
-
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize { list.preferredSize(in: limit) }
-
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    list.preferredSize(in: limit)
+  }
   override func arrange(in rect: CGRect) {
     list.place(
       x: rect.minX, y: rect.minY, width: rect.width,
       height: min(rect.height, Self.maximumPreviewHeight))
   }
-
   func update(
     _ next: [PullRequestSummary], open: (@MainActor (String) -> Void)?,
     environment: NativeViewContext
@@ -364,24 +323,19 @@ final class ComposerPullRequestListView: NativeLayoutView {
     list.apply(rows: next.map(\.id))
     if resized && !isFirst { list.invalidateRowHeights() }
   }
-
-  @discardableResult
-  private func choose(_ id: String) -> Bool {
+  @discardableResult private func choose(_ id: String) -> Bool {
     guard let open, let request = requestsByID[id] else { return false }
     open(request.url)
     return true
   }
 }
-
 final class ComposerPullRequestRowView: ComposerInteractiveRow {
   let face = ComposerPullRequestFace(frame: .zero)
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(face)
     installRowButton()
   }
-
   func show(
     _ request: PullRequestSummary, style: ComposerPullRequestFace.Style, enabled: Bool,
     locale: Locale, activate: @escaping () -> Bool
@@ -393,7 +347,6 @@ final class ComposerPullRequestRowView: ComposerInteractiveRow {
       help: String(localized: "Shows this pull request in the Pull Requests tab", locale: locale),
       enabled: enabled)
   }
-
   override func arrange(in rect: CGRect) {
     let insetX = min(Theme.Spacing.medium, rect.width / 2)
     let frame = CGRect(
@@ -403,7 +356,6 @@ final class ComposerPullRequestRowView: ComposerInteractiveRow {
     placeRowButton(in: frame)
   }
 }
-
 /// A local review comment attached to the draft.
 nonisolated public struct ComposerReviewComment: Hashable, Sendable, Identifiable {
   /// The comment's id.
@@ -414,12 +366,10 @@ nonisolated public struct ComposerReviewComment: Hashable, Sendable, Identifiabl
   public var detail: String
   /// The comment.
   public var body: String
-
   /// Creates a chip.
   public init(id: String, label: String, detail: String, body: String) {
     (self.id, self.label, self.detail, self.body) = (id, label, detail, body)
   }
-
   /// Creates a chip for a comment on `lines` of one side of `path`.
   public static func make(
     id: String, path: String, old: Bool, lines: ClosedRange<UInt64>, body: String
@@ -432,12 +382,10 @@ nonisolated public struct ComposerReviewComment: Hashable, Sendable, Identifiabl
       detail: "\(path) \u{00B7} \(old ? "Old" : "New") line \(line)", body: body)
   }
 }
-
 struct ComposerReviewChips {
   let comments: [ComposerReviewComment]
   let open: (@MainActor (String) -> Void)?
   let delete: (@MainActor (String) -> Void)?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     composerChipStrip(comments, in: context) { comment in
       let button = ContentAction(comment.label, symbol: "text.bubble", in: context) {
@@ -460,31 +408,23 @@ struct ComposerReviewChips {
     }
   }
 }
-
 struct QuoteBlocks {
   let quotes: [ComposerQuote]
   let actions: ComposerQuoteActions
   var isEnabled = true
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let list = QuotedDraft(frame: .zero)
     list.refresh(self, in: context)
     return list
   }
-
   func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? QuotedDraft)?.refresh(self, in: context)
   }
 }
-
 private final class QuotedDraft: NativeSlot {
-  private var fields: [Int: ContentField] = [:]
-  private var quotes: [String] = []
-  private var canRemove = false
-  private var canEdit = false
-  private var enabled = false
+  private var (fields, quotes): ([Int: ContentField], [String]) = ([:], [])
+  private var (canRemove, canEdit, enabled) = (false, false, false)
   private var actions = ComposerQuoteActions()
-
   func refresh(_ next: QuoteBlocks, in context: NativeViewContext) {
     let (text, previous) = (next.quotes.map(\.text), enabled)
     (enabled, actions) = (next.isEnabled && context.isEnabled, next.actions)
@@ -501,7 +441,6 @@ private final class QuotedDraft: NativeSlot {
       }
     }
   }
-
   private func rebuild(_ model: QuoteBlocks, in context: NativeViewContext) {
     fields.removeAll()
     let column = NativeStack(spacing: Theme.Spacing.extraSmall)

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{pub_enums, pub_structs, table};
 use omnigent_protocol::events::SessionTodosEvent;
 use omnigent_protocol::sessions::{DEFAULT_FAILURE_MESSAGE, McpStartupStatus};
 use omnigent_protocol::{
@@ -36,37 +36,22 @@ pub const PLACEHOLDER_TITLE: &str = "Conversation";
 
 const WRAPPER_LABEL: &str = "omnigent.wrapper";
 const COLLABORATION_LABEL: &str = "omnigent.codex_native.collaboration_mode";
-const SETTING_EVENTS: &[&str] = &[
-    "session.goal.updated",
-    "session.model",
-    "session.reasoning_effort",
-    "session.native_reasoning_effort",
-    "session.model_options",
-    "session.agent_changed",
-];
-const METADATA_EVENTS: &[&str] = &[
-    "session.goal.updated",
-    "session.model",
-    "session.reasoning_effort",
-    "session.native_reasoning_effort",
-    "session.model_options",
-    "session.agent_changed",
-    "session.status",
-    "response.created",
-    "response.in_progress",
-    "response.queued",
-    "response.elicitation_request",
-    "response.elicitation_resolved",
-    "response.completed",
-    "response.failed",
-    "response.incomplete",
-    "response.cancelled",
-    "session.interrupted",
-];
+const SETTING_EVENTS: &[&str] = &table! {
+    "session.goal.updated", "session.model", "session.reasoning_effort",
+    "session.native_reasoning_effort", "session.model_options", "session.agent_changed"
+};
+const TURN_EVENTS: &[&str] = &table! {
+    "session.status", "response.created", "response.in_progress", "response.queued",
+    "response.elicitation_request", "response.elicitation_resolved", "response.completed",
+    "response.failed", "response.incomplete", "response.cancelled", "session.interrupted"
+};
 
 fn reports_turn(event: &ServerStreamEvent) -> bool {
-    let kind = event.event_type();
-    METADATA_EVENTS.contains(&kind) && !SETTING_EVENTS.contains(&kind)
+    TURN_EVENTS.contains(&event.event_type())
+}
+
+fn is_metadata_event(kind: &str) -> bool {
+    SETTING_EVENTS.contains(&kind) || TURN_EVENTS.contains(&kind)
 }
 
 /// Accepts snapshots of one session in increasing revision order.
@@ -98,26 +83,16 @@ impl ConversationState {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-struct SettingsPatch {
-    agent_id: Field<String>,
-    harness: Field<String>,
-    labels: Field<BTreeMap<String, String>>,
-    model_override: Field<String>,
-    base_model: Field<String>,
-    reported_model: Field<String>,
-    reported_reasoning_effort: Field<omnigent_protocol::sessions::NativeReasoningEffort>,
-    reasoning_effort: Field<String>,
-    model_options: Field<Vec<omnigent_protocol::sessions::NativeModelOption>>,
-    host_id: Field<String>,
-    host_online: Field<bool>,
-    runner_online: Field<bool>,
-    runner_id: Field<String>,
-    host_resumable: Field<bool>,
-    parent_id: Field<String>,
-    routing_mode: Field<String>,
-    side_chat_allowed: Field<bool>,
-    sandbox_profile: Field<Value>,
+pub_structs! {
+    #[derive(Debug, Clone, Default)] struct SettingsPatch {
+        agent_id: Field<String>, harness: Field<String>, labels: Field<BTreeMap<String, String>>,
+        model_override: Field<String>, base_model: Field<String>, reported_model: Field<String>,
+        reported_reasoning_effort: Field<omnigent_protocol::sessions::NativeReasoningEffort>,
+        reasoning_effort: Field<String>, model_options: Field<Vec<omnigent_protocol::sessions::NativeModelOption>>,
+        host_id: Field<String>, host_online: Field<bool>, runner_online: Field<bool>, runner_id: Field<String>,
+        host_resumable: Field<bool>, parent_id: Field<String>, routing_mode: Field<String>,
+        side_chat_allowed: Field<bool>, sandbox_profile: Field<Value>,
+    }
 }
 
 fn same_as<T: PartialEq>(field: &Field<T>, known: Option<&T>) -> bool {
@@ -149,29 +124,51 @@ impl SettingsPatch {
         } else {
             SessionSettings::default()
         };
-        if let Some(prior) = prior {
-            settings.host_id.clone_from(&prior.host_id);
-            settings.host_online = prior.host_online;
-            settings.runner_online = prior.runner_online;
-            settings.runner_bound = prior.runner_bound;
-            settings.host_resumable = prior.host_resumable;
-            settings.side_chat_allowed = prior.side_chat_allowed;
-            settings.sandbox_profile.clone_from(&prior.sandbox_profile);
+        if let Some(p) = prior {
+            settings.host_id.clone_from(&p.host_id);
+            settings.host_online = p.host_online;
+            settings.runner_online = p.runner_online;
+            settings.runner_bound = p.runner_bound;
+            settings.host_resumable = p.host_resumable;
+            settings.side_chat_allowed = p.side_chat_allowed;
+            settings.sandbox_profile.clone_from(&p.sandbox_profile);
         }
-        self.apply_host(&mut settings);
+        if self.host_id.is_reported() {
+            let host = self.host_id.into_value();
+            if settings.host_id != host {
+                settings.host_online = None;
+                settings.runner_online = None;
+                settings.runner_bound = None;
+                settings.host_resumable = None;
+            }
+            settings.host_id = host;
+        }
+        self.host_online.apply_to(&mut settings.host_online);
+        self.runner_online.apply_to(&mut settings.runner_online);
+        if self.runner_id.is_reported() {
+            settings.runner_bound = Some(self.runner_id.value().is_some_and(|id| !id.is_empty()));
+        }
+        self.host_resumable.apply_to(&mut settings.host_resumable);
+        self.parent_id.apply_to(&mut settings.parent_id);
+        self.routing_mode.apply_to(&mut settings.routing_mode);
+        // `null` means the response did not compute it, so the last answer stands.
+        if let Some(&allowed) = self.side_chat_allowed.value() {
+            settings.side_chat_allowed = Some(allowed);
+        }
+        if self.sandbox_profile.is_reported() {
+            settings.sandbox_profile = self
+                .sandbox_profile
+                .value()
+                .and_then(SandboxProfileName::of);
+        }
         self.agent_id.apply_to(&mut settings.agent_id);
         self.harness.apply_to(&mut settings.harness);
-        if self.labels.is_reported() {
-            let labels = self.labels.value();
-            settings.wrapper = labels.and_then(|labels| labels.get(WRAPPER_LABEL).cloned());
+        if let Some(labels) = self.labels.is_reported().then(|| self.labels.value()) {
+            settings.wrapper = labels.and_then(|l| l.get(WRAPPER_LABEL).cloned());
             settings.side_chat_source_id = labels
                 .and_then(crate::session_tools::side_chat_source_id)
                 .map(str::to_owned);
-            let label = |key: &str| {
-                labels
-                    .and_then(|labels| labels.get(key))
-                    .map(String::as_str)
-            };
+            let label = |key: &str| labels.and_then(|l| l.get(key)).map(String::as_str);
             settings.is_side_chat = crate::session_tools::is_side_chat(label);
             settings.closed = crate::session_tools::is_closed(label);
         }
@@ -196,43 +193,6 @@ impl SettingsPatch {
             settings.model_options = self.model_options.into_value().unwrap_or_default();
         }
         settings
-    }
-
-    fn apply_host(&self, settings: &mut SessionSettings) {
-        if self.host_id.is_reported() {
-            let host = self.host_id.value().cloned();
-            if settings.host_id != host {
-                settings.host_online = None;
-                settings.runner_online = None;
-                settings.runner_bound = None;
-                settings.host_resumable = None;
-            }
-            settings.host_id = host;
-        }
-        self.host_online.clone().apply_to(&mut settings.host_online);
-        self.runner_online
-            .clone()
-            .apply_to(&mut settings.runner_online);
-        if self.runner_id.is_reported() {
-            settings.runner_bound = Some(self.runner_id.value().is_some_and(|id| !id.is_empty()));
-        }
-        self.host_resumable
-            .clone()
-            .apply_to(&mut settings.host_resumable);
-        self.parent_id.clone().apply_to(&mut settings.parent_id);
-        self.routing_mode
-            .clone()
-            .apply_to(&mut settings.routing_mode);
-        // `null` means the response did not compute it, so the last answer stands.
-        if let Some(allowed) = self.side_chat_allowed.value() {
-            settings.side_chat_allowed = Some(*allowed);
-        }
-        if self.sandbox_profile.is_reported() {
-            settings.sandbox_profile = self
-                .sandbox_profile
-                .value()
-                .and_then(SandboxProfileName::of);
-        }
     }
 }
 
@@ -288,17 +248,15 @@ impl HeaderPatch<'_> {
                 shared,
             })
             .or_else(|| {
-                previous
-                    .and_then(|p| p.workspace_file_access)
-                    .map(|mut access| {
-                        if let Field::Present(level) = self.permission_level {
-                            access.editor = *level >= 2;
-                        }
-                        access
-                    })
+                previous.and_then(|p| p.workspace_file_access).map(|mut a| {
+                    if let Field::Present(level) = self.permission_level {
+                        a.editor = *level >= 2;
+                    }
+                    a
+                })
             });
         let archived = match self.archived {
-            Field::Present(archived) => *archived,
+            Field::Present(v) => *v,
             Field::Null => false,
             Field::Absent => previous.is_some_and(|p| p.archived),
         };
@@ -526,16 +484,16 @@ pub struct MetadataLedger {
     revision: u64,
 }
 
+fn in_scope(cid: Option<&str>, session_id: &str) -> bool {
+    cid.is_none_or(|scope| scope == session_id)
+}
+
 fn scoped_model<'a>(event: &'a ServerStreamEvent, session_id: &str) -> Option<&'a Field<String>> {
     match event {
-        ServerStreamEvent::SessionModel(report)
-            if report
-                .conversation_id
-                .as_deref()
-                .is_none_or(|scope| scope == session_id)
-                && report.model.is_reported() =>
+        ServerStreamEvent::SessionModel(r)
+            if in_scope(r.conversation_id.as_deref(), session_id) && r.model.is_reported() =>
         {
-            Some(&report.model)
+            Some(&r.model)
         }
         _ => None,
     }
@@ -543,13 +501,10 @@ fn scoped_model<'a>(event: &'a ServerStreamEvent, session_id: &str) -> Option<&'
 
 fn scoped_effort(event: &ServerStreamEvent, session_id: &str) -> Option<ReportedValue> {
     match event {
-        ServerStreamEvent::SessionNativeReasoningEffort(report)
-            if report
-                .conversation_id
-                .as_deref()
-                .is_none_or(|scope| scope == session_id) =>
+        ServerStreamEvent::SessionNativeReasoningEffort(r)
+            if in_scope(r.conversation_id.as_deref(), session_id) =>
         {
-            ReportedValue::observation(&report.reported_reasoning_effort)
+            ReportedValue::observation(&r.reported_reasoning_effort)
         }
         _ => None,
     }
@@ -581,35 +536,39 @@ impl MetadataLedger {
 
     /// Notes a stream event on `session_id`'s stream.
     pub fn record_event(&mut self, session_id: &str, event: &ServerStreamEvent) {
-        if let ServerStreamEvent::SessionGoalUpdated(report) = event {
-            if report.conversation_id != session_id {
-                return;
+        match event {
+            ServerStreamEvent::SessionGoalUpdated(report) => {
+                if report.conversation_id != session_id {
+                    return;
+                }
+                if let Some(header) = self.headers.get_mut(session_id) {
+                    header.merge_goal(Some(&report.observation));
+                }
             }
-            if let Some(header) = self.headers.get_mut(session_id) {
-                header.merge_goal(Some(&report.observation));
+            ServerStreamEvent::SessionModel(_) => {
+                let Some(model) = scoped_model(event, session_id) else {
+                    return;
+                };
+                if let Some(settings) = self
+                    .headers
+                    .get_mut(session_id)
+                    .and_then(|h| h.settings.as_mut())
+                {
+                    settings.observe_model(model);
+                }
+            }
+            _ => {
+                if let Some(effort) = scoped_effort(event, session_id)
+                    && let Some(settings) = self
+                        .headers
+                        .get_mut(session_id)
+                        .and_then(|h| h.settings.as_mut())
+                {
+                    settings.reported_reasoning_effort = Some(effort);
+                }
             }
         }
-        if matches!(event, ServerStreamEvent::SessionModel(_)) {
-            let Some(model) = scoped_model(event, session_id) else {
-                return;
-            };
-            if let Some(settings) = self
-                .headers
-                .get_mut(session_id)
-                .and_then(|h| h.settings.as_mut())
-            {
-                settings.observe_model(model);
-            }
-        }
-        if let Some(effort) = scoped_effort(event, session_id)
-            && let Some(settings) = self
-                .headers
-                .get_mut(session_id)
-                .and_then(|h| h.settings.as_mut())
-        {
-            settings.reported_reasoning_effort = Some(effort);
-        }
-        if METADATA_EVENTS.contains(&event.event_type()) {
+        if is_metadata_event(event.event_type()) {
             self.bump(session_id);
         }
     }
@@ -654,76 +613,42 @@ impl MetadataLedger {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HydrationRequest => "A history read the host must perform: `GET /v1/sessions/{id}?include_items=false` plus the newest `/items` pages, then [`ConversationSync::finish_hydration`] with this request." {
-        pub session_id: String => "The session.",
-        generation: u64,
-        ticket: u64,
-        epoch: u64,
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConfigurationRead => "A configuration read in flight (see [`ConversationSync::begin_configuration_read`])." {
-        pub session_id: String => "The session.",
-        generation: u64,
-        epoch: u64,
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ListRead => "A session list read in flight (see [`ConversationSync::begin_list_read`])." {
-        epochs: BTreeMap<String, u64>,
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HydrationRequest { pub session_id: String, generation: u64, ticket: u64, epoch: u64 }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConfigurationRead { pub session_id: String, generation: u64, epoch: u64 }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ListRead { epochs: BTreeMap<String, u64> }
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct SyncUpdate {
+        pub changes: ChangeSet, pub effects: Effects, pub hydrate: Option<HydrationRequest>, pub headers: Vec<SessionHeader>, pub revision: u64,
     }
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum SyncError => "Why the conversation sync could not apply an input." {
-        #[error(transparent)] Reducer(#[from] ReducerError) => "An event could not be decoded or applied.",
-        #[error(transparent)] Projection(#[from] ProjectionError) => "A history read could not be shown.",
-        #[error("more than {limit} events arrived while history was loading")] BufferOverflow { limit: usize => "The buffer limit." } => "More events arrived during one history read than can be buffered; reconnect.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum SyncError {
+        #[error(transparent)] Reducer(#[from] ReducerError),
+        #[error(transparent)] Projection(#[from] ProjectionError),
+        #[error("more than {limit} events arrived while history was loading")] BufferOverflow { limit: usize }
     }
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ConfigurationReadError => "Why a configuration read was not accepted." {
-        #[error("settings changed elsewhere while they were being read")] ChangedElsewhere => "The configuration changed while the read was in flight; review the current settings.",
-        #[error("the conversation stream changed while settings were being read")] StreamChanged => "The stream was stopped or restarted while the read was in flight.",
-        #[error("asked for session `{expected}` but the server answered for `{received}`")] WrongSession { expected: String => "The requested session.", received: String => "The answered session." } => "The server answered for a different session.",
-        #[error(transparent)] Projection(#[from] ProjectionError) => "The read could not be shown.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ConfigurationReadError {
+        #[error("settings changed elsewhere while they were being read")] ChangedElsewhere,
+        #[error("the conversation stream changed while settings were being read")] StreamChanged,
+        #[error("asked for session `{expected}` but the server answered for `{received}`")] WrongSession { expected: String, received: String },
+        #[error(transparent)] Projection(#[from] ProjectionError)
     }
+}
+
+pub_enums! {
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)] enum Link { Stopped, #[default] Watching, Streaming }
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)] enum Hydration { #[default] Idle, InFlight { ticket: u64, again: bool } }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct SyncUpdate => "What a sync input changed and asks for." {
-        pub changes: ChangeSet => "UI changes to the watched conversation.",
-        pub effects: Effects => "Host effects of the applied event.",
-        pub hydrate: Option<HydrationRequest> => "A history read to start.",
-        pub headers: Vec<SessionHeader> => "Headers learned from a list read or frame, in row order.",
-        pub revision: u64 => "The conversation's revision after this update.",
+    /// The live state of the watched conversation and the hydration handoff around it.
+    #[derive(Debug, Clone, Default)] pub struct ConversationSync {
+        session_id: String, generation: u64, link: Link, reducer: Option<LiveReducer>,
+        displaced: Option<ConversationSnapshot>, hydration: Hydration, next_ticket: u64,
+        baseline: Option<LiveReducer>, buffered: Vec<ServerStreamEvent>, ledger: MetadataLedger,
+        revision: u64, browser_actions: std::collections::VecDeque<String>,
+        older: older::OlderHistory, expected_turn: Option<u64>,
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Link {
-    Stopped,
-    Watching,
-    Streaming,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Hydration {
-    Idle,
-    InFlight { ticket: u64, again: bool },
-}
-
-/// The live state of the watched conversation and the hydration handoff around it.
-#[derive(Debug, Clone)]
-pub struct ConversationSync {
-    session_id: String,
-    generation: u64,
-    link: Link,
-    reducer: Option<LiveReducer>,
-    displaced: Option<ConversationSnapshot>,
-    hydration: Hydration,
-    next_ticket: u64,
-    baseline: Option<LiveReducer>,
-    buffered: Vec<ServerStreamEvent>,
-    ledger: MetadataLedger,
-    revision: u64,
-    browser_actions: std::collections::VecDeque<String>,
-    older: older::OlderHistory,
-    expected_turn: Option<u64>,
 }
 
 impl ConversationSync {
@@ -732,19 +657,7 @@ impl ConversationSync {
     pub fn new(session_id: impl Into<String>) -> Self {
         Self {
             session_id: session_id.into(),
-            generation: 0,
-            link: Link::Watching,
-            reducer: None,
-            displaced: None,
-            hydration: Hydration::Idle,
-            next_ticket: 0,
-            baseline: None,
-            buffered: Vec::new(),
-            ledger: MetadataLedger::default(),
-            revision: 0,
-            browser_actions: std::collections::VecDeque::new(),
-            older: older::OlderHistory::default(),
-            expected_turn: None,
+            ..Self::default()
         }
     }
 

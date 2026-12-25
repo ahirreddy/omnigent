@@ -1,7 +1,7 @@
 //! What a newly connected host brings with it (the web's `ImportContextModal`).
 
 use super::harness_inventory::InventoryRead;
-use super::requests::{invalid_input, malformed_detail, validate_identifier};
+use super::requests::{invalid_input, validate_identifier};
 use super::{ClientCore, SessionError};
 use crate::harness_setup::{HarnessAvailability, SetupHost};
 use crate::http::HttpTransport;
@@ -15,19 +15,13 @@ pub const REVIEW_HARNESSES: [(&str, &str); 3] = [
 ];
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ImportReviewHarness => "One harness's part of the review." {
-        pub harness: String => "The harness (`claude-native`).",
-        pub label: String => "What the review calls it (\"Claude Code\").",
-        pub credential: Option<String> => "Where its credential comes from (\"Signed in\", \"Databricks Unity Gateway\"); `None` without one.",
-        pub mcp_servers: Vec<String> => "Its MCP servers' names.",
-        pub skills: Vec<String> => "Its skills, as the composer names them.",
-        pub plugins: Vec<String> => "Its plugins' names.",
-        pub notices: Vec<String> => "Why some of it couldn't be read.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ImportReviewHarness => "One harness's import review." {
+        pub harness: String, pub label: String, pub credential: Option<String>,
+        pub mcp_servers: Vec<String>, pub skills: Vec<String>,
+        pub plugins: Vec<String>, pub notices: Vec<String>,
     }
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ImportReview => "A host's review." {
-        pub host_name: String => "The host's name.",
-        pub online: bool => "The host is online; offline, nothing can be read.",
-        pub harnesses: Vec<ImportReviewHarness> => "The harnesses with a credential or anything to carry over.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ImportReview => "A host's import review." {
+        pub host_name: String, pub online: bool, pub harnesses: Vec<ImportReviewHarness>,
     }
 }
 
@@ -41,18 +35,12 @@ fn notice(read: InventoryRead, what: &str) -> Option<String> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The review of `host_id`'s harnesses.
-    /// # Errors
-    /// `InvalidIdentifier` before any request; the host list's read errors; [`SessionError::InvalidInput`] for a host the server doesn't list.
     pub async fn import_review(&self, host_id: &str) -> Result<ImportReview, SessionError> {
         dispatched!(self, {
             validate_identifier(host_id)?;
             let host = self
-                .host_rows()
+                .decoded_hosts(SetupHost::from_value)
                 .await?
-                .iter()
-                .map(SetupHost::from_value)
-                .collect::<Result<Vec<_>, String>>()
-                .map_err(malformed_detail)?
                 .into_iter()
                 .find(|host| host.host_id == host_id)
                 .ok_or_else(|| invalid_input("The server doesn't list this machine."))?;

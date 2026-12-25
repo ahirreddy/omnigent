@@ -30,9 +30,9 @@
     var prewarmTop: CGFloat?
     lazy var cli = TranscriptTableCLIState(environment: environment, textStyle: textStyle)
     lazy var folds = TranscriptTableFolds(disclosures: disclosures)
-    var awaitsEnvironment = false
+    let environmentObserver = TranscriptObservation()
     var voiceOverWatch: NSKeyValueObservation?
-    var awaitsFlash = false
+    let flashObserver = TranscriptObservation()
     var follow = TranscriptFollow() {
       didSet { if follow.pill != oldValue.pill { schedulePill() } }
     }
@@ -201,7 +201,6 @@
       rowView.layoutSubtreeIfNeeded()
     }
   }
-
   extension TranscriptTableController {
     func sessionOpened(_ id: String) {
       accessibleHistory = .init()
@@ -473,7 +472,6 @@
       reportFooterViewport()
     }
   }
-
   @MainActor struct TranscriptTableJump {
     static let duration: CFTimeInterval = 0.25
     let start: CGFloat
@@ -486,7 +484,6 @@
       return (start + (target() - start) * CGFloat(eased), progress >= 1)
     }
   }
-
   extension TranscriptTableController {
     func jump(
       to target: @escaping @MainActor () -> CGFloat, arrived: @escaping @MainActor () -> Void = {}
@@ -526,10 +523,7 @@
     func cancelJump() {
       jumpLink?.invalidate()
       (jumpLink, activeJump) = (nil, nil)
-      if position.seeksTop {
-        position.endSeekingTop()
-        releaseRows()
-      }
+      cancelSeekingTop()
     }
     func scrolls(for event: NSEvent) -> Bool {
       let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -620,7 +614,6 @@
       unsafe NSAccessibility.post(element: tableView, notification: .layoutChanged)
     }
   }
-
   nonisolated final class TranscriptRowElement: NSAccessibilityElement {
     weak var controller: TranscriptTableController?
     weak var table: NSView?
@@ -648,7 +641,6 @@
       return MainActor.assumeIsolated { owner?.screenFrame(of: id) ?? .zero }
     }
   }
-
   extension TranscriptTableRow {
     var accessibilityText: String? {
       switch content {

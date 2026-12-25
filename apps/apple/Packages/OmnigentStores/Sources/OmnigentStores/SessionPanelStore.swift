@@ -392,16 +392,12 @@ struct PanelFeatureScope: Equatable {
 /// How the user ordered the PR list.
 public enum PullRequestListOrder: Hashable, Sendable { case session, diff, updated }
 @Observable private final class BranchPullRequestChoices {
-  enum Selection: Equatable {
-    case declined
-    case pullRequest(String)
-  }
   static let shared = BranchPullRequestChoices()
-  var values: [String: Selection] = [:]
+  var values: [String: String?] = [:]
 }
 extension SessionPanelStore {
   private var listScope: String? { usesHostPullRequests ? writeKey("list") : nil }
-  private var branchChoice: BranchPullRequestChoices.Selection? {
+  private var branchChoice: String?? {
     get { branchChoiceScope.flatMap { BranchPullRequestChoices.shared.values[$0] } }
     set {
       if let key = branchChoiceScope { BranchPullRequestChoices.shared.values[key] = newValue }
@@ -419,15 +415,13 @@ extension SessionPanelStore {
     return [key, branch, branchReader ?? ""].map { "\($0.utf8.count):\($0)" }.joined()
   }
   /// An explicit choice of none is retained until the user changes their mind.
-  public var declinedBranchCandidates: Bool { branchChoice == .declined }
+  public var declinedBranchCandidates: Bool { branchChoice == .some(nil) }
   /// The unique authoritative match, or the candidate selected by the user for this branch.
   public var chosenBranchPullRequest: DiscoveredPullRequest? {
     guard let result = branchCandidates.value, branchChoiceScope != nil else { return nil }
-    switch branchChoice {
-    case .declined: return nil
-    case .pullRequest(let url):
+    if case .some(let choice) = branchChoice {
+      guard let url = choice else { return nil }
       if let row = result.candidates.first(where: { $0.url == url }) { return row }
-    case nil: break
     }
     return result.candidates.count == 1 && !result.hasMore ? result.candidates.first : nil
   }
@@ -435,10 +429,10 @@ extension SessionPanelStore {
   public func chooseBranchPullRequest(_ url: String?) {
     if let url {
       if branchCandidates.value?.candidates.contains(where: { $0.url == url }) == true {
-        branchChoice = .pullRequest(url)
+        branchChoice = .some(url)
       }
     } else {
-      branchChoice = .declined
+      branchChoice = .some(nil)
     }
   }
   /// Removes the temporary choice so the branch candidates can be chosen again.
@@ -459,7 +453,21 @@ extension SessionPanelStore {
             status: row.status, stateCheckedAt: nil, provider: "github"), at: 0)
       }
     }
-    if listOrder != .session { list.pullRequests = sortedPullRequests(list.pullRequests) }
+    if listOrder != .session {
+      let (stats, order) = (listStats, listOrder)
+      let size: (PullRequestListStat?) -> Double = {
+        $0.flatMap { s in s.additions.flatMap { a in s.deletions.map { Double(a) + Double($0) } } }
+          ?? -1
+      }
+      list.pullRequests = list.pullRequests.enumerated().sorted { left, right in
+        let (lhs, rhs) = (stats[left.element.url], stats[right.element.url])
+        if order == .diff, size(lhs) != size(rhs) { return size(lhs) > size(rhs) }
+        if order == .updated, lhs?.updatedAt != rhs?.updatedAt {
+          return (lhs?.updatedAt ?? "") > (rhs?.updatedAt ?? "")
+        }
+        return left.offset < right.offset
+      }.map(\.element)
+    }
     return .loaded(list)
   }
   private func refreshBranchCandidates() async {
@@ -474,35 +482,27 @@ extension SessionPanelStore {
       let info = try await core.pullRequestInfo(sessionId: sessionID, prUrl: nil)
       guard generation == branchGeneration, scope == writeKey("list") else { return }
       (readOverview, baseRemoteScope, workspaceBaseChoices) = (true, scope, info.baseRemotes)
-      if discoverBranches { await loadBranchDiscovery(info, scope: scope, generation: generation) }
+      guard discoverBranches else { return }
+      if currentBranch != info.branch || branchReader != info.selectedAccount {
+        discoveredPulls = .idle
+      }
+      observedListScope = scope
+      guard info.provider == "github" else {
+        (discoveredBranch, discoveredPulls) = (nil, .idle)
+        return
+      }
+      (discoveredBranch, branchReader) = (info.branch, info.selectedAccount)
+      guard let branch = info.branch, !branch.isEmpty else { return }
+      let result = try await core.branchPullRequests(sessionId: sessionID, branch: branch)
+      if generation == branchGeneration, scope == listScope {
+        setIfChanged(on: self, \.discoveredPulls, to: .loaded(result))
+      }
     } catch {
       guard generation == branchGeneration, scope == writeKey("list") else { return }
       if !readOverview && !coreError(error).isConnectivityProblem { workspaceBaseChoices = [] }
       if discoverBranches {
         observedListScope = scope
         if discoveredPulls.value == nil { discoveredPulls = .failed(coreError(error)) }
-      }
-    }
-  }
-  private func loadBranchDiscovery(_ info: PullRequestInfo, scope: String, generation: Int) async {
-    if currentBranch != info.branch || branchReader != info.selectedAccount {
-      discoveredPulls = .idle
-    }
-    observedListScope = scope
-    guard info.provider == "github" else {
-      (discoveredBranch, discoveredPulls) = (nil, .idle)
-      return
-    }
-    (discoveredBranch, branchReader) = (info.branch, info.selectedAccount)
-    guard let branch = info.branch, !branch.isEmpty else { return }
-    do {
-      let result = try await core.branchPullRequests(sessionId: sessionID, branch: branch)
-      if generation == branchGeneration, scope == listScope {
-        setIfChanged(on: self, \.discoveredPulls, to: .loaded(result))
-      }
-    } catch {
-      if generation == branchGeneration, scope == writeKey("list"), discoveredPulls.value == nil {
-        discoveredPulls = .failed(coreError(error))
       }
     }
   }
@@ -549,23 +549,6 @@ extension SessionPanelStore {
   /// List-row counts and times bound to the signed-in viewer.
   public var listStats: [String: PullRequestListStat] {
     usesHostPullRequests && viewedScope?() == statsViewer && statsViewer != nil ? currentStats : [:]
-  }
-  private func sortedPullRequests(_ requests: [SessionPullRequest]) -> [SessionPullRequest] {
-    let (stats, order) = (listStats, listOrder)
-    let size: (PullRequestListStat?) -> Double = {
-      $0.flatMap { stat in
-        stat.additions.flatMap { additions in stat.deletions.map { Double(additions) + Double($0) }
-        }
-      } ?? -1
-    }
-    return requests.enumerated().sorted { left, right in
-      let (lhs, rhs) = (stats[left.element.url], stats[right.element.url])
-      if order == .diff, size(lhs) != size(rhs) { return size(lhs) > size(rhs) }
-      if order == .updated, lhs?.updatedAt != rhs?.updatedAt {
-        return (lhs?.updatedAt ?? "") > (rhs?.updatedAt ?? "")
-      }
-      return left.offset < right.offset
-    }.map(\.element)
   }
   private func refreshListStats() async {
     guard usesHostPullRequests, servesPullRequestMethod("GetPullRequestListStats"),
@@ -637,11 +620,6 @@ nonisolated public protocol PullRequestPollTimer: Sendable { func wait(_ duratio
 nonisolated struct SystemPullRequestPollTimer: PullRequestPollTimer {
   func wait(_ duration: Duration) async { await sleepUnlessCancelled(for: duration) }
 }
-nonisolated struct PullRequestPollProgress: Equatable, Sendable {
-  var sinceDetail: Duration = .zero
-  var sinceList: Duration = .zero
-  var offlineRetries: UInt32 = 0
-}
 extension SessionPanelStore {
   /// Keeps the session's PRs fresh until the calling task is cancelled.
   public func watch(_ watcher: PullRequestWatcher, resumed: Bool = false) async {
@@ -667,14 +645,36 @@ extension SessionPanelStore {
     (pollTask, pollRests) = (nil, false)
     guard !watchers.isEmpty else { return }
     let timer = pollTimer
-    let offline =
+    let initialOffline =
       detailPollInterval != nil && (detailRefreshError ?? detail.error)?.isHostOffline == true
     pollTask = Task { [weak self] in
-      var progress = PullRequestPollProgress(offlineRetries: offline ? 1 : 0)
-      while let delay = self?.nextPollDelay(progress) {
+      var (sinceDetail, sinceList, offlineRetries): (Duration, Duration, UInt32) = (
+        .zero, .zero, initialOffline ? 1 : 0
+      )
+      while let self {
+        let delay: Duration? =
+          offlineRetries > 0
+          ? pullRequestHostOfflineRetryMs(attempt: offlineRetries - 1).map { .milliseconds($0) }
+          : [
+            detailPollInterval.map { max($0 - sinceDetail, .zero) },
+            listPollInterval.map { max($0 - sinceList, .zero) },
+          ].compactMap(\.self).min()
+        guard let delay else { break }
         await timer.wait(delay)
-        guard !Task.isCancelled, let self else { return }
-        progress = await pollDue(progress, after: delay)
+        guard !Task.isCancelled else { return }
+        (sinceDetail, sinceList) = (sinceDetail + delay, sinceList + delay)
+        let retrying = offlineRetries > 0
+        var offline = false
+        if let interval = detailPollInterval, retrying || sinceDetail >= interval {
+          await reloadDetail(refreshingFiles: false)
+          sinceDetail = .zero
+          offline = offline || (detailRefreshError ?? detail.error)?.isHostOffline == true
+        }
+        if let interval = listPollInterval, retrying || sinceList >= interval {
+          offline = await readPullRequests() || offline
+          sinceList = .zero
+        }
+        offlineRetries = offline ? offlineRetries + 1 : 0
       }
       if !Task.isCancelled { self?.pollRests = true }
     }
@@ -699,36 +699,6 @@ extension SessionPanelStore {
       }
     }
     return pullRequestLinkedPollMs(statuses: statuses).map { .milliseconds($0) }
-  }
-  private func nextPollDelay(_ progress: PullRequestPollProgress) -> Duration? {
-    if progress.offlineRetries > 0 {
-      return pullRequestHostOfflineRetryMs(attempt: progress.offlineRetries - 1).map {
-        .milliseconds($0)
-      }
-    }
-    return [
-      detailPollInterval.map { max($0 - progress.sinceDetail, .zero) },
-      listPollInterval.map { max($0 - progress.sinceList, .zero) },
-    ].compactMap(\.self).min()
-  }
-  private func pollDue(_ progress: PullRequestPollProgress, after delay: Duration) async
-    -> PullRequestPollProgress
-  {
-    var next = progress
-    (next.sinceDetail, next.sinceList) = (next.sinceDetail + delay, next.sinceList + delay)
-    let retrying = progress.offlineRetries > 0
-    var offline = false
-    if let interval = detailPollInterval, retrying || next.sinceDetail >= interval {
-      await reloadDetail(refreshingFiles: false)
-      next.sinceDetail = .zero
-      offline = offline || (detailRefreshError ?? detail.error)?.isHostOffline == true
-    }
-    if let interval = listPollInterval, retrying || next.sinceList >= interval {
-      offline = await readPullRequests() || offline
-      next.sinceList = .zero
-    }
-    next.offlineRetries = offline ? progress.offlineRetries + 1 : 0
-    return next
   }
   /// The session's live host signal, when the server reports one.
   public var reportedHostAvailability: SessionHostAvailability { hostAvailability() }

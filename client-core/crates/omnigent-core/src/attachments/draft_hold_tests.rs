@@ -1,8 +1,11 @@
 //! Files held for queued messages.
 
-use super::DraftError::{DraftLimit, Locked, NotReady, UnknownItem};
-use super::SubmissionOutcome::{Accepted, Rejected};
-use super::*;
+use super::{
+    DraftError::{DraftLimit, Locked, NotReady, UnknownItem},
+    SubmissionOutcome::{Accepted, Rejected},
+    *,
+};
+use crate::testing::{asserts, chk, eqs};
 use url::Url;
 fn file(name: &str) -> UploadFile {
     UploadFile::new(name, None, b"held bytes".to_vec()).unwrap()
@@ -33,19 +36,17 @@ fn ids(items: &[DraftItem]) -> Vec<DraftItemId> {
 
 #[test]
 fn hold_isolation_locking_retries_and_restore_limits() {
-    let key = DraftKey::new("server/account", "session_a");
-    let mut store = AttachmentDraftStore::new();
+    let (key, mut store) = (
+        DraftKey::new("server/account", "session_a"),
+        AttachmentDraftStore::new(),
+    );
     assert_eq!(store.hold(&key), Ok(None));
     let pending = store.add(file("p.txt"), &key).unwrap();
     assert_eq!(store.hold(&key), Err(NotReady));
     store.remove(&key, pending).unwrap();
     let ready = uploaded(&mut store, &key, &["a.txt", "b.png"]);
     let hold = store.hold(&key).unwrap().unwrap();
-    assert!(!store.draft(&key).has_attachments() && ids(store.held(&key, hold).unwrap()) == ready);
-    assert_eq!(
-        store.held(&DraftKey::new("other", "session_a"), hold),
-        Err(UnknownItem)
-    );
+    asserts! { !store.draft(&key).has_attachments(); ids(store.held(&key, hold).unwrap()) == ready; store.held(&DraftKey::new("other", "session_a"), hold) == Err(UnknownItem); }
     store.discard(&key, hold).unwrap();
     assert_eq!(store.begin_held_submission(&key, hold), Err(UnknownItem));
     uploaded(&mut store, &key, &["a.txt"]);
@@ -53,11 +54,13 @@ fn hold_isolation_locking_retries_and_restore_limits() {
     let more = uploaded(&mut store, &key, &["b.txt"]);
     let active = store.begin_submission(&key).unwrap();
     assert_eq!(store.begin_held_submission(&key, hold), Err(NotReady));
-    assert!(matches!(store.begin_upload(&key, more[0]), Err(Locked)));
+    chk! { store.begin_upload(&key, more[0]) => Err(Locked); }
     store.finish_submission(&active, Accepted).unwrap();
-    let staged = store.add(file("staged.txt"), &key).unwrap();
-    let batch = store.begin_held_submission(&key, hold).unwrap();
-    assert!(store.discard(&key, hold) == Err(Locked) && store.restore(&key, hold) == Err(Locked));
+    let (staged, batch) = (
+        store.add(file("staged.txt"), &key).unwrap(),
+        store.begin_held_submission(&key, hold).unwrap(),
+    );
+    eqs! { store.discard(&key, hold) => Err(Locked); store.restore(&key, hold) => Err(Locked); }
     store.finish_submission(&batch, Rejected).unwrap();
     let retry = store.begin_held_submission(&key, hold).unwrap();
     store.finish_submission(&retry, Accepted).unwrap();

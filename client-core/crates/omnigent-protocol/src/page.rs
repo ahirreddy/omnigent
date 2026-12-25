@@ -4,60 +4,45 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::error::{DecodeError, FromWire};
-use crate::wire_enum::{pub_enums, pub_structs};
 
-/// One page of a cursor-paginated list: `{object, data, first_id, last_id, has_more}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Page<T> {
-    /// Rows in server order.
     pub data: Vec<T>,
-    /// Id of the first row, when sent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_id: Option<String>,
-    /// Id of the last row: the `after` cursor for the next page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_id: Option<String>,
-    /// Whether another page follows.
     pub has_more: bool,
-    /// The last row the page selected, before the members of its session families were appended (`GET /v1/sessions` with `expand_families`); `None` when not sent or empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_boundary: Option<PageBoundary>,
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)] pub struct PageBoundary => "Where a session list page stopped selecting rows (`page_boundary`)." {
-        pub id: String => "The row's id.",
-        pub created_at: i64 => "Its creation time, Unix seconds.",
-        pub updated_at: i64 => "Its last activity, Unix seconds.",
-    }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageBoundary {
+    pub id: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PageCursorError {
+    #[error("page has more rows but no cursor")]
+    MissingCursor,
+    #[error("page repeated cursor {cursor:?}")]
+    RepeatedCursor { cursor: String },
 }
 
 impl<T> Page<T> {
-    /// How many leading rows the page selected itself: those up to [`Self::page_boundary`], else up to the `last_id` row, else all of them.
     #[must_use]
     pub fn selected_rows(&self, id_of: impl Fn(&T) -> &str) -> usize {
-        let boundary = self
-            .page_boundary
+        self.page_boundary
             .as_ref()
-            .map(|boundary| boundary.id.as_str())
-            .or(self.last_id.as_deref());
-        boundary
+            .map(|b| b.id.as_str())
+            .or(self.last_id.as_deref())
             .and_then(|id| self.data.iter().position(|row| id_of(row) == id))
             .map_or(self.data.len(), |index| index + 1)
     }
-}
 
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum PageCursorError => "A page that claims more rows but gives no usable cursor." {
-        #[error("page has more rows but no cursor")] MissingCursor => "`has_more` is true and `last_id` is missing or empty.",
-        #[error("page repeated cursor {cursor:?}")] RepeatedCursor { cursor: String => "The repeated cursor." } => "`has_more` is true and `last_id` repeats the cursor this page was requested with.",
-    }
-}
-
-impl<T> Page<T> {
-    /// The `after` cursor for the next page, or `None` on the last page.
-    /// # Errors
-    /// More rows are claimed but the cursor is missing, empty, or equal to `requested_after` (which would loop forever).
     pub fn next_cursor(
         &self,
         requested_after: Option<&str>,
@@ -67,12 +52,10 @@ impl<T> Page<T> {
         }
         match self.last_id.as_deref() {
             None | Some("") => Err(PageCursorError::MissingCursor),
-            Some(cursor) if Some(cursor) == requested_after => {
-                Err(PageCursorError::RepeatedCursor {
-                    cursor: cursor.to_owned(),
-                })
-            }
-            Some(cursor) => Ok(Some(cursor)),
+            Some(c) if Some(c) == requested_after => Err(PageCursorError::RepeatedCursor {
+                cursor: c.to_owned(),
+            }),
+            Some(c) => Ok(Some(c)),
         }
     }
 }
@@ -101,10 +84,10 @@ impl<T: FromWire> FromWire for Page<T> {
             .data
             .into_iter()
             .enumerate()
-            .map(|(index, row)| {
-                T::from_value(row).map_err(|error| DecodeError::Invalid {
-                    context: format!("page row {index}"),
-                    message: error.to_string(),
+            .map(|(i, row)| {
+                T::from_value(row).map_err(|e| DecodeError::Invalid {
+                    context: format!("page row {i}"),
+                    message: e.to_string(),
                 })
             })
             .collect::<Result<_, _>>()?;
@@ -120,7 +103,6 @@ impl<T: FromWire> FromWire for Page<T> {
 
 impl<'de, T: FromWire> Deserialize<'de> for Page<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        Self::from_value(value).map_err(serde::de::Error::custom)
+        Self::from_value(Value::deserialize(deserializer)?).map_err(serde::de::Error::custom)
     }
 }

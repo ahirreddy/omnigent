@@ -10,14 +10,7 @@ use crate::macros::pub_structs;
 use crate::server_url;
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ServerDiscovery => "What the client learned about a server before signing in." {
-        pub base_url: String => "The normalized server URL, mount path included.",
-        pub server_name: Option<String> => "Operator display name; display only.",
-        pub server_version: Option<String> => "Server package version; informational.",
-        pub min_client_version: Option<String> => "The manifest's `min_desktop_version`.",
-        pub auth_mode: Option<AuthMode> => "`None` when the server predates the manifest or its `auth` block.",
-        pub native_redirect_uris: Vec<String> => "Private-use-scheme redirects the server accepts for native sign-in.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ServerDiscovery { pub base_url: String, pub server_name: Option<String>, pub server_version: Option<String>, pub min_client_version: Option<String>, pub auth_mode: Option<AuthMode>, pub native_redirect_uris: Vec<String> }
 }
 
 impl ServerDiscovery {

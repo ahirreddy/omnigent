@@ -1,6 +1,4 @@
-// Protocol v1.1 for one tab (design doc section 16): viewport ownership and mobile emulation,
-// edit commands that never touch the OS clipboard, touch input, and the selection and scroll
-// reports. DevTools calls go over the tab's own in-process session.
+// Protocol v1.1 for one tab: viewport ownership, mobile emulation, edit, touch, and reports.
 #include <cmath>
 
 #include "core/keycodes.h"
@@ -18,9 +16,6 @@ namespace {
 constexpr uint64_t kSelectionIntervalUs = 100000;
 constexpr uint64_t kScrollIntervalUs = 33000;
 
-// Reads the selection (a focused field's, else the document's), lets the page rewrite it
-// through a synthetic copy or cut event, and deletes it for cut. Password fields give nothing;
-// a selection inside an iframe is reported as `frame` (the host then uses CEF's text).
 constexpr char kCopyScript[] = R"JS((op) => {
   const active = document.activeElement;
   if (active && active.tagName === 'IFRAME') return {frame: true, text: ''};
@@ -43,8 +38,6 @@ constexpr char kCopyScript[] = R"JS((op) => {
   return {text};
 })JS";
 
-// Offers the text to the page as a synthetic paste event, then inserts it as typing would
-// (undoable, fires input events). `insert` asks the host to fall back to Input.insertText.
 constexpr char kPasteScript[] = R"JS((text) => {
   const active = document.activeElement;
   if (active && active.tagName === 'IFRAME') return 'insert';
@@ -87,8 +80,6 @@ std::string JsonLiteral(const std::string& text) {
   return out;
 }
 
-/// Chrome for Android's reduced user agent at the host's Chromium major: honest about the
-/// engine, so pages that sniff for Blink features get what they test for.
 std::string MobileUserAgent() {
   return "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" +
          std::to_string(CHROME_VERSION_MAJOR) + ".0.0.0 Mobile Safari/537.36";
@@ -96,25 +87,18 @@ std::string MobileUserAgent() {
 
 Json MobileUserAgentMetadata() {
   const std::string major = std::to_string(CHROME_VERSION_MAJOR);
-  Json brands = Json::MakeArray();
-  for (const auto& [brand, version] :
-       {std::pair<std::string, std::string>{"Chromium", major}, {"Not.A/Brand", "99"}}) {
-    Json entry = Json::MakeObject();
-    entry.Set("brand", brand);
-    entry.Set("version", version);
-    brands.Push(entry);
-  }
-  Json metadata = Json::MakeObject();
-  metadata.Set("brands", brands);
-  metadata.Set("platform", "Android");
-  metadata.Set("platformVersion", "10.0.0");
-  metadata.Set("architecture", "");
-  metadata.Set("model", "K");
-  metadata.Set("mobile", true);
-  return metadata;
+  Json brands(Json::Array{
+      Json::Object{{"brand", "Chromium"}, {"version", major}},
+      Json::Object{{"brand", "Not.A/Brand"}, {"version", "99"}},
+  });
+  return Json::Object{{"brands", std::move(brands)},
+                      {"platform", "Android"},
+                      {"platformVersion", "10.0.0"},
+                      {"architecture", ""},
+                      {"model", "K"},
+                      {"mobile", true}};
 }
 
-/// The `value` of a Runtime.evaluate result, or an error description.
 std::optional<Json> EvaluatedValue(bool ok, const Json& result, std::string* error) {
   if (!ok) {
     *error = result.GetString("message").value_or(result.Dump());
@@ -125,8 +109,8 @@ std::optional<Json> EvaluatedValue(bool ok, const Json& result, std::string* err
     return std::nullopt;
   }
   const Json* remote = result.Find("result");
-  const Json* value = remote != nullptr ? remote->Find("value") : nullptr;
-  if (value == nullptr) {
+  const Json* value = remote ? remote->Find("value") : nullptr;
+  if (!value) {
     *error = "the page script returned no value: " + result.Dump();
     return std::nullopt;
   }
@@ -138,16 +122,10 @@ std::optional<Json> EvaluatedValue(bool ok, const Json& result, std::string* err
 // MARK: DevTools
 
 void Tab::CallDevTools(const std::string& method, Json params, DevToolsCallback done) {
-  if (!browser_) {
-    done(false, Json("the tab has no browser"));
-    return;
-  }
+  if (!browser_) return done(false, Json("the tab has no browser"));
   const int id = next_devtools_id_++;
-  Json message = Json::MakeObject();
-  message.Set("id", id);
-  message.Set("method", method);
-  message.Set("params", std::move(params));
-  const std::string text = message.Dump();
+  const std::string text =
+      Json(Json::Object{{"id", id}, {"method", method}, {"params", std::move(params)}}).Dump();
   devtools_calls_[id] = std::move(done);
   if (!browser_->GetHost()->SendDevToolsMessage(text.data(), text.size())) {
     DevToolsCallback failed = std::move(devtools_calls_[id]);
@@ -157,19 +135,15 @@ void Tab::CallDevTools(const std::string& method, Json params, DevToolsCallback 
 }
 
 void Tab::Evaluate(const std::string& expression, DevToolsCallback done) {
-  Json params = Json::MakeObject();
-  params.Set("expression", expression);
-  params.Set("returnByValue", true);
-  params.Set("userGesture", true);
-  CallDevTools("Runtime.evaluate", std::move(params), std::move(done));
+  CallDevTools("Runtime.evaluate",
+               Json::Object{{"expression", expression}, {"returnByValue", true}, {"userGesture", true}},
+               std::move(done));
 }
 
 Tab::DevToolsCallback Tab::ReportFailure(const std::string& what) {
   CefRefPtr<Tab> self(this);
   return [self, what](bool ok, const Json& result) {
-    if (ok) {
-      return;
-    }
+    if (ok) return;
     const std::string detail = what + " failed: " + result.Dump();
     self->Log(detail);
     self->Broadcast(protocol::ErrorMessage({"internal", detail, false}));
@@ -179,14 +153,9 @@ Tab::DevToolsCallback Tab::ReportFailure(const std::string& what) {
 // MARK: Viewport and emulation
 
 protocol::ViewportState Tab::CurrentViewport() const {
-  protocol::ViewportState state;
-  state.viewport = viewport_;
-  state.scope = viewport_scope_;
-  state.mobile = mobile_;
-  if (viewport_scope_ == "control") {
-    state.agent = agent_viewport_;
-  }
-  return state;
+  return protocol::ViewportState{
+      viewport_, viewport_scope_, mobile_,
+      viewport_scope_ == "control" ? std::optional(agent_viewport_) : std::nullopt};
 }
 
 void Tab::RestoreAgentViewport() {
@@ -197,12 +166,8 @@ void Tab::RestoreAgentViewport() {
 void Tab::SetViewport(const protocol::Viewport& viewport, const std::string& scope,
                       const std::string& mobile) {
   const bool size_changed = !(viewport == viewport_);
-  if (!size_changed && scope == viewport_scope_ && mobile == mobile_) {
-    return;
-  }
-  if (mobile != mobile_) {
-    ApplyEmulation(mobile);
-  }
+  if (!size_changed && scope == viewport_scope_ && mobile == mobile_) return;
+  if (mobile != mobile_) ApplyEmulation(mobile);
   viewport_scope_ = scope;
   mobile_ = mobile;
   if (size_changed) {
@@ -212,9 +177,7 @@ void Tab::SetViewport(const protocol::Viewport& viewport, const std::string& sco
                  static_cast<int>(std::lround(viewport_.h * viewport_.dpr)));
     streamer_->OnCanvasResized();
     if (browser_) {
-      if (dpr_changed) {
-        browser_->GetHost()->NotifyScreenInfoChanged();
-      }
+      if (dpr_changed) browser_->GetHost()->NotifyScreenInfoChanged();
       browser_->GetHost()->WasResized();
     }
   }
@@ -227,30 +190,18 @@ void Tab::ApplyEmulation(const std::string& mobile) {
     CallDevTools("Emulation.clearDeviceMetricsOverride", Json::MakeObject(),
                  ReportFailure("clearing mobile emulation"));
   } else {
-    // Zero width, height and scale keep the view's own; `mobile` turns on the meta viewport,
-    // overlay scroll bars and text autosizing.
-    Json metrics = Json::MakeObject();
-    metrics.Set("width", 0);
-    metrics.Set("height", 0);
-    metrics.Set("deviceScaleFactor", 0);
-    metrics.Set("mobile", true);
-    CallDevTools("Emulation.setDeviceMetricsOverride", std::move(metrics),
+    CallDevTools("Emulation.setDeviceMetricsOverride",
+                 Json::Object{{"width", 0}, {"height", 0}, {"deviceScaleFactor", 0}, {"mobile", true}},
                  ReportFailure("mobile emulation"));
   }
-  Json touch = Json::MakeObject();
-  touch.Set("enabled", mobile != "off");
-  if (mobile != "off") {
-    touch.Set("maxTouchPoints", 5);
-  }
+  Json touch(Json::Object{{"enabled", mobile != "off"}});
+  if (mobile != "off") touch.Set("maxTouchPoints", 5);
   CallDevTools("Emulation.setTouchEmulationEnabled", std::move(touch),
                ReportFailure("touch emulation"));
   if (mobile == "site" || mobile_ == "site") {
-    Json agent = Json::MakeObject();
-    // An empty user agent removes the override.
-    agent.Set("userAgent", mobile == "site" ? MobileUserAgent() : std::string());
+    Json agent(Json::Object{{"userAgent", mobile == "site" ? MobileUserAgent() : std::string()}});
     if (mobile == "site") {
-      agent.Set("platform", "Linux armv81");
-      agent.Set("userAgentMetadata", MobileUserAgentMetadata());
+      agent.Set("platform", "Linux armv81").Set("userAgentMetadata", MobileUserAgentMetadata());
     }
     CallDevTools("Emulation.setUserAgentOverride", std::move(agent),
                  ReportFailure("the mobile user agent"));
@@ -258,17 +209,11 @@ void Tab::ApplyEmulation(const std::string& mobile) {
   Log("emulation " + mobile_ + " -> " + mobile);
 }
 
-// MARK: Touch
+// MARK: Touch & Edit
 
 void Tab::InjectTouch(const protocol::ClientMessage& message) {
-  if (!browser_) {
-    return;
-  }
-  CefRefPtr<CefBrowserHost> host = browser_->GetHost();
-  if (!focused_) {
-    host->SetFocus(true);
-    focused_ = true;
-  }
+  if (!browser_) return;
+  EnsureFocus();
   CefTouchEvent event;
   event.id = static_cast<int>(message.touch_id);
   event.x = static_cast<float>(message.x);
@@ -282,16 +227,11 @@ void Tab::InjectTouch(const protocol::ClientMessage& message) {
                                         : CEF_TET_CANCELLED;
   event.modifiers = CefFlagsFromModifiers(message.modifiers);
   event.pointer_type = CEF_POINTER_TYPE_TOUCH;
-  host->SendTouchEvent(event);
+  browser_->GetHost()->SendTouchEvent(event);
 }
 
-// MARK: Edit
-
 void Tab::HandleEdit(uint64_t connection, const protocol::ClientMessage& message) {
-  if (!browser_) {
-    SendError(connection, "internal", "the tab is not ready", false);
-    return;
-  }
+  if (!browser_) return SendError(connection, "internal", "the tab is not ready", false);
   const std::string& op = message.op;
   CefRefPtr<Tab> self(this);
   if (op == "copy" || op == "cut") {
@@ -306,57 +246,39 @@ void Tab::HandleEdit(uint64_t connection, const protocol::ClientMessage& message
     Evaluate("(" + std::string(kPasteScript) + ")(" + JsonLiteral(text) + ")",
              [self, connection, text](bool ok, const Json& result) {
                std::string error;
-               std::optional<Json> value = EvaluatedValue(ok, result, &error);
+               auto value = EvaluatedValue(ok, result, &error);
                if (!value) {
-                 self->SendError(connection, "internal", "paste failed: " + error, false);
-                 return;
+                 return self->SendError(connection, "internal", "paste failed: " + error, false);
                }
                if (value->is_string() && value->as_string() == "insert") {
-                 Json params = Json::MakeObject();
-                 params.Set("text", text);
-                 self->CallDevTools("Input.insertText", std::move(params),
+                 self->CallDevTools("Input.insertText", Json::Object{{"text", text}},
                                     self->ReportFailure("inserting pasted text"));
                }
              });
     return;
   }
   CefRefPtr<CefFrame> frame = browser_->GetFocusedFrame();
-  if (!frame) {
-    frame = browser_->GetMainFrame();
-  }
-  // These editing commands never touch the clipboard (unlike CefFrame::Copy and Paste).
-  if (op == "select_all") {
-    frame->SelectAll();
-  } else if (op == "undo") {
-    frame->Undo();
-  } else if (op == "redo") {
-    frame->Redo();
-  } else {
-    frame->Delete();
-  }
+  if (!frame) frame = browser_->GetMainFrame();
+  if (op == "select_all") frame->SelectAll();
+  else if (op == "undo") frame->Undo();
+  else if (op == "redo") frame->Redo();
+  else frame->Delete();
 }
 
 void Tab::FinishCopy(uint64_t connection, const std::string& op, bool ok, const Json& result) {
-  if (viewers_.count(connection) == 0) {
-    return;
-  }
+  if (viewers_.count(connection) == 0) return;
   std::string error;
-  std::optional<Json> value = EvaluatedValue(ok, result, &error);
-  if (!value) {
-    SendError(connection, "internal", op + " failed: " + error, false);
-    return;
-  }
+  auto value = EvaluatedValue(ok, result, &error);
+  if (!value) return SendError(connection, "internal", op + " failed: " + error, false);
   if (value->GetBool("password").value_or(false)) {
-    SendError(connection, "unsupported", "copying from a password field is not allowed", false);
-    return;
+    return SendError(connection, "unsupported", "copying from a password field is not allowed",
+                     false);
   }
   std::string text = value->GetString("text").value_or("");
   if (text.empty() && value->GetBool("frame").value_or(false)) {
-    text = selected_text_;  // The selection is in a child frame; CEF reported its text.
+    text = selected_text_;
     if (op == "cut" && !text.empty() && browser_) {
-      if (CefRefPtr<CefFrame> frame = browser_->GetFocusedFrame()) {
-        frame->Delete();
-      }
+      if (CefRefPtr<CefFrame> frame = browser_->GetFocusedFrame()) frame->Delete();
     }
   }
   Send(connection, protocol::ClipboardMessage(op, text));
@@ -366,9 +288,7 @@ void Tab::FinishCopy(uint64_t connection, const std::string& op, bool ok, const 
 
 bool Tab::AnyViewer(bool Viewer::* wants) const {
   for (const auto& [connection, viewer] : viewers_) {
-    if (viewer.hello && viewer.*wants) {
-      return true;
-    }
+    if (viewer.hello && viewer.*wants) return true;
   }
   return false;
 }
@@ -378,11 +298,8 @@ void Tab::ScheduleReport(ReportThrottle* throttle, uint64_t interval_us, void (T
     throttle->dirty = true;
     return;
   }
-  if (throttle->scheduled) {
-    return;
-  }
-  const uint64_t now = MonotonicMicros();
-  const uint64_t due = throttle->last_us + interval_us;
+  if (throttle->scheduled) return;
+  const uint64_t now = MonotonicMicros(), due = throttle->last_us + interval_us;
   if (throttle->last_us == 0 || now >= due) {
     (this->*send)();
     return;
@@ -392,9 +309,7 @@ void Tab::ScheduleReport(ReportThrottle* throttle, uint64_t interval_us, void (T
   PostUiDelayed(
       [self, throttle, send] {
         throttle->scheduled = false;
-        if (!self->closing_) {
-          (self.get()->*send)();
-        }
+        if (!self->closing_) (self.get()->*send)();
       },
       static_cast<int64_t>((due - now + 999) / 1000));
 }
@@ -420,48 +335,36 @@ void Tab::ScheduleScrollReport() {
 }
 
 void Tab::SendSelectionReport() {
-  if (!browser_) {
-    return;
-  }
+  if (!browser_) return;
   selection_throttle_.in_flight = true;
   selection_throttle_.last_us = MonotonicMicros();
   CefRefPtr<Tab> self(this);
   Evaluate(kSelectionScript, [self](bool ok, const Json& result) {
     self->FinishReport(&self->selection_throttle_, kSelectionIntervalUs, &Tab::SendSelectionReport);
     std::string error;
-    std::optional<Json> value = EvaluatedValue(ok, result, &error);
+    auto value = EvaluatedValue(ok, result, &error);
     if (!value) {
       self->Log("selection report failed: " + error);
       return;
     }
-    protocol::SelectionState selection;
-    selection.editable = value->GetBool("editable").value_or(false);
-    selection.collapsed = value->GetBool("collapsed").value_or(true);
-    selection.length =
-        static_cast<uint32_t>(std::max<int64_t>(0, value->GetInteger("length").value_or(0)));
+    protocol::SelectionState selection{
+        value->GetBool("editable").value_or(false), value->GetBool("collapsed").value_or(true),
+        static_cast<uint32_t>(std::max<int64_t>(0, value->GetInteger("length").value_or(0))),
+        std::nullopt};
     if (const Json* rect = value->Find("rect");
-        rect != nullptr && rect->is_array() && rect->as_array().size() == 4) {
+        rect && rect->is_array() && rect->as_array().size() == 4) {
       const Json::Array& box = rect->as_array();
       selection.rect = protocol::Rect{box[0].as_double(), box[1].as_double(), box[2].as_double(),
                                       box[3].as_double()};
     }
-    if (self->selection_ == selection) {
-      return;
-    }
+    if (self->selection_ == selection) return;
     self->selection_ = selection;
-    const Json message = protocol::SelectionMessage(selection);
-    for (const auto& [connection, viewer] : self->viewers_) {
-      if (viewer.hello && viewer.wants_selection) {
-        self->Send(connection, message);
-      }
-    }
+    self->SendToViewers(protocol::SelectionMessage(selection), &Viewer::wants_selection);
   });
 }
 
 void Tab::SendScrollReport() {
-  if (!browser_) {
-    return;
-  }
+  if (!browser_) return;
   scroll_throttle_.in_flight = true;
   scroll_throttle_.last_us = MonotonicMicros();
   CefRefPtr<Tab> self(this);
@@ -469,49 +372,33 @@ void Tab::SendScrollReport() {
     self->FinishReport(&self->scroll_throttle_, kScrollIntervalUs, &Tab::SendScrollReport);
     const Json* layout = result.Find("cssLayoutViewport");
     const Json* content = result.Find("cssContentSize");
-    if (!ok || layout == nullptr || content == nullptr) {
+    if (!ok || !layout || !content) {
       self->Log("scroll report failed: " + result.Dump());
       return;
     }
-    protocol::ScrollMetrics scroll;
-    // The compositor scrolls before the main thread knows, so CEF's offset is the current
-    // one; it is in device pixels.
     const double dpr = self->viewport_.dpr > 0 ? self->viewport_.dpr : 1;
-    scroll.x = self->scroll_offset_ ? self->scroll_offset_->first / dpr
-                                    : layout->GetNumber("pageX").value_or(0);
-    scroll.y = self->scroll_offset_ ? self->scroll_offset_->second / dpr
-                                    : layout->GetNumber("pageY").value_or(0);
-    scroll.viewport_w = layout->GetNumber("clientWidth").value_or(0);
-    scroll.viewport_h = layout->GetNumber("clientHeight").value_or(0);
-    scroll.content_w = content->GetNumber("width").value_or(0);
-    scroll.content_h = content->GetNumber("height").value_or(0);
-    if (self->scroll_ == scroll) {
-      return;
-    }
+    protocol::ScrollMetrics scroll{
+        self->scroll_offset_ ? self->scroll_offset_->first / dpr
+                             : layout->GetNumber("pageX").value_or(0),
+        self->scroll_offset_ ? self->scroll_offset_->second / dpr
+                             : layout->GetNumber("pageY").value_or(0),
+        content->GetNumber("width").value_or(0), content->GetNumber("height").value_or(0),
+        layout->GetNumber("clientWidth").value_or(0), layout->GetNumber("clientHeight").value_or(0),
+    };
+    if (self->scroll_ == scroll) return;
     self->scroll_ = scroll;
-    const Json message = protocol::ScrollMessage(scroll);
-    for (const auto& [connection, viewer] : self->viewers_) {
-      if (viewer.hello && viewer.wants_scroll) {
-        self->Send(connection, message);
-      }
-    }
+    self->SendToViewers(protocol::ScrollMessage(scroll), &Viewer::wants_scroll);
   });
 }
 
 void Tab::SendInitialReports(uint64_t connection, const Viewer& viewer) {
   if (viewer.wants_scroll) {
-    if (scroll_) {
-      Send(connection, protocol::ScrollMessage(*scroll_));
-    } else {
-      ScheduleScrollReport();
-    }
+    if (scroll_) Send(connection, protocol::ScrollMessage(*scroll_));
+    else ScheduleScrollReport();
   }
   if (viewer.wants_selection) {
-    if (selection_) {
-      Send(connection, protocol::SelectionMessage(*selection_));
-    } else {
-      ScheduleSelectionReport();
-    }
+    if (selection_) Send(connection, protocol::SelectionMessage(*selection_));
+    else ScheduleSelectionReport();
   }
 }
 

@@ -86,54 +86,71 @@ export_fns! {
     };
 }
 
-bidi_struct_from!(FormField, core::FormField {
-    same: [
-        key, title, detail, kind, required, options, allows_custom, is_secret, exact_text,
-        minimum, maximum, format, default_value, accepts_notes,
-    ],
-    to_b(f): {
-        min_length: f.min_length.map(usize_of), max_length: f.max_length.map(usize_of),
-        min_items: f.min_items.map(usize_of), max_items: f.max_items.map(usize_of),
-    },
-    to_a(f): {
-        min_length: f.min_length.map(u64_of), max_length: f.max_length.map(u64_of),
-        min_items: f.min_items.map(u64_of), max_items: f.max_items.map(u64_of),
-    },
-});
-
-enum_from!(core::DecisionKind => DecisionKind {
-    unit: [Approval],
-    S::Choice { answer_key, options } => Self::Choice { answer_key, options },
-    S::Form(form) => Self::Form { fields: map_vec(form.fields) },
-    S::ExternalPage { url } => Self::ExternalPage { url },
-    S::Unsupported { reason, external_url } => Self::Unsupported { reason: reason.to_string(), external_url },
-});
-
-struct_from!(core::PermissionOptions => PermissionOptions {
-    same: [
-        allow_all_edits, allow_auto_mode, permission_directories, plan, command,
-        exec_policy_amendment, persist_modes, antigravity, file_changes, plan_modes,
-    ],
-    opt_into: [native_delivery],
-    set(o): {
-        remember_label: o.remember.as_ref().map(|s| s.label().to_owned()),
-        suggestions: o.suggestions.iter()
-            .map(|u| PermissionSuggestion { label: u.label(), persists: u.destination.persists() })
-            .collect(),
-    },
-});
-
-struct_from!(core::NativeDelivery => NativeDelivery {
-    same: [state, attempt],
-    set(d): {
-        verdict: match d.action {
-            Some(ElicitationAction::Accept) => Some(DeliveredVerdict::Accept),
-            Some(ElicitationAction::Decline) => Some(DeliveredVerdict::Decline),
-            Some(ElicitationAction::Cancel) => Some(DeliveredVerdict::Cancel),
-            Some(ElicitationAction::Unknown { .. }) | None => None,
+bidi_struct_from! {
+    FormField, core::FormField {
+        same: [
+            key, title, detail, kind, required, options, allows_custom, is_secret, exact_text,
+            minimum, maximum, format, default_value, accepts_notes,
+        ],
+        to_b(f): {
+            min_length: f.min_length.map(usize_of), max_length: f.max_length.map(usize_of),
+            min_items: f.min_items.map(usize_of), max_items: f.max_items.map(usize_of),
         },
-    },
-});
+        to_a(f): {
+            min_length: f.min_length.map(u64_of), max_length: f.max_length.map(u64_of),
+            min_items: f.min_items.map(u64_of), max_items: f.max_items.map(u64_of),
+        },
+    };
+}
+
+struct_from! {
+    core::PermissionOptions => PermissionOptions {
+        same: [
+            allow_all_edits, allow_auto_mode, permission_directories, plan, command,
+            exec_policy_amendment, persist_modes, antigravity, file_changes, plan_modes,
+        ],
+        opt_into: [native_delivery],
+        set(o): {
+            remember_label: o.remember.as_ref().map(|s| s.label().to_owned()),
+            suggestions: o.suggestions.iter()
+                .map(|u| PermissionSuggestion { label: u.label(), persists: u.destination.persists() })
+                .collect(),
+        },
+    };
+    core::NativeDelivery => NativeDelivery {
+        same: [state, attempt],
+        set(d): {
+            verdict: match d.action {
+                Some(ElicitationAction::Accept) => Some(DeliveredVerdict::Accept),
+                Some(ElicitationAction::Decline) => Some(DeliveredVerdict::Decline),
+                Some(ElicitationAction::Cancel) => Some(DeliveredVerdict::Cancel),
+                Some(ElicitationAction::Unknown { .. }) | None => None,
+            },
+        },
+    };
+}
+
+enum_from! {
+    core::DecisionKind => DecisionKind {
+        unit: [Approval],
+        S::Choice { answer_key, options } => Self::Choice { answer_key, options },
+        S::Form(form) => Self::Form { fields: map_vec(form.fields) },
+        S::ExternalPage { url } => Self::ExternalPage { url },
+        S::Unsupported { reason, external_url } => Self::Unsupported { reason: reason.to_string(), external_url },
+    };
+    DecisionResponse => core::DecisionResponse {
+        unit: [Approve, Decline, Cancel, ApproveAllEdits, ApproveAutoMode, ApproveDirectories, ApproveRemembering, ApproveSuggestions],
+        S::Answer { value } => Self::Answer(value),
+        S::Form { values } => Self::Form(values.into_iter().collect()),
+        S::FormWithNotes { values, notes } => Self::FormWithNotes {
+            values: values.into_iter().collect(), notes: notes.into_iter().collect(),
+        },
+        S::ApproveCommandPolicy { policy } => Self::ApproveCommandPolicy(policy),
+        S::ApprovePersist { mode } => Self::ApprovePersist(mode),
+        S::ApprovePlanMode { mode } => Self::ApprovePlanMode(mode),
+        S::DeclineWithFeedback { feedback } => Self::DeclineWithFeedback(feedback),
+    };
+}
 
 impl DecisionCard {
     pub(crate) fn from_reducer(d: &omnigent_core::reducer::Decision, session_id: &str) -> Self {
@@ -155,16 +172,3 @@ impl DecisionCard {
         })
     }
 }
-
-enum_from!(DecisionResponse => core::DecisionResponse {
-    unit: [Approve, Decline, Cancel, ApproveAllEdits, ApproveAutoMode, ApproveDirectories, ApproveRemembering, ApproveSuggestions],
-    S::Answer { value } => Self::Answer(value),
-    S::Form { values } => Self::Form(values.into_iter().collect()),
-    S::FormWithNotes { values, notes } => Self::FormWithNotes {
-        values: values.into_iter().collect(), notes: notes.into_iter().collect(),
-    },
-    S::ApproveCommandPolicy { policy } => Self::ApproveCommandPolicy(policy),
-    S::ApprovePersist { mode } => Self::ApprovePersist(mode),
-    S::ApprovePlanMode { mode } => Self::ApprovePlanMode(mode),
-    S::DeclineWithFeedback { feedback } => Self::DeclineWithFeedback(feedback),
-});

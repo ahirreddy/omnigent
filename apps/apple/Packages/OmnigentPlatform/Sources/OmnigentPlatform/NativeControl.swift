@@ -117,8 +117,7 @@ public final class BoundControl<Configuration: NativeControlConfiguration>: Nati
   isolated deinit { Configuration.releaseControl(control, coordinator: context.coordinator) }
   /// Reconfigures the retained control in place and invalidates measurement.
   public func apply(_ next: Configuration, in environment: NativeViewContext) {
-    configuration = next
-    context.environment = environment
+    (configuration, context.environment) = (next, environment)
     next.refresh(control, context: context)
     invalidateMeasurement()
   }
@@ -159,15 +158,14 @@ public final class BoundControl<Configuration: NativeControlConfiguration>: Nati
 extension NativeView {
   /// Nearest ancestor view controller in the responder chain when attached to a window.
   public var containingController: NativeViewController? {
+    guard isAttachedToWindow else { return nil }
     #if os(macOS)
-      guard unsafe window != nil else { return nil }
       var responder = unsafe nextResponder
       while let next = responder {
         if let controller = next as? NSViewController { return controller }
         responder = unsafe next.nextResponder
       }
     #else
-      guard window != nil else { return nil }
       var responder = next
       while let current = responder {
         if let controller = current as? UIViewController { return controller }

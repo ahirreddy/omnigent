@@ -4,41 +4,27 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
-use super::json::{as_object, opt_object, opt_str, req_str};
+use super::json::Obj;
 use super::requests::bad_request;
 use super::server_admin::DefaultPolicy;
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::pub_structs;
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PolicyParamKind => "How a parameter is edited and coerced." {
-        Text => "Free text, sent as typed (`string` and unknown schema types).",
-        Integer => "A whole number.",
-        Number => "Any number.",
-        Boolean => "`true` or `false`.",
-        Choice => "One of [`PolicyParam::options`].",
-        List => "A comma-separated list.",
-        MultiChoice => "Any of [`PolicyParam::options`], comma-separated.",
-        Object => "A JSON object.",
+client_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PolicyParamKind => "How a policy parameter is edited and coerced." {
+        Text, Integer, Number, Boolean, Choice, List, MultiChoice, Object,
     }
 }
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PolicyParam => "One parameter of a factory policy." {
-        pub key: String => "The parameter name.",
-        pub kind: PolicyParamKind => "How it is edited.",
-        pub description: Option<String> => "The schema's description.",
-        pub default_value: String => "The schema default as form text (`true`, `a, b`, `{\"x\": 1}`); empty when none.",
-        pub options: Vec<String> => "The allowed values of a choice.",
-        pub required: bool => "The schema lists it as required.",
+        pub key: String, pub kind: PolicyParamKind, pub description: Option<String>,
+        pub default_value: String, pub options: Vec<String>, pub required: bool,
     }
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct PolicyRegistryEntry => "A built-in policy handler (`GET /v1/policy-registry`)." {
-        pub handler: String => "The handler path, which identifies it.",
-        pub name: String => "Display name.",
-        pub description: String => "What it does.",
-        pub is_factory: bool => "A factory takes parameters (`factory_params`); a callable takes none.",
-        pub params: Vec<PolicyParam> => "The parameters, by name.",
+        pub handler: String, pub name: String, pub description: String,
+        pub is_factory: bool, pub params: Vec<PolicyParam>,
     }
 }
 
@@ -83,10 +69,11 @@ fn string_options(value: Option<&Value>) -> Vec<String> {
 }
 
 fn param_from(key: &str, schema: &Value, required: &[String]) -> Result<PolicyParam, String> {
-    let object = as_object(schema, key)?;
-    let schema_type = opt_str(object, "type")?;
-    let choices = string_options(object.get("enum"));
-    let item_choices = opt_object(object, "items")?
+    let obj = Obj::of(schema, key)?;
+    let schema_type = obj.str("type")?;
+    let choices = string_options(obj.get("enum"));
+    let item_choices = obj
+        .obj("items")?
         .map(|items| string_options(items.get("enum")))
         .unwrap_or_default();
     let (kind, options) = match schema_type.as_deref() {
@@ -99,39 +86,31 @@ fn param_from(key: &str, schema: &Value, required: &[String]) -> Result<PolicyPa
         _ if !choices.is_empty() => (PolicyParamKind::Choice, choices),
         _ => (PolicyParamKind::Text, Vec::new()),
     };
-    Ok(PolicyParam {
-        key: key.to_owned(),
-        kind,
-        description: opt_str(object, "description")?,
-        default_value: default_text(object.get("default")),
-        options,
-        required: required.iter().any(|name| name == key),
-    })
+    decode_obj! { obj => PolicyParam {
+        key = key.to_owned(), = kind, description: str,
+        default_value = default_text(obj.get("default")), = options,
+        required = required.iter().any(|name| name == key),
+    }}
 }
 
 fn entry_from(value: &Value) -> Result<PolicyRegistryEntry, String> {
-    let object = as_object(value, "policy registry entry")?;
+    let obj = Obj::of(value, "policy registry entry")?;
     let mut params = Vec::new();
-    if let Some(schema) = opt_object(object, "params_schema")? {
-        let required: Vec<String> = string_options(schema.get("required"));
-        if let Some(properties) = opt_object(schema, "properties")? {
-            for (key, property) in properties {
+    if let Some(schema) = obj.obj("params_schema")? {
+        let required = string_options(schema.get("required"));
+        if let Some(properties) = schema.obj("properties")? {
+            for (key, property) in properties.0 {
                 params.push(param_from(key, property, &required)?);
             }
         }
     }
-    Ok(PolicyRegistryEntry {
-        handler: req_str(object, "handler")?,
-        name: req_str(object, "name")?,
-        description: opt_str(object, "description")?.unwrap_or_default(),
-        is_factory: opt_str(object, "kind")?.as_deref() == Some("factory"),
-        params,
-    })
+    decode_obj! { obj => PolicyRegistryEntry {
+        handler: req_str, name: req_str, description: str_or,
+        is_factory = obj.str("kind")?.as_deref() == Some("factory"), = params,
+    }}
 }
 
 /// The form's `values` as `factory_params`, by each parameter's kind.
-/// # Errors
-/// The first value that is not of its kind, as a sentence for the form.
 pub fn coerce_policy_params(
     params: &[PolicyParam],
     values: &BTreeMap<String, String>,
@@ -186,16 +165,12 @@ pub fn coerce_policy_params(
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The built-in policy handlers (`GET /v1/policy-registry`), in server order.
-    /// # Errors
-    /// The read errors; [`SessionError::MalformedResponse`].
     pub async fn policy_registry(&self) -> Result<Vec<PolicyRegistryEntry>, SessionError> {
         self.get_list("/v1/policy-registry", &[], "data", entry_from)
             .await
     }
 
     /// Adds `entry` as a server-wide default policy named `name` (`POST /v1/policies`), with the form's parameter `values` coerced by [`coerce_policy_params`].
-    /// # Errors
-    /// `Rejected` (400) before any request for an empty name or a value of the wrong kind; the write errors; `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn add_default_policy(
         &self,
         entry: &PolicyRegistryEntry,
@@ -206,26 +181,25 @@ impl<T: HttpTransport> ClientCore<T> {
         if name.is_empty() {
             return Err(bad_request("Name the policy."));
         }
-        let mut body = Map::new();
-        body.insert("name".into(), json!(name));
-        body.insert("type".into(), json!("python"));
-        body.insert("handler".into(), json!(entry.handler));
-        if entry.is_factory {
-            let params = coerce_policy_params(&entry.params, values).map_err(bad_request)?;
-            body.insert("factory_params".into(), Value::Object(params));
-        }
+        let factory_params = entry
+            .is_factory
+            .then(|| coerce_policy_params(&entry.params, values).map_err(bad_request))
+            .transpose()?
+            .map(Value::Object);
+        let body = json_map!(
+            "name" => name, "type" => "python", "handler" => entry.handler;
+            "factory_params" => factory_params,
+        );
         self.write_acked(
             "POST",
             "/v1/policies",
-            &Value::Object(body),
+            &body,
             super::server_admin::policy_from,
         )
         .await
     }
 
     /// Mints a single-use invite link for a new password account (`POST /auth/invite`, admins on accounts servers), on the connected server's address as the web rebases it.
-    /// # Errors
-    /// `NotConnected`; `Forbidden` for a non-admin; the write errors; `DeliveryUncertain` when the acknowledgement has no token.
     pub async fn invite_member(&self, is_admin: bool) -> Result<MemberInvite, SessionError> {
         let base = self
             .connected_server()
@@ -243,18 +217,14 @@ impl<T: HttpTransport> ClientCore<T> {
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct MemberInvite => "A minted invite (`POST /auth/invite`)." {
-        pub url: String => "The register link to send, on the connected server's address.",
-        pub expires_at: Option<i64> => "Expiry, Unix seconds.",
-        pub is_admin: bool => "The account it creates is an administrator.",
+        pub url: String, pub expires_at: Option<i64>, pub is_admin: bool,
     }
 }
 
 /// Decodes an invite reply, building the register link on `base_url`.
-/// # Errors
-/// A description of the first field with the wrong shape.
 pub fn invite_from(value: &Value, base_url: &str) -> Result<MemberInvite, String> {
-    let object = as_object(value, "invite")?;
-    let token = req_str(object, "token")?;
+    let obj = Obj::of(value, "invite")?;
+    let token = obj.req_str("token")?;
     if token.is_empty() {
         return Err("`token` is empty".to_owned());
     }
@@ -264,8 +234,8 @@ pub fn invite_from(value: &Value, base_url: &str) -> Result<MemberInvite, String
             "{}/register?invite={encoded}",
             base_url.trim_end_matches('/')
         ),
-        expires_at: object.get("expires_at").and_then(Value::as_i64),
-        is_admin: object
+        expires_at: obj.get("expires_at").and_then(Value::as_i64),
+        is_admin: obj
             .get("is_admin")
             .and_then(Value::as_bool)
             .unwrap_or(false),

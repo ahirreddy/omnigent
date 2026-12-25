@@ -7,22 +7,13 @@ use super::{
     ChatImageScope, WorkspaceError, WorkspaceOperation, WorkspacePath, WorkspaceRequest,
     WorkspaceResponse,
 };
-use crate::{ClientCore, http::HttpTransport};
+use crate::{ClientCore, http::HttpTransport, macros::table};
 
 const MAX_BYTES: usize = 10 * 1024 * 1024;
-const RASTER_TYPES: &[&str] = &[
-    "image/png",
-    "image/jpeg",
-    "image/gif",
-    "image/webp",
-    "image/bmp",
-    "image/avif",
-    "image/tiff",
-    "image/heic",
-    "image/heif",
-    "image/x-icon",
-    "image/vnd.microsoft.icon",
-];
+const RASTER_TYPES: &[&str] = &table! {
+    "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/avif",
+    "image/tiff", "image/heic", "image/heif", "image/x-icon", "image/vnd.microsoft.icon"
+};
 
 fn unavailable() -> WorkspaceError {
     WorkspaceError::Unavailable {

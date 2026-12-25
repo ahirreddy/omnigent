@@ -12,13 +12,9 @@ pub const RANDOM_VALUE_BYTES: usize = 32;
 /// The only challenge method the server accepts.
 pub const CODE_CHALLENGE_METHOD: &str = "S256";
 
-/// A PKCE code verifier and its S256 challenge.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PkcePair {
-    /// The secret verifier; sent only on the token exchange or ticket poll.
-    pub verifier: SecretString,
-    /// `base64url(sha256(verifier))`; safe to put in a URL.
-    pub challenge: String,
+crate::macros::pub_structs! {
+    /// A PKCE code verifier and its S256 challenge.
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PkcePair { pub verifier: SecretString, pub challenge: String }
 }
 
 impl PkcePair {

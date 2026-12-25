@@ -6,8 +6,11 @@ use omnigent_protocol::Page;
 use serde_json::Value;
 
 use super::events::MessageSent;
-use super::json::{as_object, opt_bool, opt_bool_or, opt_str, opt_str_non_empty, req_array};
-use super::requests::{host_path, invalid_identifier, malformed, page_query, validate_identifier};
+use super::json::Obj;
+use super::requests::{
+    decode_list_field, host_path, invalid_identifier, malformed, malformed_detail, page_query,
+    validate_identifier, validate_ids,
+};
 use super::sessions::decode_snapshot;
 use super::{ClientCore, ClientEvent, SessionError, lock};
 use crate::attachments::policy::is_identifier;
@@ -20,16 +23,12 @@ use crate::creation::{
     merge_user_agents, parent_directory, sandbox_creation_body,
 };
 use crate::http::{HttpHeader, HttpTransport};
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::pub_structs;
 use crate::reconcile::UNTITLED_SESSION;
 use crate::sandbox::{SandboxModelPreview, SandboxModelStatus};
 
-fn model_rows(
-    path: &str,
-    object: &serde_json::Map<String, Value>,
-    by_value: bool,
-) -> Result<Vec<ModelChoice>, SessionError> {
-    let models = req_array(object, "models").map_err(malformed(path))?;
+fn model_rows(path: &str, obj: Obj<'_>, by_value: bool) -> Result<Vec<ModelChoice>, SessionError> {
+    let models = obj.req_arr("models").map_err(malformed(path))?;
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
     for model in models {
@@ -52,8 +51,7 @@ fn dedup_hosts(rows: &[Value]) -> Result<Vec<CreationHost>, SessionError> {
     let mut seen = BTreeSet::new();
     let mut hosts = Vec::with_capacity(rows.len());
     for row in rows {
-        let host = CreationHost::from_value(row)
-            .map_err(|detail| SessionError::MalformedResponse { detail })?;
+        let host = CreationHost::from_value(row).map_err(malformed_detail)?;
         if !host.host_id.is_empty() && seen.insert(host.host_id.clone()) {
             hosts.push(host);
         }
@@ -61,7 +59,7 @@ fn dedup_hosts(rows: &[Value]) -> Result<Vec<CreationHost>, SessionError> {
     Ok(hosts)
 }
 
-fn validate_project_and_title<'a>(
+pub(super) fn validate_project_and_title<'a>(
     project_id: Option<&str>,
     title: &'a str,
 ) -> Result<&'a str, SessionError> {
@@ -79,22 +77,18 @@ fn validate_project_and_title<'a>(
 }
 
 const CATALOG_PAGE_LIMIT: u32 = 1000;
-
 const USER_AGENT_LIMIT: usize = 50;
-
 const USER_AGENT_PAGES: usize = 5;
 
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq)] pub enum FirstMessage => "How the first message of a newly created session went." {
-        Sent(MessageSent) => "Sent.",
-        Failed(SessionError) => "Not sent, or its outcome is unknown.",
+client_enums! {
+    #[derive(Debug, Clone, PartialEq)] pub enum FirstMessage => "Outcome of a newly created session's first message." {
+        Sent(MessageSent), Failed(SessionError),
     }
 }
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq)] pub struct CreatedSession => "A created session and its first message." {
-        pub receipt: CreationReceipt => "The creation acknowledgement.",
-        pub first_message: FirstMessage => "The first message's outcome.",
+        pub receipt: CreationReceipt, pub first_message: FirstMessage,
     }
 }
 
@@ -106,13 +100,14 @@ pub(crate) struct RawPage {
 
 pub(crate) fn raw_page(value: &Value, context: &str) -> Result<RawPage, SessionError> {
     let bad = malformed(context);
-    let object = as_object(value, "page").map_err(&bad)?;
+    let obj = Obj::of(value, "page").map_err(&bad)?;
     Ok(RawPage {
-        data: req_array(object, "data").map_err(&bad)?.clone(),
-        has_more: opt_bool(object, "has_more")
+        data: obj.req_arr("data").map_err(&bad)?.clone(),
+        has_more: obj
+            .opt_bool("has_more")
             .map_err(&bad)?
             .ok_or_else(|| bad("`has_more` is missing".into()))?,
-        last_id: opt_str(object, "last_id").map_err(&bad)?,
+        last_id: obj.str("last_id").map_err(&bad)?,
     })
 }
 
@@ -195,15 +190,14 @@ impl<T: HttpTransport> ClientCore<T> {
             .await?;
         // The new-session composer stages files before a session exists.
         self.record_attachment_policy(&value);
-        CreationCapabilities::from_value(&value)
-            .map_err(|detail| SessionError::MalformedResponse { detail })
+        CreationCapabilities::from_value(&value).map_err(malformed_detail)
     }
 
     pub(crate) async fn host_rows(&self) -> Result<Vec<Value>, SessionError> {
         let value = self.get_json("/v1/hosts", &[]).await?;
-        let object = as_object(&value, "/v1/hosts")
-            .map_err(|detail| SessionError::MalformedResponse { detail })?;
-        Ok(req_array(object, "hosts")
+        let obj = Obj::of(&value, "/v1/hosts").map_err(malformed_detail)?;
+        Ok(obj
+            .req_arr("hosts")
             .map_err(malformed("/v1/hosts"))?
             .clone())
     }
@@ -221,12 +215,11 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The server's hosts, de-duplicated by id (the sidebar's environment line).
-    /// # Errors
-    /// The read errors and [`SessionError::MalformedResponse`].
     pub async fn hosts(&self) -> Result<Vec<CreationHost>, SessionError> {
-        let result = self.host_rows().await.and_then(|rows| dedup_hosts(&rows));
-        self.dispatch();
-        result
+        dispatch!(
+            self,
+            self.host_rows().await.and_then(|rows| dedup_hosts(&rows))
+        )
     }
 
     pub(crate) async fn host_model_options(
@@ -235,8 +228,7 @@ impl<T: HttpTransport> ClientCore<T> {
         harness: &str,
         by_value: bool,
     ) -> Result<Vec<ModelChoice>, SessionError> {
-        validate_identifier(host_id)?;
-        validate_identifier(harness)?;
+        validate_ids(&[host_id, harness])?;
         let path = format!("/v1/hosts/{host_id}/harnesses/{harness}/model-options");
         self.model_options(&path, &[], by_value).await
     }
@@ -248,13 +240,11 @@ impl<T: HttpTransport> ClientCore<T> {
         by_value: bool,
     ) -> Result<Vec<ModelChoice>, SessionError> {
         let value = self.get_json(path, query).await?;
-        let object = as_object(&value, "model options").map_err(malformed(path))?;
-        model_rows(path, object, by_value)
+        let obj = Obj::of(&value, "model options").map_err(malformed(path))?;
+        model_rows(path, obj, by_value)
     }
 
     /// What a new sandbox of `provider` offers `harness` for `agent_id` (whose own provider settings win), before one is provisioned: the web's `useSandboxModelOptions`.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`], [`SessionError::MalformedResponse`] and the read errors.
     pub async fn sandbox_model_preview(
         &self,
         provider: &str,
@@ -262,47 +252,38 @@ impl<T: HttpTransport> ClientCore<T> {
         agent_id: &str,
     ) -> Result<SandboxModelPreview, SessionError> {
         dispatched!(self, {
-            validate_identifier(provider)?;
-            validate_identifier(harness)?;
-            validate_identifier(agent_id)?;
+            validate_ids(&[provider, harness, agent_id])?;
             let path =
                 format!("/v1/sandbox-providers/{provider}/harnesses/{harness}/model-options");
             let value = self
                 .get_json(&path, &[("agent_id", agent_id.to_owned())])
                 .await?;
             let bad = malformed(&path);
-            let object = as_object(&value, "model options").map_err(&bad)?;
-            let models = model_rows(&path, object, true)?;
-            let wire = opt_str(object, "status").map_err(&bad)?;
+            let obj = Obj::of(&value, "model options").map_err(&bad)?;
+            let models = model_rows(&path, obj, true)?;
+            let wire = obj.str("status").map_err(&bad)?;
             let status = SandboxModelStatus::from_wire(wire.as_deref(), !models.is_empty());
-            let configured = opt_bool_or(object, "configured", false).map_err(&bad)?;
-            let error = opt_str(object, "error")
+            let error = obj
+                .trimmed("error")
                 .map_err(&bad)?
-                .map(|error| error.trim().to_owned())
-                .filter(|error| !error.is_empty());
-            let configuration_revision =
-                opt_str_non_empty(object, "configuration_revision").map_err(&bad)?;
+                .map(|s| s.trim().to_owned());
             Ok(SandboxModelPreview {
                 models: if status == SandboxModelStatus::Ready {
                     models
                 } else {
                     Vec::new()
                 },
-                configured,
+                configured: obj.bool("configured").map_err(&bad)?,
                 status,
                 error,
-                configuration_revision,
+                configuration_revision: obj.non_empty("configuration_revision").map_err(&bad)?,
             })
         })
     }
 
     /// The hosts and agents a session can be created with, de-duplicated by id.
-    /// # Errors
-    /// The read errors, [`SessionError::MalformedResponse`] and [`SessionError::InvalidPagination`].
     pub async fn creation_catalog(&self) -> Result<CreationCatalog, SessionError> {
-        let result = self.catalog().await;
-        self.dispatch();
-        result
+        dispatch!(self, self.catalog().await)
     }
 
     pub(crate) async fn catalog(&self) -> Result<CreationCatalog, SessionError> {
@@ -312,7 +293,7 @@ impl<T: HttpTransport> ClientCore<T> {
             rows.iter()
                 .map(CreationAgent::from_value)
                 .collect::<Result<Vec<_>, String>>()
-                .map_err(|detail| SessionError::MalformedResponse { detail })
+                .map_err(malformed_detail)
         };
         let mut seen_agents = BTreeSet::new();
         let mut agents: Vec<CreationAgent> = decode(self.agent_rows().await?)?
@@ -334,8 +315,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Directories on `host_id` to offer as workspaces (other absolute paths may be typed).
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request; the read errors; [`SessionError::InvalidPagination`] for a cursor that does not advance.
     pub async fn creation_workspaces(
         &self,
         host_id: &str,
@@ -348,8 +327,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The directories in `directory` on `host_id` (the host's home when `None`), for the folder browser, with the listed path and its parent.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request, also for a path that is not absolute or cannot be sent; the read errors; [`SessionError::InvalidPagination`].
     pub async fn host_directory(
         &self,
         host_id: &str,
@@ -377,17 +354,14 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Verifies a directory without walking every page.
-    /// # Errors
-    /// The same path and listing errors as [`Self::host_directory`].
     pub async fn probe_host_directory(
         &self,
         host_id: &str,
         directory: Option<&str>,
     ) -> Result<Option<String>, SessionError> {
         let route = filesystem_route(host_id, directory)?;
-        let result = self.get_json(&route, &page_query(None, 1)?).await;
-        self.dispatch();
-        let page = raw_page(&result?, &route)?;
+        let value = dispatch!(self, self.get_json(&route, &page_query(None, 1)?).await)?;
+        let page = raw_page(&value, &route)?;
         Ok(directory.map(str::to_owned).or_else(|| {
             page.data
                 .first()?
@@ -398,8 +372,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The git worktrees of the repository at `path` on `host_id`, main first; empty when `path` is not in a git repository (the server's 400).
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request; the other read errors.
     pub async fn host_worktrees(
         &self,
         host_id: &str,
@@ -414,20 +386,11 @@ impl<T: HttpTransport> ClientCore<T> {
                 Err(SessionError::HttpStatus { status: 400 }) => return Ok(Vec::new()),
                 other => other?,
             };
-            let page = as_object(&value, "worktrees")
-                .map_err(|detail| SessionError::MalformedResponse { detail })?;
-            req_array(page, "data")
-                .map_err(malformed(&route))?
-                .iter()
-                .map(HostWorktree::from_value)
-                .collect::<Result<Vec<_>, String>>()
-                .map_err(|detail| SessionError::MalformedResponse { detail })
+            decode_list_field(&value, &route, "data", HostWorktree::from_value)
         })
     }
 
     /// The files and folders in the absolute `directory` on `host_id`, for the new-session `@` menu before a session exists.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request, also for a path that is not absolute or cannot be sent; the read errors; [`SessionError::InvalidPagination`].
     pub async fn host_entries(
         &self,
         host_id: &str,
@@ -470,14 +433,14 @@ impl<T: HttpTransport> ClientCore<T> {
         loop {
             let query = page_query(after.as_deref(), CATALOG_PAGE_LIMIT)?;
             let value = self.get_json(path, &query).await?;
-            let object = as_object(&value, "filesystem page").map_err(&bad)?;
-            let entries = req_array(object, "data").map_err(&bad)?;
+            let obj = Obj::of(&value, "filesystem page").map_err(&bad)?;
+            let entries = obj.req_arr("data").map_err(&bad)?;
             let mut last_path = None;
             for entry in entries {
-                let entry = as_object(entry, "filesystem entry").map_err(&bad)?;
-                let name = opt_str(entry, "name").map_err(&bad)?.unwrap_or_default();
-                let entry_path = opt_str(entry, "path").map_err(&bad)?.unwrap_or_default();
-                let kind = opt_str(entry, "type").map_err(&bad)?;
+                let entry = Obj::of(entry, "filesystem entry").map_err(&bad)?;
+                let name = entry.str_or("name").map_err(&bad)?;
+                let entry_path = entry.str_or("path").map_err(&bad)?;
+                let kind = entry.str("type").map_err(&bad)?;
                 if first_entry.is_none() && entry_path.starts_with('/') {
                     first_entry = Some(entry_path.clone());
                 }
@@ -490,7 +453,8 @@ impl<T: HttpTransport> ClientCore<T> {
                 }
                 last_path = Some(entry_path);
             }
-            let has_more = opt_bool(object, "has_more")
+            let has_more = obj
+                .opt_bool("has_more")
                 .map_err(&bad)?
                 .ok_or_else(|| bad("`has_more` is missing".into()))?;
             if !has_more {
@@ -506,8 +470,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The models the host advertises for `agent_id`'s harness; empty for harnesses without a preview.
-    /// # Errors
-    /// [`SessionError::Creation`] when the agent cannot be created on the host, and the read errors.
     pub async fn creation_models(
         &self,
         agent_id: &str,
@@ -526,16 +488,13 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The models `agent_id` can run on a new sandbox of `provider`, from the server's preview for that provider: no host exists yet to ask.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`]; [`SessionError::Creation`] for an agent the catalog does not have; the read errors.
     pub async fn sandbox_creation_models(
         &self,
         agent_id: &str,
         provider: &str,
     ) -> Result<Vec<ModelChoice>, SessionError> {
         dispatched!(self, {
-            validate_identifier(agent_id)?;
-            validate_identifier(provider)?;
+            validate_ids(&[agent_id, provider])?;
             let catalog = self.catalog().await?;
             let agent = catalog
                 .agent(agent_id)
@@ -565,35 +524,25 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Creates an external-host session for `selection`, re-validating readiness and the model against a fresh catalog first.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`]; [`SessionError::Creation`] with [`CreationError::Unavailable`] (nothing sent), [`CreationError::Rejected`] or [`CreationError::Uncertain`]; [`SessionError::Unauthorized`] (the connection ends); the catalog read errors.
     pub async fn create_session(
         &self,
         selection: &CreationSelection,
         title: &str,
     ) -> Result<CreationReceipt, SessionError> {
-        let result = self.create(selection, title, None).await;
-        self.dispatch();
-        result
+        dispatch!(self, self.create(selection, title, None).await)
     }
 
     /// Creates a session whose first message, `text`, the caller sends next (with attachments uploaded to it in between).
-    /// # Errors
-    /// As [`Self::create_session`].
     pub async fn create_session_for_message(
         &self,
         selection: &CreationSelection,
         title: &str,
         text: &str,
     ) -> Result<CreationReceipt, SessionError> {
-        let result = self.create(selection, title, Some(text)).await;
-        self.dispatch();
-        result
+        dispatch!(self, self.create(selection, title, Some(text)).await)
     }
 
     /// Creates a session, then sends `text` to it.
-    /// # Errors
-    /// As [`Self::create_session`].
     pub async fn create_session_and_send(
         &self,
         selection: &CreationSelection,
@@ -615,17 +564,13 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Sends the first message of a session this client just created, with the attachments staged and uploaded to it, without waiting for its live stream (as [`Self::create_session_and_send`] does).
-    /// # Errors
-    /// As [`Self::send_message`] without `StreamNotReady`.
     pub async fn send_first_message(
         &self,
         session_id: &str,
         text: &str,
     ) -> Result<MessageSent, SessionError> {
         self.title_from_first_message(session_id, text);
-        let result = self.send(session_id, text, false).await;
-        self.dispatch();
-        result
+        dispatch!(self, self.send(session_id, text, false).await)
     }
 
     fn title_from_first_message(&self, session_id: &str, text: &str) {
@@ -660,8 +605,7 @@ impl<T: HttpTransport> ClientCore<T> {
         title: &str,
         first_message: Option<&str>,
     ) -> Result<CreationReceipt, SessionError> {
-        validate_identifier(&selection.host_id)?;
-        validate_identifier(&selection.agent_id)?;
+        validate_ids(&[&selection.host_id, &selection.agent_id])?;
         let name = validate_project_and_title(selection.project_id.as_deref(), title)?;
         let catalog = self.catalog().await?;
         if let Some(reason) = catalog.unavailable_reason(&selection.agent_id, &selection.host_id) {
@@ -682,8 +626,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Creates a session for `selection`'s agent, effort and approval mode on a new sandbox the server provisions (`host_type: "managed"`) as `target` describes.
-    /// # Errors
-    /// As [`Self::create_session`]; [`CreationError::Unavailable`] for a provider the server does not offer or repositories it would refuse.
     pub async fn create_sandbox_session(
         &self,
         selection: &CreationSelection,
@@ -810,14 +752,10 @@ impl<T: HttpTransport> ClientCore<T> {
                     reason: error_text(&response.body),
                 });
             }
-            status @ (400 | 415 | 422) => {
-                return Err(CreationError::Rejected {
-                    status,
-                    message: refusals.message(&response.body, status),
-                }
-                .into());
-            }
-            status @ (403 | 409) if refusals != Refusals::Ordinary => {
+            status
+                if matches!(status, 400 | 415 | 422)
+                    || (matches!(status, 403 | 409) && refusals != Refusals::Ordinary) =>
+            {
                 return Err(CreationError::Rejected {
                     status,
                     message: refusals.message(&response.body, status),
@@ -838,22 +776,7 @@ impl<T: HttpTransport> ClientCore<T> {
             })
             .filter(|id| is_identifier(id))
             .ok_or(CreationError::Uncertain)?;
-        let summary = decode_snapshot(&response.body).ok().and_then(|decoded| {
-            let epoch = state.metadata_epoch(&id);
-            state.accept_projection(&decoded.projection, epoch).ok()
-        });
-        if let Some(summary) = &summary {
-            state.events.push(ClientEvent::SessionsChanged {
-                sessions: vec![summary.clone()],
-            });
-        }
-        state.events.push(ClientEvent::InventoryInvalidated);
-        state.awaiting_first_message.insert(id.clone());
-        state.unlisted_creations.insert(id.clone());
-        Ok(CreationReceipt {
-            session_id: id,
-            summary,
-        })
+        Ok(state.record_created_session(id, decode_snapshot(&response.body).ok(), true))
     }
 }
 

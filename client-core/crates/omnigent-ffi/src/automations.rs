@@ -115,28 +115,30 @@ ffi_records! {
     pub struct WorkflowSkills { runs: bool, saves: bool }
 }
 
-struct_from!(core::RunPullRequests => RunPullRequests {
-    same: [run_id],
-    pre(r): { summary: core::run_pull_requests_summary(&r.pull_requests) },
-    set(r): {
-        pull_requests: r.pull_requests.into_iter().map(|pr| RunPullRequest {
-            status_label: pr.status.label().to_owned(),
-            status: pr.status, url: pr.url, repository: pr.repository,
-            number: pr.number, title: pr.title, created_by_run: pr.created_by_run,
-        }).collect(),
-    },
-});
-struct_from!(core::AutomationRun => AutomationRun {
-    same: [
-        id, status, started_at, duration, session_id, failure_stage, failure_reason,
-        unread, session_cost, needs_approval, error_detail, session_running,
-    ],
-    pre(r): { in_flight_label: r.status.in_flight_label().map(str::to_owned) },
-});
-struct_from!(ScheduleLimits => rules::ScheduleLimits {
-    same: [subhour_supported, new_sandbox_subhour_supported],
-    set(l): { opens_new_sandbox: !l.continues_session && !l.on_connected_host },
-});
+struct_from! {
+    core::RunPullRequests => RunPullRequests {
+        same: [run_id],
+        pre(r): { summary: core::run_pull_requests_summary(&r.pull_requests) },
+        set(r): {
+            pull_requests: r.pull_requests.into_iter().map(|pr| RunPullRequest {
+                status_label: pr.status.label().to_owned(),
+                status: pr.status, url: pr.url, repository: pr.repository,
+                number: pr.number, title: pr.title, created_by_run: pr.created_by_run,
+            }).collect(),
+        },
+    };
+    core::AutomationRun => AutomationRun {
+        same: [
+            id, status, started_at, duration, session_id, failure_stage, failure_reason,
+            unread, session_cost, needs_approval, error_detail, session_running,
+        ],
+        pre(r): { in_flight_label: r.status.in_flight_label().map(str::to_owned) },
+    };
+    ScheduleLimits => rules::ScheduleLimits {
+        same: [subhour_supported, new_sandbox_subhour_supported],
+        set(l): { opens_new_sandbox: !l.continues_session && !l.on_connected_host },
+    };
+}
 
 fn trigger_event_record(source: TriggerSource, e: &triggers_core::TriggerEvent) -> TriggerEvent {
     let scope = triggers_core::trigger_scope(source, e.id);
@@ -241,9 +243,6 @@ session_methods! {
     fwd delete_source_automation(id: String = r) -> ();
     fwd report_automation_timezone(timezone: String = r) -> ();
     fwd automation_run_steps(id: String = r) -> Vec<AutomationRunSteps>;
-}
-
-session_methods! {
     fwd workflows(after: Option<String> = d) -> WorkflowPage;
     fwd shared_workflows(after: Option<String> = d) -> WorkflowPage;
     fwd workflow(id: String = r) -> WorkflowDetail;
@@ -291,9 +290,8 @@ session_methods! {
         this.sessions().clone_automation(&automation).await.map_err(|error| {
             let message = core::automation_clone_failure(&error);
             match CoreError::from(error) {
-                CoreError::Session { kind, detail, requires_sign_in, delivery_uncertain, .. } => {
-                    CoreError::Session { kind, message, detail, requires_sign_in, delivery_uncertain }
-                }
+                CoreError::Session { kind, detail, requires_sign_in, delivery_uncertain, .. } =>
+                    CoreError::Session { kind, message, detail, requires_sign_in, delivery_uncertain },
                 other => other,
             }
         });

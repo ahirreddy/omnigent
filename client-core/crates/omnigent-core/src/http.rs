@@ -5,10 +5,9 @@ use std::fmt;
 use std::future::Future;
 
 pub_structs! {
-    #[derive(Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HttpHeader => "One HTTP header. Names compare case-insensitively." {
-        pub name: String => "Header name as sent or received.",
-        pub value: String => "Header value.",
-    }
+    #[derive(Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HttpHeader { pub name: String, pub value: String }
+    #[derive(Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HttpRequest { pub method: String, pub url: String, pub headers: Vec<HttpHeader>, pub body: Option<Vec<u8>> }
+    #[derive(Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HttpResponse { pub status: u16, pub headers: Vec<HttpHeader>, pub body: Vec<u8> }
 }
 
 impl HttpHeader {
@@ -18,20 +17,6 @@ impl HttpHeader {
             name: name.into(),
             value: value.into(),
         }
-    }
-}
-
-pub_structs! {
-    #[derive(Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HttpRequest => "A request the core asks the host to send." {
-        pub method: String => "HTTP method, upper case.",
-        pub url: String => "Absolute URL.",
-        pub headers: Vec<HttpHeader> => "Headers to send, in order.",
-        pub body: Option<Vec<u8>> => "Request body, if any.",
-    }
-    #[derive(Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct HttpResponse => "The final response to an [`HttpRequest`], whatever its status." {
-        pub status: u16 => "HTTP status code.",
-        pub headers: Vec<HttpHeader> => "Response headers, in order.",
-        pub body: Vec<u8> => "Response body.",
     }
 }
 
@@ -46,13 +31,7 @@ impl HttpResponse {
     }
 }
 
-const SENSITIVE_HEADERS: [&str; 5] = [
-    "authorization",
-    "cookie",
-    "set-cookie",
-    "proxy-authorization",
-    "x-omnigent-code-verifier",
-];
+const SENSITIVE_HEADERS: [&str; 5] = crate::macros::table! { "authorization", "cookie", "set-cookie", "proxy-authorization", "x-omnigent-code-verifier" };
 
 fn header_display_value(header: &HttpHeader) -> &str {
     if SENSITIVE_HEADERS
@@ -129,12 +108,12 @@ impl fmt::Debug for HttpResponse {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Error))] pub enum TransportError => "Why the host could not produce an HTTP response." {
-        Offline { message: String => "Host-provided detail." } => "No connection to the server was made, so nothing was sent: no network path, or the server refused the connection or could not be found.",
-        Timeout { message: String => "Host-provided detail." } => "The request did not finish in time.",
-        Cancelled => "The request was cancelled.",
-        Tls { message: String => "Host-provided detail." } => "TLS negotiation or certificate validation failed.",
-        Other { message: String => "Host-provided detail." } => "Any other transport failure.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)] #[cfg_attr(feature = "uniffi", derive(uniffi::Error))] pub enum TransportError {
+        #[error("offline: {message}")] Offline { message: String },
+        #[error("timed out: {message}")] Timeout { message: String },
+        #[error("request cancelled")] Cancelled,
+        #[error("TLS error: {message}")] Tls { message: String },
+        #[error("{message}")] Other { message: String },
     }
 }
 
@@ -145,20 +124,6 @@ impl TransportError {
         matches!(self, Self::Offline { .. })
     }
 }
-
-impl fmt::Display for TransportError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Offline { message } => write!(f, "offline: {message}"),
-            Self::Timeout { message } => write!(f, "timed out: {message}"),
-            Self::Cancelled => f.write_str("request cancelled"),
-            Self::Tls { message } => write!(f, "TLS error: {message}"),
-            Self::Other { message } => f.write_str(message),
-        }
-    }
-}
-
-impl std::error::Error for TransportError {}
 
 #[cfg(feature = "uniffi")]
 impl From<uniffi::UnexpectedUniFFICallbackError> for TransportError {

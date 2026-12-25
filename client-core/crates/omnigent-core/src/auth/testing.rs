@@ -1,31 +1,22 @@
-//! Test doubles for the auth host traits: deterministic entropy, an in-memory secure store, and a
-//! scripted HTTP transport. Shared with `auth::databricks` tests.
+//! Test doubles for auth host traits; shared with `auth::databricks` tests.
 
-#![allow(
-    clippy::redundant_pub_crate,
-    reason = "test-only helpers; `pub` would trip rustc's unreachable_pub instead"
-)]
-#![allow(
-    clippy::future_not_send,
-    reason = "test executors are single-threaded; the doubles are deliberately !Send"
-)]
+#![allow(clippy::redundant_pub_crate, reason = "test-only helpers")]
+#![allow(clippy::future_not_send, reason = "single-threaded test executors")]
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
-use std::future::{Future, ready};
+use std::future::{Future, poll_fn, ready};
+use std::pin::Pin;
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
 
 use super::{EntropyError, EntropySource, SecureStore, SecureStoreError, SecureStoreKey};
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport, TransportError};
 
-/// The classifier's workspace domain, for tests that need a Databricks host: build one as
-/// `format!("https://example.{WORKSPACE_DOMAIN}")` instead of spelling a hostname.
 pub(crate) const WORKSPACE_DOMAIN: &str = super::mode::WORKSPACE_DOMAINS[0];
-/// The classifier's Azure workspace domain.
 pub(crate) const AZURE_WORKSPACE_DOMAIN: &str = super::mode::WORKSPACE_DOMAINS[1];
-/// The classifier's Databricks Apps domain.
 pub(crate) const APPS_DOMAIN: &str = super::mode::APPS_DOMAIN;
 
-/// Entropy that returns predictable bytes.
 #[derive(Debug)]
 pub(crate) struct FixedEntropy {
     mode: EntropyMode,
@@ -40,28 +31,20 @@ enum EntropyMode {
 }
 
 impl FixedEntropy {
-    /// Each call returns bytes `n, n+1, ...` starting where the last call stopped.
+    const fn with(mode: EntropyMode) -> Self {
+        Self {
+            mode,
+            counter: Cell::new(0),
+        }
+    }
     pub(crate) const fn counting() -> Self {
-        Self {
-            mode: EntropyMode::Counting,
-            counter: Cell::new(0),
-        }
+        Self::with(EntropyMode::Counting)
     }
-
-    /// Always returns `len` bytes no matter how many were asked for.
     pub(crate) const fn short(len: usize) -> Self {
-        Self {
-            mode: EntropyMode::Short(len),
-            counter: Cell::new(0),
-        }
+        Self::with(EntropyMode::Short(len))
     }
-
-    /// Always fails.
     pub(crate) const fn failing() -> Self {
-        Self {
-            mode: EntropyMode::Failing,
-            counter: Cell::new(0),
-        }
+        Self::with(EntropyMode::Failing)
     }
 }
 
@@ -78,21 +61,16 @@ impl EntropySource for FixedEntropy {
         };
         Ok((0..len)
             .map(|_| {
-                let value = self.counter.get();
-                self.counter.set(value.wrapping_add(1));
-                value
+                let v = self.counter.get();
+                self.counter.set(v.wrapping_add(1));
+                v
             })
             .collect())
     }
 }
 
-/// An in-memory [`SecureStore`] that can be told to fail.
-#[derive(Debug, Default)]
-pub(crate) struct MemoryStore {
-    pub(crate) items: RefCell<BTreeMap<(String, String), Vec<u8>>>,
-    pub(crate) fail_get: Cell<bool>,
-    pub(crate) fail_set: Cell<bool>,
-    pub(crate) fail_delete: Cell<bool>,
+crate::macros::pub_structs! {
+    #[derive(Debug, Default)] pub(crate) struct MemoryStore { pub(crate) items: RefCell<BTreeMap<(String, String), Vec<u8>>>, pub(crate) fail_get: Cell<bool>, pub(crate) fail_set: Cell<bool>, pub(crate) fail_delete: Cell<bool> }
 }
 
 impl MemoryStore {
@@ -101,14 +79,12 @@ impl MemoryStore {
             .borrow_mut()
             .insert((key.namespace.clone(), key.account.clone()), value.to_vec());
     }
-
     pub(crate) fn value(&self, key: &SecureStoreKey) -> Option<Vec<u8>> {
         self.items
             .borrow()
             .get(&(key.namespace.clone(), key.account.clone()))
             .cloned()
     }
-
     fn failure(op: &str) -> SecureStoreError {
         SecureStoreError::Other {
             message: format!("{op} failed (-25308)"),
@@ -127,7 +103,6 @@ impl SecureStore for MemoryStore {
             Ok(self.value(&key))
         })
     }
-
     fn set(
         &self,
         key: SecureStoreKey,
@@ -140,7 +115,6 @@ impl SecureStore for MemoryStore {
             Ok(())
         })
     }
-
     fn delete(&self, key: SecureStoreKey) -> impl Future<Output = Result<(), SecureStoreError>> {
         ready(if self.fail_delete.get() {
             Err(Self::failure("delete"))
@@ -153,7 +127,6 @@ impl SecureStore for MemoryStore {
     }
 }
 
-/// A transport that answers from a queue of scripted replies and records every request.
 #[derive(Debug, Default)]
 pub(crate) struct ScriptedTransport {
     replies: RefCell<VecDeque<Result<HttpResponse, TransportError>>>,
@@ -164,31 +137,19 @@ impl ScriptedTransport {
     pub(crate) fn new() -> Self {
         Self::default()
     }
-
-    /// Queues a reply.
     pub(crate) fn push(&self, reply: Result<HttpResponse, TransportError>) -> &Self {
         self.replies.borrow_mut().push_back(reply);
         self
     }
-
-    /// Queues a JSON reply.
     pub(crate) fn json(&self, status: u16, body: &str) -> &Self {
         self.push(Ok(response(status, "application/json", body)))
     }
-
-    /// Queues a transport failure.
     pub(crate) fn fail(&self, error: TransportError) -> &Self {
         self.push(Err(error))
     }
-
-    /// Takes the recorded requests.
     pub(crate) fn take(&self) -> Vec<HttpRequest> {
         self.requests.take()
     }
-}
-
-impl ScriptedTransport {
-    /// Records `request` and pops the next scripted reply.
     pub(crate) fn next_reply(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
         let summary = format!("{} {}", request.method, request.url);
         self.requests.borrow_mut().push(request);
@@ -209,19 +170,17 @@ impl HttpTransport for ScriptedTransport {
     }
 }
 
-/// A [`ScriptedTransport`] whose replies to URLs containing `gated` wait until [`Gate::open`].
 #[derive(Debug)]
 pub(crate) struct GatedTransport {
     pub(crate) inner: ScriptedTransport,
-    pub(crate) gate: std::rc::Rc<Gate>,
+    pub(crate) gate: Rc<Gate>,
     gated: String,
 }
 
-/// A one-shot latch that wakes every waiting reply.
 #[derive(Debug, Default)]
 pub(crate) struct Gate {
     open: Cell<bool>,
-    wakers: RefCell<Vec<std::task::Waker>>,
+    wakers: RefCell<Vec<Waker>>,
 }
 
 impl Gate {
@@ -237,29 +196,25 @@ impl GatedTransport {
     pub(crate) fn new(gated: &str) -> Self {
         Self {
             inner: ScriptedTransport::new(),
-            gate: std::rc::Rc::default(),
+            gate: Rc::default(),
             gated: gated.to_owned(),
         }
     }
 }
 
 struct GatedReply {
-    gate: std::rc::Rc<Gate>,
+    gate: Rc<Gate>,
     reply: Option<Result<HttpResponse, TransportError>>,
 }
 
 impl Future for GatedReply {
     type Output = Result<HttpResponse, TransportError>;
-
-    fn poll(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Self::Output> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.gate.open.get() {
             self.gate.wakers.borrow_mut().push(cx.waker().clone());
-            return std::task::Poll::Pending;
+            return Poll::Pending;
         }
-        std::task::Poll::Ready(self.reply.take().unwrap_or_else(|| {
+        Poll::Ready(self.reply.take().unwrap_or_else(|| {
             Err(TransportError::Other {
                 message: "polled after completion".into(),
             })
@@ -272,23 +227,21 @@ impl HttpTransport for GatedTransport {
         &self,
         request: HttpRequest,
     ) -> impl Future<Output = Result<HttpResponse, TransportError>> {
-        let gated = request.url.contains(&self.gated);
-        let reply = self.inner.next_reply(request);
+        let gate = if request.url.contains(&self.gated) {
+            Rc::clone(&self.gate)
+        } else {
+            Rc::new(Gate {
+                open: Cell::new(true),
+                wakers: RefCell::default(),
+            })
+        };
         GatedReply {
-            gate: if gated {
-                std::rc::Rc::clone(&self.gate)
-            } else {
-                std::rc::Rc::new(Gate {
-                    open: Cell::new(true),
-                    wakers: RefCell::default(),
-                })
-            },
-            reply: Some(reply),
+            gate,
+            reply: Some(self.inner.next_reply(request)),
         }
     }
 }
 
-/// A response with one `Content-Type` header.
 pub(crate) fn response(status: u16, content_type: &str, body: &str) -> HttpResponse {
     HttpResponse {
         status,
@@ -297,12 +250,10 @@ pub(crate) fn response(status: u16, content_type: &str, body: &str) -> HttpRespo
     }
 }
 
-/// The body of `request` as UTF-8.
 pub(crate) fn body_text(request: &HttpRequest) -> String {
     String::from_utf8(request.body.clone().unwrap_or_default()).unwrap_or_default()
 }
 
-/// The first header named `name`, case-insensitively.
 pub(crate) fn header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str> {
     request
         .headers
@@ -311,47 +262,33 @@ pub(crate) fn header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str
         .map(|h| h.value.as_str())
 }
 
-/// Polls `a` and `b` (in that order) until both finish, like `futures::join!` (whose macro needs
-/// a feature the workspace does not enable).
 pub(crate) async fn join2<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
-    let mut a = Box::pin(a);
-    let mut b = Box::pin(b);
-    let mut a_out = None;
-    let mut b_out = None;
-    std::future::poll_fn(|cx| {
+    let (mut a, mut b, mut a_out, mut b_out) = (Box::pin(a), Box::pin(b), None, None);
+    poll_fn(|cx| {
         if a_out.is_none()
-            && let std::task::Poll::Ready(value) = a.as_mut().poll(cx)
+            && let Poll::Ready(v) = a.as_mut().poll(cx)
         {
-            a_out = Some(value);
+            a_out = Some(v);
         }
         if b_out.is_none()
-            && let std::task::Poll::Ready(value) = b.as_mut().poll(cx)
+            && let Poll::Ready(v) = b.as_mut().poll(cx)
         {
-            b_out = Some(value);
+            b_out = Some(v);
         }
         if a_out.is_some() && b_out.is_some() {
-            std::task::Poll::Ready(())
+            Poll::Ready(())
         } else {
-            std::task::Poll::Pending
+            Poll::Pending
         }
     })
     .await;
     match (a_out, b_out) {
         (Some(a), Some(b)) => (a, b),
-        _ => unreachable!("poll_fn finished only with both outputs"),
+        _ => unreachable!(),
     }
 }
 
-/// Polls `future` once.
-pub(crate) async fn poll_once<F: Future + ?Sized>(
-    future: std::pin::Pin<&mut F>,
-) -> std::task::Poll<F::Output> {
+pub(crate) async fn poll_once<F: Future + ?Sized>(future: Pin<&mut F>) -> Poll<F::Output> {
     let mut future = Some(future);
-    std::future::poll_fn(|cx| {
-        let poll = future
-            .take()
-            .map_or(std::task::Poll::Pending, |f| f.poll(cx));
-        std::task::Poll::Ready(poll)
-    })
-    .await
+    poll_fn(|cx| Poll::Ready(future.take().map_or(Poll::Pending, |f| f.poll(cx)))).await
 }

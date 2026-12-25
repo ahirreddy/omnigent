@@ -10,7 +10,6 @@ import UniformTypeIdentifiers
 #else
   import UIKit
 #endif
-
 final class ChatDropTarget: NativeSlot {
   fileprivate var add: (@MainActor ([ComposerAttachmentInput]) -> Void)?
   fileprivate var failure: (@MainActor (String) -> Void)?
@@ -18,15 +17,12 @@ final class ChatDropTarget: NativeSlot {
   private var context = NativeViewContext()
   private var targeted = false
   var targetChanged: (@MainActor (Bool) -> Void)?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     #if os(iOS)
       addInteraction(UIDropInteraction(delegate: self))
     #endif
   }
-  @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
   func configure(
     isEnabled: Bool, in context: NativeViewContext,
     add: (@MainActor ([ComposerAttachmentInput]) -> Void)?,
@@ -43,7 +39,6 @@ final class ChatDropTarget: NativeSlot {
     self.add = enabled ? add : nil
     self.failure = failure
   }
-
   fileprivate func mark(_ value: Bool) {
     guard value != targeted else { return }
     targeted = value
@@ -54,7 +49,8 @@ final class ChatDropTarget: NativeSlot {
     if value {
       let box = NativeStack(.vertical, alignment: .center)
       box.backdrop = ThemeBackdrop(
-        .card(tint: .accent.opacity(0.06), stroke: .accent), in: context, radius: Theme.Radius.large)
+        .card(tint: .accent.opacity(0.06), stroke: .accent), in: context, radius: Theme.Radius.large
+      )
       box.appendSpace()
       box.append(
         contentCaption(
@@ -70,26 +66,21 @@ final class ChatDropTarget: NativeSlot {
       highlight = nil
     }
   }
-
   override func arrange(in rect: CGRect) {
     content?.place(in: rect)
     let inset = min(Theme.Spacing.medium, min(rect.width, rect.height) / 2)
     highlight?.place(in: rect.insetBy(dx: inset, dy: inset))
   }
-
   #if os(macOS)
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
       draggingUpdated(sender)
     }
-
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
       let accepts = add != nil && sender.draggingPasteboard.types?.contains(.fileURL) == true
       mark(accepts)
       return accepts ? .copy : []
     }
-
     override func draggingExited(_ sender: (any NSDraggingInfo)?) { mark(false) }
-
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
       mark(false)
       guard let add else { return false }
@@ -106,7 +97,6 @@ final class ChatDropTarget: NativeSlot {
     }
   #endif
 }
-
 #if os(iOS)
   extension ChatDropTarget: UIDropInteractionDelegate {
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession)
@@ -140,7 +130,6 @@ final class ChatDropTarget: NativeSlot {
     }
   }
 #endif
-
 enum ItemProviderLoader {
   enum LoadError: LocalizedError {
     case unsupported(String)
@@ -155,7 +144,6 @@ enum ItemProviderLoader {
       }
     }
   }
-
   static func load(_ provider: NSItemProvider, index: Int) async throws -> ComposerAttachmentInput {
     let name = provider.suggestedName ?? "Pasted item \(index + 1)"
     if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
@@ -185,43 +173,41 @@ enum ItemProviderLoader {
     }
     throw LoadError.unreadableImage(name, reasons: reasons)
   }
-
   static func optionalData(from provider: NSItemProvider, type: UTType) async throws -> Data? {
     try await withCheckedThrowingContinuation { continuation in
       _ = provider.loadDataRepresentation(for: type) { data, error in
-        if let error { continuation.resume(throwing: error) } else {
+        if let error {
+          continuation.resume(throwing: error)
+        } else {
           continuation.resume(returning: data)
         }
       }
     }
   }
-
   private static func image(from provider: NSItemProvider) async throws -> PastedImage {
     let name = provider.suggestedName ?? "The image"
     return try await withCheckedThrowingContinuation { continuation in
       _ = provider.loadObject(ofClass: PlatformImage.self) { object, error in
-        if let error { continuation.resume(throwing: error) } else if let image = object
-          as? PlatformImage
-        { continuation.resume(with: Result { try PastedImage.png(image) }) } else {
+        if let error {
+          continuation.resume(throwing: error)
+        } else if let image = object as? PlatformImage {
+          continuation.resume(with: Result { try PastedImage.png(image) })
+        } else {
           continuation.resume(throwing: LoadError.empty(name))
         }
       }
     }
   }
 }
-
 typealias PlatformImage = NativeImage
-
 nonisolated struct PastedImage: Sendable {
   static let sentAsIs: [UTType] = [.png, .jpeg, .gif, .webP]
   let data: Data
   let type: UTType
-
   static func readingOrder(_ registered: [UTType]) -> [UTType] {
     let images = registered.filter { $0.conforms(to: .image) }
     return images.filter(isSentAsIs) + images.filter { !isSentAsIs($0) }
   }
-
   static func normalized(_ data: Data, type: UTType) throws -> Self {
     if isSentAsIs(type) { return Self(data: data, type: type) }
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -236,7 +222,6 @@ nonisolated struct PastedImage: Sendable {
     guard CGImageDestinationFinalize(destination) else { throw ConversionError.unencodable }
     return Self(data: output as Data, type: .png)
   }
-
   static func png(_ image: PlatformImage) throws -> Self {
     #if os(macOS)
       guard let tiff = image.tiffRepresentation else { throw ConversionError.unencodable }
@@ -246,10 +231,10 @@ nonisolated struct PastedImage: Sendable {
       return Self(data: data, type: .png)
     #endif
   }
-
   func fileName(_ base: String) -> String { "\(base).\(type.preferredFilenameExtension ?? "png")" }
-  private static func isSentAsIs(_ type: UTType) -> Bool { sentAsIs.contains { type.conforms(to: $0) } }
-
+  private static func isSentAsIs(_ type: UTType) -> Bool {
+    sentAsIs.contains { type.conforms(to: $0) }
+  }
   enum ConversionError: LocalizedError {
     case undecodable(String)
     case unencodable
@@ -261,14 +246,12 @@ nonisolated struct PastedImage: Sendable {
     }
   }
 }
-
 nonisolated struct PastedTextAttachment: Equatable {
   let filename: String
   let data: Data
-
   init?(_ original: String, names: [String]) {
-    let text = original.replacingOccurrences(of: "\r\n", with: "\n")
-      .replacingOccurrences(of: "\r", with: "\n")
+    let text = original.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(
+      of: "\r", with: "\n")
     if text.utf16.count < 4_000 {
       let counted = text.last == "\n" ? text.dropLast() : text[...]
       guard counted.lazy.filter({ $0 == "\n" }).prefix(39).count == 39 else { return nil }
@@ -281,9 +264,7 @@ nonisolated struct PastedTextAttachment: Equatable {
     (filename, data) = (name, Data(text.utf8))
   }
 }
-
-@Observable
-final class ComposerPasteReferences {
+@Observable final class ComposerPasteReferences {
   private var owner: ObjectIdentifier?
   private var files: [String: String] = [:]
   @ObservationIgnored private var deleted: [String: (name: String, previousText: String)] = [:]
@@ -311,20 +292,18 @@ final class ComposerPasteReferences {
   #else
     var hasMarkedText: Bool { false }
   #endif
-
   func names(in tray: [DraftAttachment], target: ComposerPasteTarget?) -> [String] {
     guard owner == target?.owner, !files.isEmpty else { return [] }
     return tray.compactMap { files[$0.id] }
   }
-
   func reset() { (files, owner, deleted, lastText) = ([:], nil, [:], "") }
-
   func retainFiles(_ ids: [String]) {
     let present = Set(ids)
-    if !files.keys.allSatisfy(present.contains) { files = files.filter { present.contains($0.key) } }
+    if !files.keys.allSatisfy(present.contains) {
+      files = files.filter { present.contains($0.key) }
+    }
     deleted = deleted.filter { present.contains($0.key) }
   }
-
   func edited(_ value: String, isUndoOrRedo: Bool) {
     guard value != lastText || isUndoOrRedo, !files.isEmpty || !deleted.isEmpty else { return }
     for (id, name) in files where ComposerTokens.mentions(in: value, paths: [name]).isEmpty {
@@ -336,22 +315,20 @@ final class ComposerPasteReferences {
     }
     lastText = value
   }
-
-  func load(
-    _ providers: [NSItemProvider], target: ComposerPasteTarget?, state: ComposerViewState
-  ) async -> AttachmentLoading.Result {
+  func load(_ providers: [NSItemProvider], target: ComposerPasteTarget?, state: ComposerViewState)
+    async -> AttachmentLoading.Result
+  {
     #if os(macOS)
       guard let target else { return await AttachmentLoading.providers(providers) }
       let insertion = caret()
       let result = await AttachmentLoading.providers(providers)
       return AttachmentLoading.Result(
-        failures: result.failures + stage(result.inputs, at: insertion, target: target, state: state)
-      )
+        failures: result.failures
+          + stage(result.inputs, at: insertion, target: target, state: state))
     #else
       await AttachmentLoading.providers(providers)
     #endif
   }
-
   #if os(macOS)
     func stage(
       _ inputs: [ComposerAttachmentInput], at caret: Caret?, target: ComposerPasteTarget,
@@ -376,8 +353,8 @@ final class ComposerPasteReferences {
         } catch { failures.append(error.localizedDescription) }
       }
       guard !names.isEmpty, let caret, let editor = caret.editor, activeEditor === editor,
-        pasteOwner == target.owner, editor.string == original, editor.selectedRange() == caret.range,
-        let selected = Range(caret.range, in: original)
+        pasteOwner == target.owner, editor.string == original,
+        editor.selectedRange() == caret.range, let selected = Range(caret.range, in: original)
       else { return failures }
       if owner != target.owner { files = [:] }
       (owner, lastText) = (target.owner, original)
@@ -393,11 +370,10 @@ final class ComposerPasteReferences {
       editor.breakUndoCoalescing()
       return failures
     }
-
     static func availableName(_ suggested: String, reserved: Set<String>, text: String) -> String {
-      let cleaned = suggested.components(separatedBy: .controlCharacters.union(.newlines))
-        .joined(separator: " ").split(separator: " ").joined(separator: " ")
-        .trimmingCharacters(in: .whitespacesAndNewlines)
+      let cleaned = suggested.components(separatedBy: .controlCharacters.union(.newlines)).joined(
+        separator: " "
+      ).split(separator: " ").joined(separator: " ").trimmed
       let original = cleaned.isEmpty ? "pasted-file" : cleaned
       let dot =
         original.lastIndex(of: ".").flatMap { $0 == original.startIndex ? nil : $0 }
@@ -409,7 +385,6 @@ final class ComposerPasteReferences {
       }
       return name
     }
-
     func backspace() -> Bool {
       let names = Array(files.values)
       guard !names.isEmpty, let caret = caret(), let editor = caret.editor, caret.range.length == 0,
@@ -435,19 +410,16 @@ final class ComposerPasteReferences {
     }
   #endif
 }
-
 #if os(macOS)
   enum PasteboardImages {
     static func shouldAttach(_ pasteboard: NSPasteboard) -> Bool {
       let items = pasteboard.pasteboardItems ?? []
       guard items.contains(where: { !imageTypes($0).isEmpty }) else { return false }
-      guard
-        let text = pasteboard.string(forType: .string)?.trimmingCharacters(
-          in: .whitespacesAndNewlines), !text.isEmpty
-      else { return true }
+      guard let text = pasteboard.string(forType: .string)?.trimmed, !text.isEmpty else {
+        return true
+      }
       return URL(string: text)?.scheme != nil && !text.contains(where: \.isWhitespace)
     }
-
     static func providers(_ pasteboard: NSPasteboard) -> [NSItemProvider] {
       (pasteboard.pasteboardItems ?? []).compactMap { item in
         let types = imageTypes(item)
@@ -456,7 +428,9 @@ final class ComposerPasteReferences {
         for (pasteboardType, type) in types {
           let data = item.data(forType: pasteboardType)
           provider.registerDataRepresentation(for: type, visibility: .all) { completion in
-            if let data { completion(data, nil) } else {
+            if let data {
+              completion(data, nil)
+            } else {
               completion(nil, MissingRepresentation(format: type.identifier))
             }
             return nil
@@ -465,14 +439,13 @@ final class ComposerPasteReferences {
         return provider
       }
     }
-
     struct MissingRepresentation: LocalizedError {
       let format: String
       var errorDescription: String? { "the pasteboard did not give its \(format) data" }
     }
-
-    private static func imageTypes(_ item: NSPasteboardItem) -> [(NSPasteboard.PasteboardType, UTType)]
-    {
+    private static func imageTypes(_ item: NSPasteboardItem) -> [(
+      NSPasteboard.PasteboardType, UTType
+    )] {
       item.types.compactMap { pasteboardType in
         guard let type = UTType(pasteboardType.rawValue), type.conforms(to: .image) else {
           return nil
@@ -480,7 +453,6 @@ final class ComposerPasteReferences {
         return (pasteboardType, type)
       }
     }
-
     static func handlePaste(
       from pasteboard: NSPasteboard, paste: ([NSItemProvider]) -> Void, pasteText: (String) -> Bool
     ) -> Bool {
@@ -506,7 +478,6 @@ final class ComposerPasteReferences {
       return pasteboard.string(forType: .string).map(pasteText) ?? false
     }
   }
-
   extension ComposerDraftInput {
     func paste(from pasteboard: NSPasteboard) -> Bool {
       PasteboardImages.handlePaste(from: pasteboard, paste: pasteProviders) { text in

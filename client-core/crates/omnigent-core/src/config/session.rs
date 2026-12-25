@@ -6,23 +6,25 @@ use serde_json::{Map, Value};
 
 use crate::client::json::{as_object, opt_array, opt_bool, opt_str, put_opt, req_str};
 use crate::creation::{HarnessReadiness, needs_authentication_reason};
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{pub_enums, pub_structs, str_table};
 use crate::sandbox_state::SandboxLaunch;
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReasoningChoice => "A reasoning effort a model supports." {
-        pub reasoning_effort: String => "The effort value, for example `high`.",
-        pub description: Option<String> => "Description.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReasoningChoice { pub reasoning_effort: String, pub description: Option<String> }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ModelChoice {
+        pub id: String, pub model: Option<String>, pub display_name: Option<String>, pub description: Option<String>,
+        pub hidden: Option<bool>, pub is_default: Option<bool>, pub default_reasoning_effort: Option<String>,
+        pub supported_reasoning_efforts: Option<Vec<ReasoningChoice>>,
     }
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ModelChoice => "One model-picker row (`model_options` and the host model-options route share this shape)." {
-        pub id: String => "Option id.",
-        pub model: Option<String> => "Provider model name; the wire value when present.",
-        pub display_name: Option<String> => "Display name.",
-        pub description: Option<String> => "Description.",
-        pub hidden: Option<bool> => "Hidden from the picker.",
-        pub is_default: Option<bool> => "The runner's default model.",
-        pub default_reasoning_effort: Option<String> => "Default reasoning effort.",
-        pub supported_reasoning_efforts: Option<Vec<ReasoningChoice>> => "Supported efforts. `None` (not reported) differs from `Some([])` (none supported).",
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct SessionConfiguration {
+        pub agent_id: Option<String>, pub harness: Option<String>, pub wrapper: Option<String>,
+        pub model_override: Option<String>, pub inference_configured: Option<bool>, pub base_model: Option<String>,
+        pub effort: Option<String>, pub model_reported: Option<bool>, pub effort_reported: Option<bool>,
+        pub reported_reasoning_effort: Option<crate::reducer::ReportedValue>, pub models: Vec<ModelChoice>,
+        pub host_id: Option<String>, pub host_online: Option<bool>, pub runner_online: Option<bool>,
+        pub runner_bound: Option<bool>, pub host_resumable: Option<bool>, pub parent_id: Option<String>,
+        pub routing_mode: Option<String>, pub approval_mode: Option<String>, pub git_branch: Option<String>,
+        pub sandbox_launching: Option<bool>, pub sandbox_launch: Option<SandboxLaunch>,
     }
 }
 
@@ -119,33 +121,6 @@ impl ModelChoice {
             }),
         );
         Value::Object(object)
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct SessionConfiguration => "How one session runs, as last reported." {
-        pub agent_id: Option<String> => "Bound agent id.",
-        pub harness: Option<String> => "Harness as sent.",
-        pub wrapper: Option<String> => "`omnigent.wrapper` label.",
-        pub model_override: Option<String> => "Per-session model override.",
-        pub inference_configured: Option<bool> => "A fork inherits saved inference settings instead of the destination's model catalog.",
-        pub base_model: Option<String> => "The model the session is actually on (`llm_model`).",
-        pub effort: Option<String> => "Reasoning effort.",
-        pub model_reported: Option<bool> => "`model_override` was reported (as a value or `null`).",
-        pub effort_reported: Option<bool> => "`reasoning_effort` was reported (as a value or `null`).",
-        pub reported_reasoning_effort: Option<crate::reducer::ReportedValue> => "The bound harness observation, absent on older servers.",
-        pub models: Vec<ModelChoice> => "Model-picker rows reported by the runner.",
-        pub host_id: Option<String> => "Launching host.",
-        pub host_online: Option<bool> => "Host tunnel liveness.",
-        pub runner_online: Option<bool> => "Runner liveness.",
-        pub runner_bound: Option<bool> => "A runner is bound.",
-        pub host_resumable: Option<bool> => "A dormant host can be woken.",
-        pub parent_id: Option<String> => "Parent of a sub-agent session.",
-        pub routing_mode: Option<String> => "Cost-control (smart routing) mode override.",
-        pub approval_mode: Option<String> => "The live approval mode's wire value (see [`super::approval`]); `None` when not reported.",
-        pub git_branch: Option<String> => "The workspace's git branch.",
-        pub sandbox_launching: Option<bool> => "A managed sandbox is still starting for the session: it has no host yet, and the server holds a message until the sandbox is up.",
-        pub sandbox_launch: Option<SandboxLaunch> => "The sandbox launch the last session read reported: under way, waiting on the user or failed.",
     }
 }
 
@@ -526,21 +501,18 @@ fn capitalized(value: &str) -> String {
 /// The canonical harness id for `value` (aliases folded); empty when not reported.
 #[must_use]
 pub fn canonical_harness(value: Option<&str>) -> String {
-    match value {
-        Some("native-codex") => "codex-native",
-        Some("native-claude") => "claude-native",
-        Some("native-hermes") => "hermes-native",
-        Some("native-pi") => "pi-native",
-        Some("native-qwen") => "qwen-native",
-        Some("native-cursor") => "cursor-native",
-        Some("native-kiro") => "kiro-native",
-        Some("native-opencode") => "opencode-native",
-        Some("native-antigravity") => "antigravity-native",
-        Some("claude_sdk") => "claude-sdk",
-        Some("agents_sdk" | "openai-agents-sdk") => "openai-agents",
-        Some(other) => other,
-        None => "",
-    }
+    let Some(raw) = value else {
+        return String::new();
+    };
+    str_table!(raw;
+        "native-codex" => "codex-native", "native-claude" => "claude-native",
+        "native-hermes" => "hermes-native", "native-pi" => "pi-native",
+        "native-qwen" => "qwen-native", "native-cursor" => "cursor-native",
+        "native-kiro" => "kiro-native", "native-opencode" => "opencode-native",
+        "native-antigravity" => "antigravity-native", "claude_sdk" => "claude-sdk",
+        "agents_sdk" | "openai-agents-sdk" => "openai-agents",
+    )
+    .unwrap_or(raw)
     .to_owned()
 }
 
@@ -555,20 +527,14 @@ pub fn is_sdk_harness(harness: Option<&str>) -> bool {
 /// The harness display label; unknown harnesses show their raw id.
 #[must_use]
 pub fn harness_label(value: Option<&str>) -> String {
-    let label = match canonical_harness(value).as_str() {
-        "codex-native" => "Codex",
-        "claude-native" => "Claude Code",
-        "claude-sdk" => "Claude SDK",
-        "openai-agents" => "OpenAI Agents",
-        "pi-native" => "Pi",
-        "hermes-native" => "Hermes",
-        "qwen-native" => "Qwen Code",
-        "cursor-native" => "Cursor",
-        "kiro-native" => "Kiro",
+    str_table!(canonical_harness(value).as_str();
+        "codex-native" => "Codex", "claude-native" => "Claude Code", "claude-sdk" => "Claude SDK",
+        "openai-agents" => "OpenAI Agents", "pi-native" => "Pi", "hermes-native" => "Hermes",
+        "qwen-native" => "Qwen Code", "cursor-native" => "Cursor", "kiro-native" => "Kiro",
         "opencode-native" => "OpenCode",
-        _ => return value.unwrap_or("Harness not reported").to_owned(),
-    };
-    label.to_owned()
+    )
+    .unwrap_or_else(|| value.unwrap_or("Harness not reported"))
+    .to_owned()
 }
 
 /// The provider family whose settings carry across a harness switch (the backend's carry-settings policy), or `None` for harnesses outside every family.
@@ -585,19 +551,15 @@ pub fn provider_family(harness: Option<&str>) -> Option<&'static str> {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ConfigurationError => "Why a configuration change cannot be applied." {
-        #[error("Settings changed elsewhere. Review the current settings before applying your choices.")] ChangedElsewhere => "The session's settings changed after the edit started; review them first.",
-        #[error("{0}")] Unavailable(String) => "The choice is not available now.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ConfigurationError {
+        #[error("Settings changed elsewhere. Review the current settings before applying your choices.")] ChangedElsewhere,
+        #[error("{0}")] Unavailable(String)
     }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConfigurationEdit => "A pending model and effort choice against the configuration it started from." {
-        pub model_selected: bool => "The user explicitly chose a model, including reselecting an unapplied request.",
-        pub effort_selected: bool => "The user explicitly chose an effort in this edit.",
-        pub baseline: SessionConfiguration => "The configuration the edit started from.",
-        pub model: Option<String> => "The chosen model override; `None` resets to the harness default.",
-        pub effort: Option<String> => "The chosen effort; `None` resets to the harness default.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConfigurationEdit {
+        pub model_selected: bool, pub effort_selected: bool, pub baseline: SessionConfiguration, pub model: Option<String>, pub effort: Option<String>,
     }
 }
 
@@ -711,12 +673,7 @@ impl ConfigurationEdit {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HarnessChoice => "A built-in agent a session may switch to (`GET /v1/agents` row)." {
-        pub id: String => "Agent id.",
-        pub name: String => "Display name.",
-        pub harness: Option<String> => "Harness as sent.",
-        pub builtin: Option<bool> => "Built-in agent.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct HarnessChoice { pub id: String, pub name: String, pub harness: Option<String>, pub builtin: Option<bool> }
 }
 
 const HISTORY_HARNESSES: &str = "codex-native claude-native pi-native hermes-native qwen-native claude-sdk openai-agents codex antigravity";
@@ -752,12 +709,7 @@ impl HarnessChoice {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConfigurationHost => "The session's host, as `GET /v1/hosts` reports it." {
-        pub host_id: String => "Host id.",
-        pub name: String => "Display name.",
-        pub status: String => "`online`, `offline`, ...",
-        pub configured_harnesses: Option<BTreeMap<String, HarnessReadiness>> => "Per-harness readiness, when reported.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConfigurationHost { pub host_id: String, pub name: String, pub status: String, pub configured_harnesses: Option<BTreeMap<String, HarnessReadiness>> }
 }
 
 impl ConfigurationHost {
@@ -776,12 +728,9 @@ impl ConfigurationHost {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ConfigurationCatalog => "What a session's settings sheet can offer: switch targets, the host, and the host's model preview when the runner reported none." {
-        pub agents: Vec<HarnessChoice> => "Built-in agents, de-duplicated by id.",
-        pub host: Option<ConfigurationHost> => "The session's host, when the inventory lists it.",
-        pub model_options: Vec<ModelChoice> => "The host's model preview for the session's harness.",
-        pub model_options_error: Option<String> => "Why the host preview failed, when it did; the harness catalog is still usable.",
-        pub model_options_identity: Option<SessionConfiguration> => "The configuration the preview was fetched for.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ConfigurationCatalog {
+        pub agents: Vec<HarnessChoice>, pub host: Option<ConfigurationHost>, pub model_options: Vec<ModelChoice>,
+        pub model_options_error: Option<String>, pub model_options_identity: Option<SessionConfiguration>,
     }
 }
 

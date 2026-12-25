@@ -6,13 +6,13 @@ use omnigent_protocol::items::ItemData;
 use omnigent_protocol::sessions::{SessionSnapshot, SessionStatus};
 use serde_json::{Map, Value};
 
-use super::json::{as_object, opt_object, opt_str, opt_str_non_empty, opt_u64, req_array};
-use super::requests::{malformed, validate_identifier};
+use super::json::Obj;
+use super::requests::{malformed, session_path};
 use super::session_tools::is_side_chat;
 use super::{ClientCore, SessionError, lock};
 use crate::config::session::{canonical_harness, harness_label};
 use crate::http::HttpTransport;
-use crate::macros::{enum_table, pub_enums, pub_structs};
+use crate::macros::{enum_table, pub_structs};
 
 /// Levels of sub-agents below the root that are read and shown.
 pub const AGENT_TREE_DEPTH: u32 = 3;
@@ -44,16 +44,9 @@ const RUNNER_DISCONNECT_CODES: [&str; 3] = [
 ];
 const USER_ADDED_PREFIX: &str = "ui:";
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AgentActivity => "Where an agent stands (web `AgentActivity`)." {
-        Launching => "Starting up.",
-        Working => "Working on a task.",
-        NeedsYou => "Blocked on an approval or a question.",
-        Done => "The latest task completed.",
-        Failed => "The latest task failed.",
-        Disconnected => "The runner went away; the task did not fail.",
-        Idle => "No task has run, or it is waiting for one.",
-        Other => "Another task status, shown as reported.",
+client_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AgentActivity => "Agent execution state." {
+        Launching, Working, NeedsYou, Done, Failed, Disconnected, Idle, Other,
     }
 }
 
@@ -76,16 +69,9 @@ enum_table! {
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AgentRole => "What a sub-agent does, by its type, for its icon (web `iconForAgentType`)." {
-        Explore => "Explores a codebase.",
-        Research => "Researches.",
-        Plan => "Plans or designs.",
-        Review => "Reviews.",
-        Test => "Tests.",
-        Docs => "Writes documents.",
-        Code => "Writes code.",
-        Generic => "Anything else.",
+client_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum AgentRole => "Sub-agent role category." {
+        Explore, Research, Plan, Review, Test, Docs, Code, Generic,
     }
 }
 
@@ -93,36 +79,26 @@ impl AgentRole {
     /// The role of an agent type such as `Explore` or `researcher`.
     #[must_use]
     pub fn of(agent_type: Option<&str>) -> Self {
+        const RULES: [(&[&str], AgentRole); 7] = [
+            (&["explore"], AgentRole::Explore),
+            (&["research"], AgentRole::Research),
+            (&["plan", "architect"], AgentRole::Plan),
+            (&["review"], AgentRole::Review),
+            (&["test"], AgentRole::Test),
+            (&["doc", "writ"], AgentRole::Docs),
+            (&["code", "eng", "dev", "front", "back"], AgentRole::Code),
+        ];
         let kind = agent_type.unwrap_or_default().to_lowercase();
-        let has = |part: &str| kind.contains(part);
-        if has("explore") {
-            Self::Explore
-        } else if has("research") {
-            Self::Research
-        } else if has("plan") || has("architect") {
-            Self::Plan
-        } else if has("review") {
-            Self::Review
-        } else if has("test") {
-            Self::Test
-        } else if has("doc") || has("writ") {
-            Self::Docs
-        } else if ["code", "eng", "dev", "front", "back"]
+        RULES
             .iter()
-            .any(|part| has(part))
-        {
-            Self::Code
-        } else {
-            Self::Generic
-        }
+            .find_map(|(needles, role)| needles.iter().any(|n| kind.contains(n)).then_some(*role))
+            .unwrap_or(Self::Generic)
     }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct AgentStatus => "An agent's status: its activity, the word for it and, for failures, the first error line." {
-        pub activity: AgentActivity => "Where it stands.",
-        pub label: String => "\"Working\", \"Needs you\", or a task status as reported.",
-        pub detail: Option<String> => "The first line of the error behind a failure or disconnect.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct AgentStatus => "An agent's status and optional failure detail." {
+        pub activity: AgentActivity, pub label: String, pub detail: Option<String>,
     }
 }
 
@@ -144,19 +120,12 @@ impl AgentStatus {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct ChildSessionRow => "One `ChildSessionSummary` row of `GET /v1/sessions/{id}/child_sessions`." {
-        pub id: String => "The child session.",
-        pub title: Option<String> => "`{tool}:{session_name}`.",
-        pub task_summary: Option<String> => "A label derived from its task.",
-        pub tool: Option<String> => "The sub-agent type.",
-        pub session_name: Option<String> => "The instance name.",
-        pub labels: Map<String, Value> => "The child's labels.",
-        pub current_task_status: Option<String> => "The latest task's status.",
-        pub last_task_error: Option<(String, String)> => "The latest failed run's `(code, message)`.",
-        pub busy: bool => "A task is queued or running.",
-        pub last_message_preview: Option<String> => "Its latest message, one line.",
-        pub pending_elicitations_count: u64 => "Requests it waits on.",
-        pub routed_model: Option<String> => "The model smart routing picked for it.",
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct ChildSessionRow => "One row of `GET /v1/sessions/{id}/child_sessions`." {
+        pub id: String, pub title: Option<String>, pub task_summary: Option<String>,
+        pub tool: Option<String>, pub session_name: Option<String>, pub labels: Map<String, Value>,
+        pub current_task_status: Option<String>, pub last_task_error: Option<(String, String)>,
+        pub busy: bool, pub last_message_preview: Option<String>,
+        pub pending_elicitations_count: u64, pub routed_model: Option<String>,
     }
 }
 
@@ -267,21 +236,13 @@ fn wrapper_harness(wrapper: &str) -> Option<&str> {
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct AgentNode => "One agent in the tree." {
-        pub session_id: String => "Its session.",
-        pub parent_id: Option<String> => "The agent it runs under; `None` for the root.",
-        pub depth: u32 => "Levels below the root: 0 for the root.",
-        pub name: String => "Its name.",
-        pub role: AgentRole => "What it does, for its icon.",
-        pub harness: Option<String> => "The harness identified by the session or its native wrapper.",
-        pub status: AgentStatus => "Where it stands.",
-        pub preview: Option<String> => "Its latest message, one line.",
-        pub routed_model: Option<String> => "The model smart routing picked for it.",
-        pub child_count: u32 => "Sub-agents listed under it.",
-        pub is_side_chat: bool => "A side chat rather than a sub-agent; never the root.",
+        pub session_id: String, pub parent_id: Option<String>, pub depth: u32, pub name: String,
+        pub role: AgentRole, pub harness: Option<String>, pub status: AgentStatus,
+        pub preview: Option<String>, pub routed_model: Option<String>,
+        pub child_count: u32, pub is_side_chat: bool,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct AgentTree => "The spawn tree: the root first, then each agent followed by its own sub-agents." {
-        pub root_id: String => "The top-level session.",
-        pub nodes: Vec<AgentNode> => "Every agent, depth first.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct AgentTree => "The spawn tree, depth first from its root." {
+        pub root_id: String, pub nodes: Vec<AgentNode>,
     }
 }
 
@@ -294,37 +255,26 @@ impl AgentTree {
 }
 
 /// Decodes a `child_sessions` response.
-/// # Errors
-/// A description when the body is not a list of child sessions.
 pub fn decode_child_sessions(value: &Value) -> Result<Vec<ChildSessionRow>, String> {
-    req_array(as_object(value, "child sessions response")?, "data")?
-        .iter()
-        .map(decode_child)
-        .collect()
+    Obj::of(value, "child sessions response")?.req_list("data", decode_child)
 }
 
 fn decode_child(value: &Value) -> Result<ChildSessionRow, String> {
-    let row = as_object(value, "child session")?;
-    let id = opt_str_non_empty(row, "id")?.ok_or("`id` is missing")?;
-    let last_task_error = opt_object(row, "last_task_error")?.and_then(|error| {
+    let row = Obj::of(value, "child session")?;
+    let id = row.non_empty("id")?.ok_or("`id` is missing")?;
+    let last_task_error = row.obj("last_task_error")?.and_then(|error| {
         let text = |key: &str| error.get(key).and_then(Value::as_str).unwrap_or_default();
         let (code, message) = (text("code"), text("message"));
         (!code.is_empty() && !message.is_empty()).then(|| (code.to_owned(), message.to_owned()))
     });
-    Ok(ChildSessionRow {
-        title: opt_str(row, "title")?,
-        task_summary: opt_str(row, "task_summary")?,
-        tool: opt_str(row, "tool")?,
-        session_name: opt_str(row, "session_name")?,
-        labels: opt_object(row, "labels")?.cloned().unwrap_or_default(),
-        current_task_status: opt_str(row, "current_task_status")?,
-        last_task_error,
-        busy: row.get("busy").and_then(Value::as_bool).unwrap_or_default(),
-        last_message_preview: opt_str_non_empty(row, "last_message_preview")?,
-        pending_elicitations_count: opt_u64(row, "pending_elicitations_count")?.unwrap_or_default(),
-        routed_model: opt_str_non_empty(row, "routed_model")?,
-        id,
-    })
+    decode_obj! { row => ChildSessionRow {
+        title: str, task_summary: str, tool: str, session_name: str,
+        labels = row.obj("labels")?.map(|m| m.0.clone()).unwrap_or_default(),
+        current_task_status: str, = last_task_error,
+        busy = row.get("busy").and_then(Value::as_bool).unwrap_or_default(),
+        last_message_preview: non_empty, pending_elicitations_count: u64,
+        routed_model: non_empty, = id,
+    }}
 }
 
 /// The root's status from its snapshot (web `sessionStatus`).
@@ -385,8 +335,6 @@ fn preview(text: &str) -> Option<String> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The spawn tree `session_id` belongs to, from its root.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request; the read errors; [`SessionError::MalformedResponse`] for an unreadable child list.
     pub async fn agent_tree(&self, session_id: &str) -> Result<AgentTree, SessionError> {
         dispatched!(self, {
             let root = self.root_snapshot(session_id).await?;
@@ -490,8 +438,7 @@ impl<T: HttpTransport> ClientCore<T> {
         session_id: &str,
         seen: &mut HashSet<String>,
     ) -> Result<Vec<ChildSessionRow>, SessionError> {
-        validate_identifier(session_id)?;
-        let path = format!("/v1/sessions/{session_id}/child_sessions");
+        let path = session_path(session_id, "/child_sessions")?;
         let value = self.get_json(&path, &[]).await?;
         let mut rows = decode_child_sessions(&value).map_err(malformed(&path))?;
         // Children run on this session's runner: their requests are keyed by its host.

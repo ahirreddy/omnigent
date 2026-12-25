@@ -8,7 +8,7 @@ use super::pending_pull_request_review::Event;
 use super::pull_request_detail::github_resource;
 use super::pull_request_detail::reviews::review_comment_problem;
 use super::pull_request_edits::MergeMethod;
-use super::requests::{invalid_input, uncertain};
+use super::requests::{invalid_input, rejected, uncertain};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 use crate::macros::pub_structs;
@@ -25,17 +25,12 @@ const REACTIONS: [&str; 8] = [
 ];
 
 pub_structs! {
-    #[derive(Clone, Debug, Eq, PartialEq, Hash, Deserialize, Serialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PublishedReaction"))] pub struct Reaction => "A published comment's reaction counts and the viewer's own choice." {
-        pub content: String => "Provider reaction name.",
-        pub count: u64 => "Number of people reacting.",
-        pub viewer_reacted: Option<bool> => "True when the host says the signed-in account reacted.",
+    #[derive(Clone, Debug, Eq, PartialEq, Hash, Deserialize, Serialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PublishedReaction"))] pub struct Reaction => "Published comment reaction count and viewer state." {
+        pub content: String, pub count: u64, pub viewer_reacted: Option<bool>,
     }
-    #[derive(Clone, Debug, Eq, PartialEq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CommentPublication => "The host's exact comment ID and explicit viewer rights." {
-        pub number: u64 => "Numeric provider ID for edits, reactions and deletion.",
-        pub can_edit: bool => "The host confirms the viewer authored and can edit the comment.",
-        pub can_delete: bool => "The host confirms the viewer authored and can delete the comment.",
-        pub can_react: bool => "The viewer may react and the provider reported the reaction set.",
-        pub reactions: Vec<Reaction> => "Public reaction counts and the viewer's membership, when available.",
+    #[derive(Clone, Debug, Eq, PartialEq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CommentPublication => "Provider comment ID, viewer rights, and reactions." {
+        pub number: u64, pub can_edit: bool, pub can_delete: bool,
+        pub can_react: bool, pub reactions: Vec<Reaction>,
     }
 }
 
@@ -68,29 +63,19 @@ impl CommentPublication {
     }
 }
 
-/// Actions with provider-specific receipts and a pinned PR, revision, comment or thread.
+/// Published PR operation pinned to a PR, revision, comment, or thread.
 #[derive(Clone, Copy, Debug)]
 pub enum Change<'a> {
-    /// Enable auto-merge when the provider allows this branch and method.
     AutoMerge(MergeMethod, &'a str),
-    /// Resolve or reopen the named thread.
     Resolution(&'a str, bool),
-    /// Edit a published comment only if its original body still matches.
     Edit {
-        /// The comment is on a review thread.
         inline: bool,
-        /// Numeric comment ID.
         number: u64,
-        /// Body displayed when editing started.
         original: &'a str,
-        /// Replacement Markdown.
         body: &'a str,
     },
-    /// Remove a published conversation or inline comment.
     Delete(bool, u64),
-    /// Set the viewer's reaction on a published comment.
     React(bool, u64, &'a str, bool),
-    /// Submit an immediate review from the displayed revision.
     Review(Event, &'a str, &'a str),
 }
 
@@ -176,10 +161,7 @@ pub(super) fn auto_refusal(request: &Value, answer: &Value) -> Option<SessionErr
     Some(if only["unconfirmed"] == true {
         uncertain(error)
     } else {
-        SessionError::Rejected {
-            status: 422,
-            message: error,
-        }
+        rejected(422, error)
     })
 }
 
@@ -216,11 +198,8 @@ pub(super) fn confirmed(method: &str, request: &Value, answer: &Value) -> bool {
         }
         "SubmitReview" | "SubmitReviewVerdict" => {
             let review = &answer["review"];
-            let wanted = match request["event"].as_str() {
-                Some("COMMENT") => "COMMENTED",
-                Some("APPROVE") => "APPROVED",
-                Some("REQUEST_CHANGES") => "CHANGES_REQUESTED",
-                _ => return false,
+            let Some(wanted) = Event::submitted_state(request["event"].as_str()) else {
+                return false;
             };
             answer["object"] == "session.github.pr_review"
                 && review["id"].as_str().is_some_and(|id| !id.is_empty())
@@ -234,8 +213,6 @@ pub(super) fn confirmed(method: &str, request: &Value, answer: &Value) -> bool {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Sends exactly one published PR operation to the scope in which it was offered.
-    /// # Errors
-    /// Reports lack of permission, refused or invalid input, and uncertain delivery distinctly.
     pub async fn publish_pull_request_change(
         &self,
         session: &str,

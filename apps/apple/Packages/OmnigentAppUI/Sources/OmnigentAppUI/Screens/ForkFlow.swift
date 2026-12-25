@@ -42,14 +42,16 @@ struct ForkResultRoute {
     if let original = store.original {
       state.options.originalApprovalMode = original.configuration?.approvalMode
     }
-    state.options.modelSelection = modelSelection
-    state.options.isLoadingModels = store.models == .loading
-    state.options.modelNotice =
-      store.models.errorMessage.map { "Models unavailable: \($0)" } ?? models?.notice
-    state.options.modelProblem = models?.blockedReason
-    state.options.selectedModel = models?.selectedModel
-    state.options.selectedEffort = models?.selectedEffort
-    state.options.defaultEfforts = models?.defaultEfforts ?? []
+    (
+      state.options.modelSelection, state.options.isLoadingModels, state.options.modelNotice,
+      state.options.modelProblem, state.options.selectedModel, state.options.selectedEffort,
+      state.options.defaultEfforts
+    ) = (
+      modelSelection, store.models == .loading,
+      store.models.errorMessage.map { "Models unavailable: \($0)" } ?? models?.notice,
+      models?.blockedReason, models?.selectedModel, models?.selectedEffort,
+      models?.defaultEfforts ?? []
+    )
     applySandboxOptions(to: &state.options, store: store, sourceID: context.source.id)
     return state
   }
@@ -149,37 +151,32 @@ struct ForkResultRoute {
   private func checkedPath(_ typed: String, on host: String, store: ForkStore) async -> String? {
     let check = UUID()
     directoryCheck = check
-    let result = await verifiedDirectory(typed, on: host, store: store, check: check)
-    guard directoryCheck == check else { return nil }
-    directoryCheck = nil
-    guard owner == requests.owner() else { return nil }
-    switch result {
-    case .success(let path): return path
-    case .failure(let error):
-      (rejectedDirectory, directoryProblem) = (typed, error.message)
+    func finish(_ message: String?) -> String? {
+      guard directoryCheck == check else { return nil }
+      directoryCheck = nil
+      if let message, owner == requests.owner() {
+        (rejectedDirectory, directoryProblem) = (typed, message)
+      }
       return nil
     }
-  }
-  private func verifiedDirectory(_ typed: String, on host: String, store: ForkStore, check: UUID)
-    async -> Result<String, FolderBrowseError>
-  {
     var path = HostMoveRules.resolvedWorkspace(typed, home: nil)
     if path == nil {
       switch await store.probeDirectory(hostID: host, path: nil) {
       case .success(let home): path = HostMoveRules.resolvedWorkspace(typed, home: home)
-      case .failure(let error): return .failure(FolderBrowseError(error))
+      case .failure(let error): return finish(FolderBrowseError(error).message)
       }
     }
-    guard directoryCheck == check, owner == requests.owner() else {
-      return .failure(FolderBrowseError(message: "The fork dialog was closed."))
-    }
+    guard directoryCheck == check, owner == requests.owner() else { return finish(nil) }
     guard let path else {
-      return .failure(
-        FolderBrowseError(
-          message: "The host's home could not be resolved. Enter an absolute directory."))
+      return finish("The host's home could not be resolved. Enter an absolute directory.")
     }
-    return await store.probeDirectory(hostID: host, path: path).map { _ in path }.mapError {
-      FolderBrowseError(message: "Could not verify \(path) on this host: \($0.message)")
+    switch await store.probeDirectory(hostID: host, path: path) {
+    case .success:
+      guard directoryCheck == check else { return nil }
+      directoryCheck = nil
+      return owner == requests.owner() ? path : nil
+    case .failure(let error):
+      return finish("Could not verify \(path) on this host: \(error.message)")
     }
   }
   func completed(_ sessionID: String, route: ForkResultRoute) -> ForkResultRoute {
@@ -225,34 +222,34 @@ struct ForkResultRoute {
     guard let context, let store else { return }
     if sandbox.provider != provider { sandbox.profile = nil }
     sandbox.provider = provider
+    let sourceID = context.source.id
     async let offers: Void = sandbox.load(store.catalog.value, sandboxes: store.sandboxes)
-    async let repos: Void = seedRepos(store, sourceID: context.source.id)
+    async let repos: Void = { @MainActor in
+      await store.sandboxes.loadForkDefaults(sourceID)
+      guard self.store === store, self.context?.source.id == sourceID, !isSandboxSeeded,
+        let defaults = store.sandboxes.forkDefaults[sourceID]
+      else { return }
+      switch defaults {
+      case .loaded(let value):
+        sandbox.repos = value.repos.map { SandboxRepoChoice(url: $0.url, branch: $0.branch) }
+        if sandbox.profile == nil, let profile = value.profile,
+          profile.provider == sandbox.profileProvider(store.catalog.value)
+        {
+          sandbox.profile = profile
+        }
+        isSandboxSeeded = true
+      case .failed:
+        // The original could not be read: the copy inherits its repositories unchanged.
+        isSandboxSeeded = true
+      case .idle, .loading: break
+      }
+    }()
     _ = await (offers, repos)
     guard self.store === store, self.context == context, sandbox.provider == provider else {
       return
     }
     // The original's profile may be past the first page, or changed since it launched.
     await sandbox.checkChosenProfile(store.catalog.value, sandboxes: store.sandboxes)
-  }
-  private func seedRepos(_ store: ForkStore, sourceID: String) async {
-    await store.sandboxes.loadForkDefaults(sourceID)
-    guard self.store === store, context?.source.id == sourceID, !isSandboxSeeded,
-      let defaults = store.sandboxes.forkDefaults[sourceID]
-    else { return }
-    switch defaults {
-    case .loaded(let value):
-      sandbox.repos = value.repos.map { SandboxRepoChoice(url: $0.url, branch: $0.branch) }
-      if sandbox.profile == nil, let profile = value.profile,
-        profile.provider == sandbox.profileProvider(store.catalog.value)
-      {
-        sandbox.profile = profile
-      }
-      isSandboxSeeded = true
-    case .failed:
-      // The original could not be read: the copy inherits its repositories unchanged.
-      isSandboxSeeded = true
-    case .idle, .loading: break
-    }
   }
   func applySandboxOptions(to options: inout ForkOptions, store: ForkStore, sourceID: String) {
     let catalog = store.catalog.value
@@ -434,11 +431,8 @@ struct ForkResultRoute {
         var banner = notice.banner
         banner.persists = notice.kind != .created
         banner.symbol =
-          switch notice.kind {
-          case .creating: "clock"
-          case .failed: "exclamationmark.circle"
-          case .created: banner.symbol
-          }
+          notice.kind == .creating
+          ? "clock" : notice.kind == .failed ? "exclamationmark.circle" : banner.symbol
         return banner
       },
       set: { [weak self] next in
@@ -463,7 +457,19 @@ final class GadgetsPresentation {
     let viewer = account
     if enabledAccount != viewer { stop() }
     (enabledAccount, self.context) = (viewer, context)
-    context.openGadgets = viewer.map(opener)
+    context.openGadgets = viewer.map { viewer in
+      OpenGadgetsAction(
+        account: viewer, revision: revision.value,
+        open: { [weak self] in self?.present(viewer, sessionID: $0, gadgetID: nil) },
+        openPin: { [weak self] in self?.present(viewer, sessionID: nil, gadgetID: $0) },
+        refresh: { [weak self] in self?.refresh(viewer) },
+        loadPins: { [weak self] in
+          guard self?.account == viewer, self?.enabledAccount == viewer,
+            let core = self?.connection.core
+          else { throw CancellationError() }
+          return try await Self.pinnedGadgets(core)
+        })
+    }
     if let offered = connection.pages?.offered {
       current?.configure(
         shared: offered.gadgetSharedList, fromOpened: offered.gadgetSharedFromOpened)
@@ -472,19 +478,6 @@ final class GadgetsPresentation {
   func stop() {
     sheet?.dismiss()
     (enabledAccount, current, sheet, websiteData) = (nil, nil, nil, nil)
-  }
-  private func opener(_ viewer: String) -> OpenGadgetsAction {
-    OpenGadgetsAction(
-      account: viewer, revision: revision.value,
-      open: { [weak self] in self?.present(viewer, sessionID: $0, gadgetID: nil) },
-      openPin: { [weak self] in self?.present(viewer, sessionID: nil, gadgetID: $0) },
-      refresh: { [weak self] in self?.refresh(viewer) },
-      loadPins: { [weak self] in
-        guard self?.account == viewer, self?.enabledAccount == viewer,
-          let core = self?.connection.core
-        else { throw CancellationError() }
-        return try await Self.pinnedGadgets(core)
-      })
   }
   private func refresh(_ viewer: String) {
     if account == viewer, enabledAccount == viewer { revision.value += 1 }
@@ -511,11 +504,6 @@ final class GadgetsPresentation {
         return view
       })
   }
-  private struct RepeatedPage: LocalizedError {
-    var errorDescription: String? {
-      String(localized: "The server returned a repeated page of pinned gadgets.")
-    }
-  }
   static func pinnedGadgets(_ core: ClientCore) async throws -> [GadgetPin] {
     var (pins, seen, ids): ([GadgetPin], Set<String>, Set<String>) = ([], [], [])
     var cursor: String?
@@ -526,7 +514,14 @@ final class GadgetsPresentation {
         pins.append(GadgetPin(id: entry.id, name: entry.name))
       }
       cursor = page.nextCursor
-      if let cursor, !seen.insert(cursor).inserted { throw RepeatedPage() }
+      if let cursor, !seen.insert(cursor).inserted {
+        throw NSError(
+          domain: "ai.omnigent.app", code: 1,
+          userInfo: [
+            NSLocalizedDescriptionKey: String(
+              localized: "The server returned a repeated page of pinned gadgets.")
+          ])
+      }
     } while cursor != nil
     return pins
   }
@@ -578,9 +573,45 @@ private final class GadgetLibrary: NativeSlot {
       if let row = self?.entriesByID[id], let cell = view as? GadgetCell { cell.show(row) }
     }
     list.activationPolicy = .singleClick
-    list.onActivate = { [weak self] id, _ in self?.open(id) }
+    list.onActivate = { [weak self] id, _ in
+      guard let self else { return }
+      if case .session(let session) = choice {
+        navigate(
+          to: server.appending(components: "c", session).appending(queryItems: [
+            URLQueryItem(name: "gadget", value: id)
+          ]))
+      } else {
+        navigate(to: server.appending(components: "gadget", id))
+      }
+    }
     list.tableView.identify("gadget-directory")
-    directory.content = makeDirectory()
+    let controls = NativeStack(.horizontal, spacing: 8, alignment: .center)
+    controls.append(sections, share: 1)
+    controls.append(
+      ContentAction("Refresh", symbol: "arrow.clockwise", iconOnly: true, in: context) {
+        [weak self] in self?.reset()
+      })
+    var buttons: [NativeView] = [
+      ContentAction("New Gadget…", symbol: "plus", in: context) { [weak self] in
+        if let self { navigate(to: server.appending(components: "gadget", "new")) }
+      },
+      ContentAction("Gadget Library", in: context) { [weak self] in
+        if let self { navigate(to: server.appending(component: "gadget")) }
+      },
+    ]
+    if let sessionID {
+      buttons.append(
+        ContentAction("Open Session Workspace", in: context) { [weak self] in
+          if let self { navigate(to: server.appending(components: "c", sessionID)) }
+        })
+    }
+    let actions = NativeStack(.horizontal, spacing: 12, alignment: .center, views: buttons)
+    let body = NativeStack(spacing: 10, insets: .init(16))
+    body.append(controls)
+    body.append(NativeScrollPane(content: actions, axis: .horizontal))
+    body.append(list, share: 1)
+    body.append(footer)
+    directory.content = body
     configure(shared: shared, fromOpened: fromOpened)
     if let gadgetID {
       navigate(to: server.appending(components: "gadget", gadgetID))
@@ -615,35 +646,6 @@ private final class GadgetLibrary: NativeSlot {
     }
     updateFooter()
   }
-  private func makeDirectory() -> NativeView {
-    let controls = NativeStack(.horizontal, spacing: 8, alignment: .center)
-    controls.append(sections, share: 1)
-    controls.append(
-      ContentAction("Refresh", symbol: "arrow.clockwise", iconOnly: true, in: context) {
-        [weak self] in self?.reset()
-      })
-    var buttons: [NativeView] = [
-      ContentAction("New Gadget…", symbol: "plus", in: context) { [weak self] in
-        if let self { navigate(to: server.appending(components: "gadget", "new")) }
-      },
-      ContentAction("Gadget Library", in: context) { [weak self] in
-        if let self { navigate(to: server.appending(component: "gadget")) }
-      },
-    ]
-    if let sessionID {
-      buttons.append(
-        ContentAction("Open Session Workspace", in: context) { [weak self] in
-          if let self { navigate(to: server.appending(components: "c", sessionID)) }
-        })
-    }
-    let actions = NativeStack(.horizontal, spacing: 12, alignment: .center, views: buttons)
-    let body = NativeStack(spacing: 10, insets: .init(16))
-    body.append(controls)
-    body.append(NativeScrollPane(content: actions, axis: .horizontal))
-    body.append(list, share: 1)
-    body.append(footer)
-    return body
-  }
   private func select(_ directory: GadgetDirectory) {
     guard choice != directory else { return }
     choice = directory
@@ -658,16 +660,6 @@ private final class GadgetLibrary: NativeSlot {
     list.apply(rows: [])
     read()
   }
-  private func open(_ id: String) {
-    if case .session(let session) = choice {
-      navigate(
-        to: server.appending(components: "c", session).appending(queryItems: [
-          URLQueryItem(name: "gadget", value: id)
-        ]))
-    } else {
-      navigate(to: server.appending(components: "gadget", id))
-    }
-  }
   private func navigate(to url: URL) {
     stop()
     page = url
@@ -681,12 +673,6 @@ private final class GadgetLibrary: NativeSlot {
     body.append(GadgetWebView(url: url, websiteData: websiteData, in: context), share: 1)
     content = body
   }
-  private var emptyMessage: String {
-    guard choice == .shared else { return "No gadgets in this list." }
-    return fromOpened
-      ? "Nothing yet. Gadgets shared with you show up here after you open their link."
-      : "Nothing yet. Gadgets people share with you or your groups show up here."
-  }
   private func updateFooter() {
     if load != nil || !loaded && error == nil {
       footer.content = LoadingCaptionView(title: "Loading gadgets…")
@@ -695,7 +681,13 @@ private final class GadgetLibrary: NativeSlot {
     } else if cursor != nil {
       footer.content = ContentAction("Load More", in: context) { [weak self] in self?.read() }
     } else if order.isEmpty {
-      footer.content = contentLabel(emptyMessage, font: context.font(.body), color: .secondaryText)
+      let empty =
+        choice != .shared
+        ? "No gadgets in this list."
+        : fromOpened
+          ? "Nothing yet. Gadgets shared with you show up here after you open their link."
+          : "Nothing yet. Gadgets people share with you or your groups show up here."
+      footer.content = contentLabel(empty, font: context.font(.body), color: .secondaryText)
     } else {
       footer.content = nil
     }

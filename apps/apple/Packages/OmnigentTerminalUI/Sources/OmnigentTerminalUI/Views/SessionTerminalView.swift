@@ -23,8 +23,7 @@ public struct TerminalLinkOpener {
 final class TerminalLinkHandler {
   var open: (@MainActor (URL) async -> Bool)?
   func bind(to controller: TerminalSurfaceController, opener: TerminalLinkOpener?) {
-    open = opener?.open
-    controller.linkHandler = self
+    (open, controller.linkHandler) = (opener?.open, self)
   }
   func unbind(from controller: TerminalSurfaceController?) {
     if controller?.linkHandler === self { controller?.linkHandler = nil }
@@ -33,9 +32,7 @@ final class TerminalLinkHandler {
 }
 
 extension PendingClipboardWrite {
-  var confirmationText: String {
-    String(localized: "The terminal copied \(text.count) characters.")
-  }
+  var confirmationText: String { String(localized: "The terminal copied \(text.count) characters.") }
 }
 
 extension TerminalSearch {
@@ -47,28 +44,24 @@ extension TerminalSearch {
 }
 
 struct TerminalStatusCard: Equatable {
-  let title: String
-  let detail: String
-  let symbol: String
+  let title, detail, symbol: String
   let canRetry: Bool
   init?(_ state: TerminalConnectionState) {
     switch state {
     case .closed(let reason):
       (title, detail) = Self.closedCopy(reason)
-      symbol = "terminal"
-      canRetry = true
+      (symbol, canRetry) = ("terminal", true)
     case .failed(let failure) where Self.shellIsGone(failure.message):
-      title = "This terminal isn't running"
-      detail =
+      (title, detail, symbol, canRetry) = (
+        "This terminal isn't running",
         "Its shell may have ended when the host restarted. Reattach if it comes back, or "
-        + "close this tab and open a new terminal."
-      symbol = "terminal"
-      canRetry = true
+          + "close this tab and open a new terminal.", "terminal", true
+      )
     case .failed(let failure):
-      title = failure.requiresSignIn ? "Sign in again" : "Terminal connection failed"
-      detail = failure.message
-      symbol = "exclamationmark.triangle"
-      canRetry = !failure.requiresSignIn
+      (title, detail, symbol, canRetry) = (
+        failure.requiresSignIn ? "Sign in again" : "Terminal connection failed", failure.message,
+        "exclamationmark.triangle", !failure.requiresSignIn
+      )
     default: return nil
     }
   }
@@ -121,8 +114,7 @@ public final class SessionTerminalView: NativeLayoutView {
   private var appliedAppearance: TerminalAppearance?
   #if os(macOS)
     private var keyboard: PageFocusView?
-    private var shown = false
-    private var active = false
+    private var (shown, active) = (false, false)
   #endif
   /// Links follow this pane's owner even when a controller moves between windows.
   public var openTerminalURL: TerminalLinkOpener? { didSet { updatePage() } }
@@ -132,14 +124,12 @@ public final class SessionTerminalView: NativeLayoutView {
   public convenience init(controller: TerminalSurfaceController, opener: TerminalLinkOpener? = nil)
   {
     self.init(frame: .zero)
-    current = controller
-    openTerminalURL = opener
+    (current, openTerminalURL) = (controller, opener)
   }
   /// Builds a controller for the connection once, when first shown.
   public convenience init(connection: any TerminalConnection, opener: TerminalLinkOpener? = nil) {
     self.init(frame: .zero)
-    self.connection = connection
-    openTerminalURL = opener
+    (self.connection, openTerminalURL) = (connection, opener)
   }
   private override init(frame: CGRect) {
     super.init(frame: frame)
@@ -154,19 +144,16 @@ public final class SessionTerminalView: NativeLayoutView {
       return
     }
     page.unmount()
-    holder.result = nil
-    connection = nil
-    current = controller
-    appliedAppearance = nil
     unavailable?.removeFromSuperview()
-    unavailable = nil
+    (holder.result, connection, current, appliedAppearance, unavailable) = (
+      nil, nil, controller, nil, nil
+    )
     if mounted { attach() }
   }
   /// Whether this pane is visible and is the active pane.
   public func updateFocus(isShown: Bool, isActive: Bool) {
     #if os(macOS)
-      shown = isShown
-      active = isActive
+      (shown, active) = (isShown, isActive)
       if keyboard == nil {
         let view = PageFocusView(frame: .zero)
         addSubview(view)
@@ -184,13 +171,12 @@ public final class SessionTerminalView: NativeLayoutView {
       }
       attach()
     } else {
-      defaultsObservation = nil
+      (defaultsObservation, appliedAppearance) = (nil, nil)
       observation.cancel()
       #if os(macOS)
         keyboard?.update(target: nil, isShown: false, isActive: false)
       #endif
       page.unmount()
-      appliedAppearance = nil
     }
   }
   private func attach() {
@@ -242,19 +228,21 @@ public final class SessionTerminalView: NativeLayoutView {
 final class TerminalUnavailableView: NativeLayoutView {
   private let stack: NativeStack
   init(message: String) {
-    let icon = NativeIcon(symbol: "exclamationmark.triangle", pointSize: 28)
     let title = NativeLabel("Terminal unavailable", font: .preferredFont(forTextStyle: .headline))
     let detail = NativeLabel(message, secondary: true)
-    for label in [title, detail] { label.align(.center) }
-    stack = NativeStack(.vertical, spacing: 8, alignment: .center, views: [icon, title, detail])
+    title.align(.center)
+    detail.align(.center)
+    stack = NativeStack(
+      .vertical, spacing: 8, alignment: .center,
+      views: [NativeIcon(symbol: "exclamationmark.triangle", pointSize: 28), title, detail])
     super.init(frame: .zero)
     addSubview(stack)
   }
   override func arrange(in rect: CGRect) {
     let size = stack.contentSizeThatFits(width: min(520, rect.width * 0.92))
-    let left = floor(rect.minX + (rect.width - size.width) / 2)
-    let top = floor(rect.minY + (rect.height - size.height) / 2)
-    stack.place(x: left, y: top, width: size.width, height: size.height)
+    stack.place(
+      x: floor(rect.minX + (rect.width - size.width) / 2),
+      y: floor(rect.minY + (rect.height - size.height) / 2), width: size.width, height: size.height)
   }
 }
 
@@ -276,8 +264,7 @@ final class TerminalUnavailableView: NativeLayoutView {
     private weak var baseline: AnyObject?
     private var needsBaseline = false
     func begin(after event: NSEvent?) {
-      isPending = !Self.movesThroughList(event)
-      needsBaseline = isPending
+      (isPending, needsBaseline) = (!Self.movesThroughList(event), !Self.movesThroughList(event))
       recordBaseline()
     }
     func cancel() { isPending = false }
@@ -291,8 +278,9 @@ final class TerminalUnavailableView: NativeLayoutView {
       return window.makeFirstResponder(view)
     }
     static func release(_ view: NSView) {
-      guard let window = unsafe view.window, window.firstResponder === view else { return }
-      window.makeFirstResponder(nil)
+      if let window = unsafe view.window, window.firstResponder === view {
+        window.makeFirstResponder(nil)
+      }
     }
     static func movesThroughList(_ event: NSEvent?) -> Bool {
       guard let event, event.type == .keyDown else { return false }
@@ -304,8 +292,7 @@ final class TerminalUnavailableView: NativeLayoutView {
     }
     private func recordBaseline() {
       guard needsBaseline, let window else { return }
-      baseline = Self.owner(of: window.firstResponder)
-      needsBaseline = false
+      (baseline, needsBaseline) = (Self.owner(of: window.firstResponder), false)
     }
   }
 
@@ -313,8 +300,7 @@ final class TerminalUnavailableView: NativeLayoutView {
   public final class PageFocusView: NSView {
     private let request = TerminalFocusRequest()
     private weak var target: NSView?
-    private var shown = false
-    private var wantsKeyboard = false
+    private var (shown, wantsKeyboard) = (false, false)
     private var pending: Task<Void, Never>?
     /// Transparent to mouse events.
     public override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -329,8 +315,7 @@ final class TerminalUnavailableView: NativeLayoutView {
       let wants = isShown && isActive
       guard shown != isShown || wantsKeyboard != wants || self.target !== target else { return }
       let leaving = shown && !isShown ? self.target : nil
-      self.target = target
-      shown = isShown
+      (self.target, shown) = (target, isShown)
       if wantsKeyboard != wants {
         wantsKeyboard = wants
         if wants { request.begin(after: NSApp.currentEvent) } else { request.cancel() }
@@ -345,8 +330,9 @@ final class TerminalUnavailableView: NativeLayoutView {
       pending = nil
       guard request.isPending, request.window != nil, let target else { return }
       pending = Task { [weak self, weak target] in
-        do { try await Task.sleep(for: TerminalFocusRequest.settleDelay) } catch { return }
-        guard !Task.isCancelled, let self, let target else { return }
+        guard (try? await Task.sleep(for: TerminalFocusRequest.settleDelay)) != nil,
+          !Task.isCancelled, let self, let target
+        else { return }
         request.complete(target)
       }
     }

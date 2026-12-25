@@ -30,10 +30,7 @@ pub const fn is_transport_close(code: u16) -> bool {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct AttachConfig => "Tunables for [`TerminalAttach`]." {
-        pub retry: RetryConfig => "Reconnect policy.",
-        pub max_reconnects: u32 => "Consecutive failed reconnects before the attach gives up.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct AttachConfig { pub retry: RetryConfig, pub max_reconnects: u32 }
 }
 
 pub(crate) const DEFAULT_RETRY: RetryConfig = RetryConfig {
@@ -56,18 +53,34 @@ impl Default for AttachConfig {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "TerminalClosedReason"))] pub enum ClosedReason => "Why the terminal attach closed without an error." {
-        TerminalEnded { reason: String => "The server's close reason." } => "4404: the terminal is gone or not running (its process exited, or it was deleted).",
-        Detached { reason: String => "The server's close reason." } => "4405: this attach was detached; the terminal still runs and can be reattached.",
-        ServerClosed { code: u16 => "The close code.", reason: String => "The close reason.", } => "The server closed the attach on purpose with another code.",
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "TerminalClosedReason"))] pub enum ClosedReason {
+        TerminalEnded { reason: String }, Detached { reason: String }, ServerClosed { code: u16, reason: String }
     }
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum AttachFailure => "A failure that stops the attach until the caller starts it again." {
-        #[error("sign in again to attach to this terminal: {detail}")] AuthenticationRequired { detail: String => "What the server or platform said." } => "The credentials were missing or rejected (401, an auth challenge, or 1008 \"authentication required\").",
-        #[error("not allowed to attach to this terminal: {detail}")] AccessDenied { detail: String => "What the server said.", read_only: bool => "Whether the denied attach was already read-only.", } => "The caller may not attach this way (403, or 1008 \"not authorized\").",
-        #[error("the server could not attach the terminal: {reason}")] ServerError { reason: String => "The close reason." } => "4500: the server's bridge failed.",
-        #[error("no server replica could reach this terminal's host")] WrongReplica => "4400 again after redialling without the slice key.",
-        #[error("lost the terminal connection after {attempts} reconnect attempts: {last}")] ReconnectBudgetExhausted { last: LinkError => "Why the last attempt ended.", attempts: u32 => "Attempts made.", } => "The reconnect budget ran out.",
-        #[error("{0}")] Unrecoverable(LinkError) => "A failure retrying cannot fix: a redirect, TLS, platform cancellation, a run of 404s, or a host contract violation.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum AttachFailure {
+        #[error("sign in again to attach to this terminal: {detail}")] AuthenticationRequired { detail: String },
+        #[error("not allowed to attach to this terminal: {detail}")] AccessDenied { detail: String, read_only: bool },
+        #[error("the server could not attach the terminal: {reason}")] ServerError { reason: String },
+        #[error("no server replica could reach this terminal's host")] WrongReplica,
+        #[error("lost the terminal connection after {attempts} reconnect attempts: {last}")] ReconnectBudgetExhausted { last: LinkError, attempts: u32 },
+        #[error("{0}")] Unrecoverable(LinkError)
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum AttachState {
+        Idle, Connecting, Attached { read_only: bool }, Reconnecting { reason: LinkError, failures: u32, delay_ms: u64 },
+        Closed { reason: ClosedReason }, Stopped, Failed { error: AttachFailure }
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "TerminalInputDropReason"))] pub enum DropReason { NotAttached, ReadOnly }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum AttachInput {
+        Start, Stop, Foreground, Input { bytes: Vec<u8> }, Resize { size: GridSize },
+        ConnectFailed { attempt: AttemptId, error: TransportError }, Opened { attempt: AttemptId },
+        Message { attempt: AttemptId, message: SocketMessage }, Ended { attempt: AttemptId, end: SocketEnd },
+        SendFailed { attempt: AttemptId, error: TransportError }, TimerFired { token: TimerToken }
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum AttachOutput {
+        Connect { attempt: AttemptId, options: AttachOptions }, Send { attempt: AttemptId, message: SocketMessage },
+        Close { attempt: AttemptId, code: u16, reason: String }, ScheduleTimer { token: TimerToken, delay_ms: u64 },
+        CancelTimer { token: TimerToken }, StateChanged { state: AttachState }, ResetScreen, Output { bytes: Vec<u8> },
+        TmuxReplies { queries: Vec<String> }, ClipboardWrite { data: Vec<u8> },
+        UnknownFrame { frame_type: String, raw: Map<String, Value> }, FrameRejected { error: FrameError }, InputDropped { len: usize, reason: DropReason }
     }
 }
 
@@ -79,78 +92,17 @@ impl AttachFailure {
     }
 }
 
+pub_structs! {
+    #[derive(Debug, Clone)] struct Attempt { id: AttemptId, opened_at_ms: Option<u64>, sent_size: Option<GridSize> }
+    /// Pure state machine for one terminal attach. See the [module docs](self).
+    #[derive(Debug, Clone)] pub struct TerminalAttach<J> {
+        config: AttachConfig, options: AttachOptions, keyless: bool, jitter: J, ids: Ids, retry: Retry,
+        state: AttachState, attempt: Option<Attempt>, reconnect_timer: Option<TimerToken>, size: Option<GridSize>, ever_attached: bool,
+    }
+}
+
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum AttachState => "The user-visible attach state." {
-        Idle => "Never started.",
-        Connecting => "The first attempt since [`AttachInput::Start`] is in flight.",
-        Attached { read_only: bool => "Whether input is disabled." } => "The socket is open and the terminal is streaming.",
-        Reconnecting { reason: LinkError => "Why the last attempt ended.", failures: u32 => "Consecutive failed attempts, 0 after a healthy attach (which redials at once).", delay_ms: u64 => "The wait before the next attempt, in ms.", } => "The connection was lost; another attempt is pending or in flight.",
-        Closed { reason: ClosedReason => "Why." } => "The server ended the attach deliberately.",
-        Stopped => "The caller detached.",
-        Failed { error: AttachFailure => "The failure." } => "A failure.",
-    }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "TerminalInputDropReason"))] pub enum DropReason => "Why input was not sent." {
-        NotAttached => "The socket is not open.",
-        ReadOnly => "The attach is read-only.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum AttachInput => "Inputs to [`TerminalAttach::handle`]." {
-        Start => "Attach, or reattach after `Closed`, `Stopped` or `Failed`, with a fresh reconnect budget.",
-        Stop => "Detach and close the socket.",
-        Foreground => "The app (or window) became visible.",
-        Input { bytes: Vec<u8> => "The bytes." } => "Bytes the user typed, pasted or produced with the mouse, already encoded by the renderer.",
-        Resize { size: GridSize => "The new size." } => "The renderer's grid size changed.",
-        ConnectFailed { attempt: AttemptId => "The attempt.", error: TransportError => "The host's error.", } => "[`crate::realtime::WebSocketTransport::connect`] resolved `Err`.",
-        Opened { attempt: AttemptId => "The attempt." } => "[`crate::realtime::MessageSink::opened`].",
-        Message { attempt: AttemptId => "The attempt.", message: SocketMessage => "The frame.", } => "[`crate::realtime::MessageSink::message`].",
-        Ended { attempt: AttemptId => "The attempt.", end: SocketEnd => "How it ended.", } => "[`crate::realtime::MessageSink::ended`].",
-        SendFailed { attempt: AttemptId => "The attempt it was sent on.", error: TransportError => "The host's error.", } => "Sending an [`AttachOutput::Send`] failed.",
-        TimerFired { token: TimerToken => "Its token." } => "A timer scheduled with [`AttachOutput::ScheduleTimer`] fired.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum AttachOutput => "Work for the driver, in execution order." {
-        Connect { attempt: AttemptId => "The new attempt.", options: AttachOptions => "The options for this attempt; the slice key is dropped after a 4400 close.", } => "Build the upgrade request with [`super::TerminalEndpoint::attach_request`] and these options (fresh credentials), and connect it with a sink for `attempt`.",
-        Send { attempt: AttemptId => "The attempt.", message: SocketMessage => "The frame.", } => "Send `message` (binary input or a text control frame) on `attempt`'s socket.",
-        Close { attempt: AttemptId => "The attempt.", code: u16 => "The close code.", reason: String => "The close reason.", } => "Close `attempt`'s socket, or cancel its handshake.",
-        ScheduleTimer { token: TimerToken => "The token.", delay_ms: u64 => "The delay from the current `now_ms`.", } => "Deliver [`AttachInput::TimerFired`] with `token` after `delay_ms`.",
-        CancelTimer { token: TimerToken => "The token." } => "The timer `token` is no longer needed.",
-        StateChanged { state: AttachState => "The new state." } => "The public state changed.",
-        ResetScreen => "A reattach is starting: clear the renderer's screen before the next output (the server's seed of the current screen).",
-        Output { bytes: Vec<u8> => "The bytes." } => "Pane output for the renderer.",
-        TmuxReplies { queries: Vec<String> => "Query identifiers." } => "The queries tmux answers itself on this attach.",
-        ClipboardWrite { data: Vec<u8> => "UTF-8 bytes." } => "tmux copied a selection: offer it to the local clipboard.",
-        UnknownFrame { frame_type: String => "Its `type`.", raw: Map<String, Value> => "The frame.", } => "A control frame this client does not know. Log it.",
-        FrameRejected { error: FrameError => "Why." } => "A control frame that could not be decoded. The attach continues; log it.",
-        InputDropped { len: usize => "How many bytes.", reason: DropReason => "Why.", } => "Input that was not sent. Show it (for example \"Not connected\" or \"Read-only\").",
-    }
-}
-
-#[derive(Debug, Clone)]
-struct Attempt {
-    id: AttemptId,
-    opened_at_ms: Option<u64>,
-    sent_size: Option<GridSize>,
-}
-
-enum Loss {
-    Retry(LinkError),
-    Fail(AttachFailure),
-    Close(ClosedReason),
-    Keyless(LinkError),
-}
-
-/// Pure state machine for one terminal attach. See the [module docs](self).
-#[derive(Debug, Clone)]
-pub struct TerminalAttach<J> {
-    config: AttachConfig,
-    options: AttachOptions,
-    keyless: bool,
-    jitter: J,
-    ids: Ids,
-    retry: Retry,
-    state: AttachState,
-    attempt: Option<Attempt>,
-    reconnect_timer: Option<TimerToken>,
-    size: Option<GridSize>,
-    ever_attached: bool,
+    enum Loss { Retry(LinkError), Fail(AttachFailure), Close(ClosedReason), Keyless(LinkError) }
 }
 
 impl<J: JitterSource> TerminalAttach<J> {
@@ -198,40 +150,37 @@ impl<J: JitterSource> TerminalAttach<J> {
                 self.size = Some(size);
                 self.send_size(&mut out);
             }
-            AttachInput::ConnectFailed { attempt, error } => {
-                if self.is_current(attempt) {
-                    let loss = connection_loss(ConnectionFailure::Transport(error));
-                    self.lose(now_ms, loss, false, &mut out);
-                }
+            AttachInput::ConnectFailed { attempt, error } if self.is_current(attempt) => {
+                self.lose(
+                    now_ms,
+                    connection_loss(ConnectionFailure::Transport(error)),
+                    false,
+                    &mut out,
+                );
             }
-            AttachInput::Opened { attempt } => {
-                if self.is_current(attempt) {
-                    self.opened(now_ms, &mut out);
-                }
+            AttachInput::Opened { attempt } if self.is_current(attempt) => {
+                self.opened(now_ms, &mut out);
             }
-            AttachInput::Message { attempt, message } => {
-                if self.is_current(attempt) {
-                    self.message(now_ms, message, &mut out);
-                }
+            AttachInput::Message { attempt, message } if self.is_current(attempt) => {
+                self.message(now_ms, message, &mut out);
             }
-            AttachInput::Ended { attempt, end } => {
-                if self.is_current(attempt) {
-                    let loss = self.classify_end(end);
-                    self.lose(now_ms, loss, false, &mut out);
-                }
+            AttachInput::Ended { attempt, end } if self.is_current(attempt) => {
+                let loss = self.classify_end(end);
+                self.lose(now_ms, loss, false, &mut out);
             }
-            AttachInput::SendFailed { attempt, error } => {
-                if self.is_current(attempt) {
-                    let loss = Loss::Retry(LinkError::SendFailed(error));
-                    self.lose(now_ms, loss, true, &mut out);
-                }
+            AttachInput::SendFailed { attempt, error } if self.is_current(attempt) => {
+                self.lose(
+                    now_ms,
+                    Loss::Retry(LinkError::SendFailed(error)),
+                    true,
+                    &mut out,
+                );
             }
-            AttachInput::TimerFired { token } => {
-                if self.reconnect_timer == Some(token) {
-                    self.reconnect_timer = None;
-                    self.connect(&mut out);
-                }
+            AttachInput::TimerFired { token } if self.reconnect_timer == Some(token) => {
+                self.reconnect_timer = None;
+                self.connect(&mut out);
             }
+            _ => {}
         }
         out
     }
@@ -333,11 +282,12 @@ impl<J: JitterSource> TerminalAttach<J> {
             return;
         };
         if attempt.opened_at_ms.is_some() {
-            let loss = Loss::Fail(AttachFailure::Unrecoverable(LinkError::HostContract {
-                message: "opened was reported twice for one socket".to_owned(),
-            }));
-            self.lose(now_ms, loss, true, out);
-            return;
+            return self.lose(
+                now_ms,
+                contract_loss("opened was reported twice for one socket"),
+                true,
+                out,
+            );
         }
         attempt.opened_at_ms = Some(now_ms);
         self.retry.on_live();
@@ -358,13 +308,14 @@ impl<J: JitterSource> TerminalAttach<J> {
         if self
             .attempt
             .as_ref()
-            .is_some_and(|attempt| attempt.opened_at_ms.is_none())
+            .is_some_and(|a| a.opened_at_ms.is_none())
         {
-            let loss = Loss::Fail(AttachFailure::Unrecoverable(LinkError::HostContract {
-                message: "a message arrived before the socket opened".to_owned(),
-            }));
-            self.lose(now_ms, loss, true, out);
-            return;
+            return self.lose(
+                now_ms,
+                contract_loss("a message arrived before the socket opened"),
+                true,
+                out,
+            );
         }
         out.push(match ServerFrame::decode(message) {
             Ok(ServerFrame::Output(bytes)) => AttachOutput::Output { bytes },
@@ -481,19 +432,12 @@ impl<J: JitterSource> TerminalAttach<J> {
             Loss::Retry(error) => error,
         };
         match self.retry.after_loss(&error, live_for_ms, &mut self.jitter) {
-            RetryDecision::GiveUp => self.set_state(
-                AttachState::Failed {
-                    error: AttachFailure::Unrecoverable(error),
-                },
-                out,
-            ),
+            RetryDecision::GiveUp => self.fail(AttachFailure::Unrecoverable(error), out),
             RetryDecision::Reconnect { failures, .. } if failures > self.config.max_reconnects => {
-                self.set_state(
-                    AttachState::Failed {
-                        error: AttachFailure::ReconnectBudgetExhausted {
-                            last: error,
-                            attempts: failures - 1,
-                        },
+                self.fail(
+                    AttachFailure::ReconnectBudgetExhausted {
+                        last: error,
+                        attempts: failures - 1,
                     },
                     out,
                 );
@@ -518,12 +462,22 @@ impl<J: JitterSource> TerminalAttach<J> {
         }
     }
 
+    fn fail(&mut self, error: AttachFailure, out: &mut Vec<AttachOutput>) {
+        self.set_state(AttachState::Failed { error }, out);
+    }
+
     fn set_state(&mut self, state: AttachState, out: &mut Vec<AttachOutput>) {
         if self.state != state {
             self.state = state.clone();
             out.push(AttachOutput::StateChanged { state });
         }
     }
+}
+
+fn contract_loss(message: &str) -> Loss {
+    Loss::Fail(AttachFailure::Unrecoverable(LinkError::HostContract {
+        message: message.to_owned(),
+    }))
 }
 
 fn connection_loss(failure: ConnectionFailure) -> Loss {

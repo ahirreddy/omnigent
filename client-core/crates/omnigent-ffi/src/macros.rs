@@ -2,88 +2,74 @@
 
 use std::collections::BTreeMap;
 
+pub(crate) type StrMap<V> = BTreeMap<String, V>;
 pub(crate) fn map_vec<T, U: From<T>>(items: Vec<T>) -> Vec<U> {
     items.into_iter().map(Into::into).collect()
 }
-
 pub(crate) fn map_opt<T, U: From<T>>(value: Option<T>) -> Option<U> {
     value.map(Into::into)
 }
-
 pub(crate) fn u32_of(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
-
 pub(crate) fn u64_of(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
-
 pub(crate) fn usize_of(value: u64) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }
-
 pub(crate) fn to_entries<K, V, E>(map: BTreeMap<K, V>, f: impl Fn(K, V) -> E) -> Vec<E> {
     map.into_iter().map(|(k, v)| f(k, v)).collect()
 }
-
 pub(crate) fn from_entries<K: Ord, V, E>(items: Vec<E>, f: impl Fn(E) -> (K, V)) -> BTreeMap<K, V> {
     items.into_iter().map(f).collect()
 }
 
-pub(crate) type StrMap<V> = BTreeMap<String, V>;
-
 macro_rules! entry_pairs {
-    (@build $Entry:ident $k:ident $v:ident) => { $Entry { $k, $v } };
-    (@build $Entry:ident $k:ident $v:ident into) => { $Entry { $k, $v: $v.into() } };
-    (@from $e:ident $v:ident) => { $e.$v };
-    (@from $e:ident $v:ident into) => { $e.$v.into() };
-    ($( $vis:vis ($to:ident, $from:ident) : $Val:ty => $Entry:ident { $k:ident, $v:ident $(, $conv:ident)? }; )+) => {
+    (@b $E:ident $k:ident $v:ident) => { $E { $k, $v } };
+    (@b $E:ident $k:ident $v:ident into) => { $E { $k, $v: $v.into() } };
+    (@f $e:ident $v:ident) => { $e.$v };
+    (@f $e:ident $v:ident into) => { $e.$v.into() };
+    ($( $vis:vis ($to:ident, $from:ident) : $Val:ty => $E:ident { $k:ident, $v:ident $(, $c:ident)? }; )+) => {
         $(
-            $vis fn $to(map: $crate::macros::StrMap<$Val>) -> Vec<$Entry> {
-                $crate::macros::to_entries(map, |$k, $v| $crate::macros::entry_pairs!(@build $Entry $k $v $($conv)?))
+            $vis fn $to(map: $crate::macros::StrMap<$Val>) -> Vec<$E> {
+                $crate::macros::to_entries(map, |$k, $v| $crate::macros::entry_pairs!(@b $E $k $v $($c)?))
             }
-            $vis fn $from(items: Vec<$Entry>) -> $crate::macros::StrMap<$Val> {
-                $crate::macros::from_entries(items, |e| (e.$k, $crate::macros::entry_pairs!(@from e $v $($conv)?)))
+            $vis fn $from(items: Vec<$E>) -> $crate::macros::StrMap<$Val> {
+                $crate::macros::from_entries(items, |e| (e.$k, $crate::macros::entry_pairs!(@f e $v $($c)?)))
             }
         )+
     };
 }
-pub(crate) use entry_pairs;
 
 macro_rules! debug_name {
     ($($Ty:ident),+ $(,)?) => {
         $(impl std::fmt::Debug for $Ty {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str(stringify!($Ty))
-            }
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(stringify!($Ty)) }
         })+
     };
 }
-pub(crate) use debug_name;
 
 macro_rules! ffi_records {
-    (@fields [$(#[$m:meta])*] [$($d:path),*] $N:ident [$($out:tt)*]) => {
-        $(#[$m])*
-        #[derive(Debug, $($d,)* uniffi::Record)]
-        pub struct $N { $($out)* }
+    (@f [$(#[$m:meta])*] [$($d:path),*] $N:ident [$($out:tt)*]) => {
+        $(#[$m])* #[derive(Debug, $($d,)* uniffi::Record)] pub struct $N { $($out)* }
     };
-    (@fields $m:tt $d:tt $N:ident [$($out:tt)*] ? $f:ident : $t:ty $(, $($rest:tt)*)?) => {
-        $crate::macros::ffi_records!(@fields $m $d $N [$($out)* #[uniffi(default)] pub $f: $t,] $($($rest)*)?);
+    (@f $m:tt $d:tt $N:ident [$($out:tt)*] ? $f:ident : $t:ty $(, $($r:tt)*)?) => {
+        $crate::macros::ffi_records!(@f $m $d $N [$($out)* #[uniffi(default)] pub $f: $t,] $($($r)*)?);
     };
-    (@fields $m:tt $d:tt $N:ident [$($out:tt)*] $(#[$fm:meta])* $f:ident : $t:ty $(, $($rest:tt)*)?) => {
-        $crate::macros::ffi_records!(@fields $m $d $N [$($out)* $(#[$fm])* pub $f: $t,] $($($rest)*)?);
+    (@f $m:tt $d:tt $N:ident [$($out:tt)*] $(#[$fm:meta])* $f:ident : $t:ty $(, $($r:tt)*)?) => {
+        $crate::macros::ffi_records!(@f $m $d $N [$($out)* $(#[$fm])* pub $f: $t,] $($($r)*)?);
     };
     (@one $(#[$m:meta])* [$($d:path),* $(,)?] $N:ident { $($body:tt)* }) => {
-        $crate::macros::ffi_records!(@fields [$(#[$m])*] [$($d),*] $N [] $($body)*);
+        $crate::macros::ffi_records!(@f [$(#[$m])*] [$($d),*] $N [] $($body)*);
     };
     (@one $(#[$m:meta])* $N:ident { $($body:tt)* }) => {
-        $crate::macros::ffi_records!(@fields [$(#[$m])*] [Clone, PartialEq, Eq, Hash] $N [] $($body)*);
+        $crate::macros::ffi_records!(@f [$(#[$m])*] [Clone, PartialEq, Eq, Hash] $N [] $($body)*);
     };
     ($( $(#[$m:meta])* $([$($d:path),* $(,)?])? pub struct $N:ident { $($body:tt)* } )+) => {
         $($crate::macros::ffi_records!(@one $(#[$m])* $([$($d),*])? $N { $($body)* });)+
     };
 }
-pub(crate) use ffi_records;
 
 macro_rules! ffi_enums {
     (@one $(#[$m:meta])* [$($d:path),* $(,)?] $N:ident { $($body:tt)* }) => {
@@ -96,7 +82,6 @@ macro_rules! ffi_enums {
         $($crate::macros::ffi_enums!(@one $(#[$m])* $([$($d),*])? $N { $($body)* });)+
     };
 }
-pub(crate) use ffi_enums;
 
 macro_rules! map_struct {
     (
@@ -123,75 +108,63 @@ macro_rules! map_struct {
         }
     };
 }
-pub(crate) use map_struct;
 
 macro_rules! struct_from {
-    (@build $default:ident $override:ident => Self { $($body:tt)* }) => {
-        $crate::macros::map_struct!($override => Self { $($body)* })
-    };
-    (@build $default:ident => Self { $($body:tt)* }) => {
-        $crate::macros::map_struct!($default => Self { $($body)* })
-    };
-    (
-        $Src:ty => $Dst:path {
-            $( same: [$($same:ident),* $(,)?] $(,)? )?
-            $( clone: [$($cl:ident),* $(,)?] $(,)? )?
-            $( into: [$($into:ident),* $(,)?] $(,)? )?
-            $( opt_into: [$($opt:ident),* $(,)?] $(,)? )?
-            $( vec_into: [$($vec:ident),* $(,)?] $(,)? )?
-            $( pre($p:ident): { $($pk:ident : $pv:expr),* $(,)? } $(,)? )?
-            $( set($s:ident): { $($k:ident : $v:expr),* $(,)? } $(,)? )?
-            $( rest: $rest:expr $(,)? )?
-        }
-    ) => {
-        impl From<$Src> for $Dst {
+    (@b $default:ident $ov:ident => Self { $($body:tt)* }) => { $crate::macros::map_struct!($ov => Self { $($body)* }) };
+    (@b $default:ident => Self { $($body:tt)* }) => { $crate::macros::map_struct!($default => Self { $($body)* }) };
+    ($( $Src:ty => $Dst:path {
+        $( same: [$($same:ident),* $(,)?] $(,)? )?
+        $( clone: [$($cl:ident),* $(,)?] $(,)? )?
+        $( into: [$($into:ident),* $(,)?] $(,)? )?
+        $( opt_into: [$($opt:ident),* $(,)?] $(,)? )?
+        $( vec_into: [$($vec:ident),* $(,)?] $(,)? )?
+        $( pre($p:ident): { $($pk:ident : $pv:expr),* $(,)? } $(,)? )?
+        $( set($s:ident): { $($k:ident : $v:expr),* $(,)? } $(,)? )?
+        $( rest: $rest:expr $(,)? )?
+    } $(;)? )+) => {
+        $(impl From<$Src> for $Dst {
             fn from(value: $Src) -> Self {
-                $( let $p = &value; )?
-                $( $( let $pk = $pv; )* )?
-                $( let $s = value; )?
-                $crate::macros::struct_from!(@build value $($s)? => Self {
+                $( let $p = &value; )? $( $( let $pk = $pv; )* )? $( let $s = value; )?
+                $crate::macros::struct_from!(@b value $($s)? => Self {
                     $( same: [$($same),*], )? $( clone: [$($cl),*], )? $( into: [$($into),*], )?
                     $( opt_into: [$($opt),*], )? $( vec_into: [$($vec),*], )?
-                    vars: [ $( $( $pk, )* )? ],
-                    set: { $( $( $k: $v, )* )? },
-                    $( rest: $rest, )?
+                    vars: [ $( $( $pk, )* )? ], set: { $( $( $k: $v, )* )? }, $( rest: $rest, )?
                 })
             }
-        }
+        })+
     };
 }
-pub(crate) use struct_from;
 
 macro_rules! bidi_struct_from {
-    (
-        $A:path, $B:path {
-            $( same: [$($same:ident),* $(,)?], )?
-            $( into: [$($into:ident),* $(,)?], )?
-            $( opt_into: [$($opt:ident),* $(,)?], )?
-            $( vec_into: [$($vec:ident),* $(,)?], )?
-            $( pre_b($pb:ident): { $($pkb:ident : $pvb:expr),* $(,)? }, )?
-            $( to_b($sb:ident): { $($kb:ident : $vb:expr),* $(,)? }, )?
-            $( pre_a($pa:ident): { $($pka:ident : $pva:expr),* $(,)? }, )?
-            $( to_a($sa:ident): { $($ka:ident : $va:expr),* $(,)? }, )?
-        }
-    ) => {
-        $crate::macros::struct_from!($A => $B {
-            $( same: [$($same),*], )? $( into: [$($into),*], )?
-            $( opt_into: [$($opt),*], )? $( vec_into: [$($vec),*], )?
-            $( pre($pb): { $($pkb: $pvb),* }, )? $( set($sb): { $($kb: $vb),* }, )?
-        });
-        $crate::macros::struct_from!($B => $A {
-            $( same: [$($same),*], )? $( into: [$($into),*], )?
-            $( opt_into: [$($opt),*], )? $( vec_into: [$($vec),*], )?
-            $( pre($pa): { $($pka: $pva),* }, )? $( set($sa): { $($ka: $va),* }, )?
-        });
+    ($( $A:path, $B:path {
+        $( same: [$($same:ident),* $(,)?] $(,)? )?
+        $( into: [$($into:ident),* $(,)?] $(,)? )?
+        $( opt_into: [$($opt:ident),* $(,)?] $(,)? )?
+        $( vec_into: [$($vec:ident),* $(,)?] $(,)? )?
+        $( pre_b($pb:ident): { $($pkb:ident : $pvb:expr),* $(,)? } $(,)? )?
+        $( to_b($sb:ident): { $($kb:ident : $vb:expr),* $(,)? } $(,)? )?
+        $( pre_a($pa:ident): { $($pka:ident : $pva:expr),* $(,)? } $(,)? )?
+        $( to_a($sa:ident): { $($ka:ident : $va:expr),* $(,)? } $(,)? )?
+    } $(;)? )+) => {
+        $($crate::macros::struct_from! {
+            $A => $B {
+                $( same: [$($same),*], )? $( into: [$($into),*], )?
+                $( opt_into: [$($opt),*], )? $( vec_into: [$($vec),*], )?
+                $( pre($pb): { $($pkb: $pvb),* }, )? $( set($sb): { $($kb: $vb),* }, )?
+            };
+            $B => $A {
+                $( same: [$($same),*], )? $( into: [$($into),*], )?
+                $( opt_into: [$($opt),*], )? $( vec_into: [$($vec),*], )?
+                $( pre($pa): { $($pka: $pva),* }, )? $( set($sa): { $($ka: $va),* }, )?
+            };
+        })+
     };
 }
-pub(crate) use bidi_struct_from;
 
 macro_rules! enum_from {
-    ($Src:path => $Dst:path {
-        unit: [$($u:ident),* $(,)?] $(, $arm:pat $(if $g:expr)? => $body:expr)* $(,)?
+    (@one $Src:path => $Dst:path {
+        unit: [$($u:ident),* $(,)?] $(,)?
+        $( $arm:pat $(if $g:expr)? => $body:expr ),* $(,)?
     }) => {
         impl From<$Src> for $Dst {
             fn from(value: $Src) -> Self {
@@ -203,52 +176,54 @@ macro_rules! enum_from {
             }
         }
     };
-    ($Src:path => $Dst:path {
+    (@one $Src:path => $Dst:path {
         $( $arm:pat $(if $g:expr)? => $body:expr ),* $(,)?
     }) => {
         impl From<$Src> for $Dst {
             fn from(value: $Src) -> Self {
                 use $Src as S;
-                match value {
-                    $( $arm $(if $g)? => $body, )*
-                }
+                match value { $( $arm $(if $g)? => $body, )* }
             }
         }
     };
+    ($( $Src:path => $Dst:path { $($body:tt)* } $(;)? )+) => {
+        $($crate::macros::enum_from!(@one $Src => $Dst { $($body)* });)+
+    };
 }
-pub(crate) use enum_from;
 
 macro_rules! mirror_enum {
+    (@def $(#[$m:meta])* $N:ident { $($V:ident),+ }) => {
+        $(#[$m])* #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)] pub enum $N { $($V,)+ }
+    };
+    (@to $N:ident => $W:path { $($V:ident),+ }) => {
+        impl From<$N> for $W { fn from(value: $N) -> Self { match value { $($N::$V => Self::$V,)+ } } }
+    };
+    (@from $N:ident <= $W:path { $($V:ident),+; $Fb:ident }) => {
+        impl From<$W> for $N {
+            fn from(value: $W) -> Self {
+                use $W as Src;
+                match value { $(Src::$V => Self::$V,)+ Src::Unknown { .. } => Self::$Fb }
+            }
+        }
+    };
     () => {};
     ($(#[$m:meta])* pub enum $N:ident => $W:path { $($V:ident),+ $(,)? } $($rest:tt)*) => {
-        $(#[$m])* #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)] pub enum $N { $($V,)+ }
-        impl From<$N> for $W {
-            fn from(value: $N) -> Self { match value { $($N::$V => Self::$V,)+ } }
-        }
+        $crate::macros::mirror_enum!(@def $(#[$m])* $N { $($V),+ });
+        $crate::macros::mirror_enum!(@to $N => $W { $($V),+ });
         $crate::macros::mirror_enum! { $($rest)* }
     };
     ($(#[$m:meta])* pub enum $N:ident <= $W:path { $($V:ident),+ $(,)?; fallback: $Fb:ident } $($rest:tt)*) => {
-        $(#[$m])* #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)] pub enum $N { $($V,)+ }
-        impl From<$W> for $N {
-            fn from(value: $W) -> Self {
-                use $W as Src;
-                match value { $(Src::$V => Self::$V,)+ Src::Unknown { .. } => Self::$Fb }
-            }
-        }
+        $crate::macros::mirror_enum!(@def $(#[$m])* $N { $($V),+ });
+        $crate::macros::mirror_enum!(@from $N <= $W { $($V),+; $Fb });
         $crate::macros::mirror_enum! { $($rest)* }
     };
     ($(#[$m:meta])* pub enum $N:ident <=> $W:path { $($V:ident),+ $(,)?; fallback: $Fb:ident } $($rest:tt)*) => {
-        $crate::macros::mirror_enum! { $(#[$m])* pub enum $N => $W { $($V),+ } }
-        impl From<$W> for $N {
-            fn from(value: $W) -> Self {
-                use $W as Src;
-                match value { $(Src::$V => Self::$V,)+ Src::Unknown { .. } => Self::$Fb }
-            }
-        }
+        $crate::macros::mirror_enum!(@def $(#[$m])* $N { $($V),+ });
+        $crate::macros::mirror_enum!(@to $N => $W { $($V),+ });
+        $crate::macros::mirror_enum!(@from $N <= $W { $($V),+; $Fb });
         $crate::macros::mirror_enum! { $($rest)* }
     };
 }
-pub(crate) use mirror_enum;
 
 macro_rules! export_fns {
     () => {};
@@ -261,7 +236,6 @@ macro_rules! export_fns {
         $crate::macros::export_fns! { $($rest)* }
     };
 }
-pub(crate) use export_fns;
 
 macro_rules! session_methods {
     (@pass $a:ident) => { $a };
@@ -275,48 +249,18 @@ macro_rules! session_methods {
     (@map ($res:expr) vec) => { $res.map($crate::macros::map_vec) };
     (@map ($res:expr) opt) => { $res.map($crate::macros::map_opt) };
     (@map ($res:expr) unit) => { $res.map(|_| ()) };
-    (@err ($res:expr)) => { $res.map_err(crate::errors::CoreError::from) };
-    (@err ($res:expr) $err:expr) => { $res.map_err($err) };
+    (@fin $this:ident $res:ident) => { $res.map_err(crate::errors::CoreError::from) };
+    (@fin $this:ident $res:ident publish $($r:tt)*) => {{ $this.events_published().await; $crate::macros::session_methods!(@fin $this $res $($r)*) }};
+    (@fin $this:ident $res:ident err($e:expr) $($mode:ident)?) => { $crate::macros::session_methods!(@map ($res) $($mode)?).map_err($e) };
+    (@fin $this:ident $res:ident $mode:ident) => { $crate::macros::session_methods!(@map ($res) $mode).map_err(crate::errors::CoreError::from) };
+    (@bind $this:ident ($s:ident)) => { let $s = $this.sessions(); };
+    (@bind $this:ident ($t:ident, $s:ident)) => { let ($t, $s) = ($this, $this.sessions()); };
     (@munch [$($out:tt)*]) => { #[uniffi::export] impl ClientCore { $($out)* } };
-    (@munch [$($out:tt)*] $(#[$m:meta])* fwd $n:ident $(= $t:ident)? ($($a:ident : $ty:ty $(= $p:ident)?),* $(,)?) -> $r:ty => publish err($e:expr) $($mode:ident)?; $($rest:tt)*) => {
+    (@munch [$($out:tt)*] $(#[$m:meta])* fwd $n:ident $(= $t:ident)? ($($a:ident : $ty:ty $(= $p:ident)?),* $(,)?) -> $r:ty $(=> $($fin:ident $(($e:expr))?)+)?; $($rest:tt)*) => {
         $crate::macros::session_methods!(@munch [$($out)* $(#[$m])*
             pub async fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> {
                 let res = $crate::macros::session_methods!(@call self $n $($t)? ($($crate::macros::session_methods!(@pass $a $($p)?)),*)).await;
-                self.events_published().await;
-                $crate::macros::session_methods!(@err ($crate::macros::session_methods!(@map (res) $($mode)?)) $e)
-            }
-        ] $($rest)*);
-    };
-    (@munch [$($out:tt)*] $(#[$m:meta])* fwd $n:ident $(= $t:ident)? ($($a:ident : $ty:ty $(= $p:ident)?),* $(,)?) -> $r:ty => publish $($mode:ident)?; $($rest:tt)*) => {
-        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])*
-            pub async fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> {
-                let res = $crate::macros::session_methods!(@call self $n $($t)? ($($crate::macros::session_methods!(@pass $a $($p)?)),*)).await;
-                self.events_published().await;
-                $crate::macros::session_methods!(@err ($crate::macros::session_methods!(@map (res) $($mode)?)))
-            }
-        ] $($rest)*);
-    };
-    (@munch [$($out:tt)*] $(#[$m:meta])* fwd $n:ident $(= $t:ident)? ($($a:ident : $ty:ty $(= $p:ident)?),* $(,)?) -> $r:ty => err($e:expr) $($mode:ident)?; $($rest:tt)*) => {
-        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])*
-            pub async fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> {
-                let res = $crate::macros::session_methods!(@call self $n $($t)? ($($crate::macros::session_methods!(@pass $a $($p)?)),*)).await;
-                $crate::macros::session_methods!(@err ($crate::macros::session_methods!(@map (res) $($mode)?)) $e)
-            }
-        ] $($rest)*);
-    };
-    (@munch [$($out:tt)*] $(#[$m:meta])* fwd $n:ident $(= $t:ident)? ($($a:ident : $ty:ty $(= $p:ident)?),* $(,)?) -> $r:ty => $($mode:ident)?; $($rest:tt)*) => {
-        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])*
-            pub async fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> {
-                let res = $crate::macros::session_methods!(@call self $n $($t)? ($($crate::macros::session_methods!(@pass $a $($p)?)),*)).await;
-                $crate::macros::session_methods!(@err ($crate::macros::session_methods!(@map (res) $($mode)?)))
-            }
-        ] $($rest)*);
-    };
-    (@munch [$($out:tt)*] $(#[$m:meta])* fwd $n:ident $(= $t:ident)? ($($a:ident : $ty:ty $(= $p:ident)?),* $(,)?) -> $r:ty; $($rest:tt)*) => {
-        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])*
-            pub async fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> {
-                let res = $crate::macros::session_methods!(@call self $n $($t)? ($($crate::macros::session_methods!(@pass $a $($p)?)),*)).await;
-                $crate::macros::session_methods!(@err (res))
+                $crate::macros::session_methods!(@fin self res $($($fin $(($e))?)+)?)
             }
         ] $($rest)*);
     };
@@ -332,31 +276,12 @@ macro_rules! session_methods {
     (@munch [$($out:tt)*] $(#[$m:meta])* async fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> $r:ty => raw |$this:ident| $b:expr; $($rest:tt)*) => {
         $crate::macros::session_methods!(@munch [$($out)* $(#[$m])* pub async fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> { let $this = self; $b }] $($rest)*);
     };
-    (@munch [$($out:tt)*] $(#[$m:meta])* async fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> $r:ty => publish $($mode:ident)? |$this:ident, $s:ident| $b:expr; $($rest:tt)*) => {
+    (@munch [$($out:tt)*] $(#[$m:meta])* async fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> $r:ty => $($fin:ident $(($e:expr))?)* |$($args:ident),+| $b:expr; $($rest:tt)*) => {
         $crate::macros::session_methods!(@munch [$($out)* $(#[$m])*
             pub async fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> {
-                let ($this, $s) = (self, self.sessions());
+                $crate::macros::session_methods!(@bind self ($($args),+));
                 let res = $b.await;
-                self.events_published().await;
-                $crate::macros::session_methods!(@err ($crate::macros::session_methods!(@map (res) $($mode)?)))
-            }
-        ] $($rest)*);
-    };
-    (@munch [$($out:tt)*] $(#[$m:meta])* async fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> $r:ty => err($e:expr) $($mode:ident)? |$s:ident| $b:expr; $($rest:tt)*) => {
-        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])*
-            pub async fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> {
-                let $s = self.sessions();
-                let res = $b.await;
-                $crate::macros::session_methods!(@err ($crate::macros::session_methods!(@map (res) $($mode)?)) $e)
-            }
-        ] $($rest)*);
-    };
-    (@munch [$($out:tt)*] $(#[$m:meta])* async fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> $r:ty => $($mode:ident)? |$s:ident| $b:expr; $($rest:tt)*) => {
-        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])*
-            pub async fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> {
-                let $s = self.sessions();
-                let res = $b.await;
-                $crate::macros::session_methods!(@err ($crate::macros::session_methods!(@map (res) $($mode)?)))
+                $crate::macros::session_methods!(@fin self res $($fin $(($e))?)*)
             }
         ] $($rest)*);
     };
@@ -374,7 +299,6 @@ macro_rules! session_methods {
     };
     ($($item:tt)*) => { $crate::macros::session_methods!(@munch [] $($item)*); };
 }
-pub(crate) use session_methods;
 
 macro_rules! export_impl {
     (@munch $Ty:ident [$($out:tt)*]) => { #[uniffi::export] impl $Ty { $($out)* } };
@@ -392,4 +316,8 @@ macro_rules! export_impl {
     };
     ($Ty:ident { $($item:tt)* }) => { $crate::macros::export_impl!(@munch $Ty [] $($item)*); };
 }
-pub(crate) use export_impl;
+
+pub(crate) use {
+    bidi_struct_from, debug_name, entry_pairs, enum_from, export_fns, export_impl, ffi_enums,
+    ffi_records, map_struct, mirror_enum, session_methods, struct_from,
+};

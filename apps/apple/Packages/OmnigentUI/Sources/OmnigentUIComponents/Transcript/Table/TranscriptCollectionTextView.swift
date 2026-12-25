@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import Observation
 import OmnigentCoreFFI
 import OmnigentPlatform
 
@@ -12,7 +11,6 @@ extension TranscriptTableRow {
     return activity
   }
 }
-
 #if os(iOS)
   import UIKit
 
@@ -26,10 +24,10 @@ extension TranscriptTableRow {
     private(set) var figures: TranscriptCollectionFigures?
     var messageStatus: TranscriptCollectionMessageStatus?
     var actionFooter: TranscriptCollectionAnswerFooter?
-    var fileCards: TranscriptCollectionFileCards?
+    var fileCards: TranscriptFileCards?
     var promptButton: UIButton?
-    var mentionChips: TranscriptCollectionMentionChips?
-    var avatarView: TranscriptCollectionAvatar?
+    var mentionChips: TranscriptMentionChips?
+    var avatarView: TranscriptAvatarView?
     let bubbleView = UIView()
     var workedLabel: NativeLabel?
     private(set) var frames: TranscriptCollectionTextFrames?
@@ -195,7 +193,6 @@ extension TranscriptTableRow {
       }
     }
   }
-
   extension TranscriptCollectionTextView {
     private func showDrawing(
       _ message: TranscriptTableTextMessage, row: TranscriptTableRow, next: TranscriptTableShown,
@@ -286,8 +283,7 @@ extension TranscriptTableRow {
       linkWatcher.stop()
       runView?.endSelecting()
       detachView(&runView)
-      awaitedWidth = nil
-      bubbleView.isHidden = true
+      (awaitedWidth, bubbleView.isHidden) = (nil, true)
       workedLabel?.isHidden = true
       detach(&figures)
       if message.role == .answer {
@@ -382,7 +378,7 @@ extension TranscriptTableRow {
         clearAvatar()
         return
       }
-      let view = mount(&avatarView) { TranscriptCollectionAvatar(frame: frame) }
+      let view = mount(&avatarView) { TranscriptAvatarView(frame: frame) }
       view.frame = frame
       view.show(author: author)
       view.accessibilityCustomActions = messageAccessibilityActions()
@@ -478,7 +474,8 @@ extension TranscriptTableRow {
       }
       let awaiting = message.row.awaitingAgentSince != nil
       let hasPromptState = message.role == .user && message.decoration.promptState != nil
-      guard awaiting || hasPromptState || (message.role == .answer && message.decoration.showsActions)
+      guard
+        awaiting || hasPromptState || (message.role == .answer && message.decoration.showsActions)
       else {
         clearActionFooter()
         return
@@ -509,8 +506,7 @@ extension TranscriptTableRow {
       }
     }
   }
-
-  extension TranscriptCollectionTextView: TranscriptCollectionFlashRow,
+  extension TranscriptCollectionTextView: TranscriptFlashRow,
     UIContextMenuInteractionDelegate, TranscriptCollectionMessageActions
   {
     var flashFrame: CGRect {
@@ -560,7 +556,6 @@ extension TranscriptTableRow {
       return CGRect(origin: runView.frame.origin, size: frames.run.size).contains(point)
     }
   }
-
   @MainActor protocol TranscriptCollectionMessageActions: TranscriptCollectionRowView
   where Self: UIView {
     var style: TranscriptCollectionTextStyle { get }
@@ -568,9 +563,19 @@ extension TranscriptTableRow {
     var selectionDocument: NSAttributedString? { get }
     func endMessageSelection()
   }
-
   extension TranscriptCollectionMessageActions {
     func openLink(_ url: URL) { style.environment.openLink(url) }
+    func linkPrimaryAction(for textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+      guard case .link(let url) = textItem.content else { return defaultAction }
+      return UIAction { [weak self] _ in self?.openLink(url) }
+    }
+    func selectionEditMenu(
+      for range: NSRange, in text: NSAttributedString?, suggestedActions: [UIMenuElement]
+    ) -> UIMenu? {
+      guard let text, range.length > 0 else { return nil }
+      return UIMenu.insertingInline(
+        selectionMenu(for: text.messageCopyText(in: range), range: range), into: suggestedActions)
+    }
     func messageMenu() -> [UIMenuElement] {
       guard let row = actionRow, let values = style.environment.values else { return [] }
       let (actions, copy) = (values.conversationActions, values.copyWithConfirmation)
@@ -680,7 +685,6 @@ extension TranscriptTableRow {
       return result
     }
   }
-
   final class TranscriptCollectionMessageStatus: UIView {
     private let image = NativeIcon()
     private let label = NativeLabel("", secondary: true)
@@ -705,8 +709,7 @@ extension TranscriptTableRow {
       let resolvedFont: UIFont =
         values.legibilityWeight == .bold
         ? .systemFont(ofSize: baseFont.pointSize, weight: .semibold)
-        : (info.isEmphasized
-          ? .systemFont(ofSize: baseFont.pointSize, weight: .medium) : baseFont)
+        : (info.isEmphasized ? .systemFont(ofSize: baseFont.pointSize, weight: .medium) : baseFont)
       let tint = info.tint?.resolve(in: values) ?? .secondaryLabel
       (label.font, label.textColor, image.tintColor) = (resolvedFont, tint, tint)
       image.image = UIImage(
@@ -742,7 +745,6 @@ extension TranscriptTableRow {
         leading: reserved, top: 0, width: textWidth, height: height, in: width, rtl: rtl)
     }
   }
-
   final class TranscriptCollectionAnswerFooter: UIView {
     private typealias Inputs = (values: NativeViewContext?, submission: PendingSubmission?)
     private let style: TranscriptCollectionTextStyle
@@ -828,7 +830,8 @@ extension TranscriptTableRow {
       setAccessibleElements(
         ([caption.isHidden ? nil : caption, submitButton] as [NativeView?]).compactMap { $0 }
           + controls)
-      let isPromptStatus = row.awaitingAgentSince != nil || (row.role == .user && decoration.promptState != nil)
+      let isPromptStatus =
+        row.awaitingAgentSince != nil || (row.role == .user && decoration.promptState != nil)
       return place(controls, rtl: rtl, pending: isPromptStatus)
     }
     private func configureSubmission(_ offer: PendingSubmission?, id: String, enabled: Bool) {
@@ -867,7 +870,8 @@ extension TranscriptTableRow {
         let values = style.environment.values ?? NativeViewContext()
         let state = decoration.promptState ?? (row.isQueuedPending ? .queued : .submitted)
         caption.attributedText = MessageActionRow.awaitingAttributed(
-          state: state, reason: row.awaitingAgentSince != nil ? reason : nil, font: style.captionFont,
+          state: state, reason: row.awaitingAgentSince != nil ? reason : nil,
+          font: style.captionFont,
           locale: style.locale, in: values)
         caption.align(rtl ? .left : .right)
         caption.configureAccessibility(
@@ -919,7 +923,8 @@ extension TranscriptTableRow {
       }
       let captionSize = caption.isHidden ? .zero : controlSize(caption)
       guard !controls.isEmpty else {
-        position(caption, captionSize, leading: pending ? columnWidth - captionSize.width : 0, top: 0)
+        position(
+          caption, captionSize, leading: pending ? columnWidth - captionSize.width : 0, top: 0)
         return captionSize.height
       }
       let sizes = controls.map(controlSize)
@@ -958,7 +963,6 @@ extension TranscriptTableRow {
       return top + lineHeight
     }
   }
-
   private final class AnswerActionButton: UIButton {
     private var item: MessageActionItem?
     private let copyReset = TranscriptCopyReset()

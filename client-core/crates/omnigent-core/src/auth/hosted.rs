@@ -13,24 +13,8 @@ use crate::macros::pub_structs;
 pub const LOCAL_USER_ID: &str = "local";
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConnectedServer => "What a successful connect confirmed." {
-        pub base_url: String => "The canonical API root.",
-        pub user_id: String => "The confirmed user id.",
-        pub scope: ServerIdentityScope => "The account scope for per-account state.",
-        pub single_user: bool => "The connection is to the explicit single-user runtime, without credentials.",
-        pub sidebar_read: SidebarRead => "The server can return the initial sidebar in one read.",
-        pub queue_message_event: bool => "The server protocol accepts queue events; each session still advertises its own modes.",
-    }
-    #[derive(Debug)] pub struct HostedConnection => "A connection to one server with fixed credentials." {
-        endpoint: ServerEndpoint,
-        bearer: Option<SecretString>,
-        expected_user_id: Option<String>,
-        confirmed_user_id: Option<String>,
-        connected: bool,
-        single_user: bool,
-        paired_single_user: Option<bool>,
-        generation: u64,
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ConnectedServer { pub base_url: String, pub user_id: String, pub scope: ServerIdentityScope, pub single_user: bool, pub sidebar_read: SidebarRead, pub queue_message_event: bool }
+    #[derive(Debug)] pub struct HostedConnection { endpoint: ServerEndpoint, bearer: Option<SecretString>, expected_user_id: Option<String>, confirmed_user_id: Option<String>, connected: bool, single_user: bool, paired_single_user: Option<bool>, generation: u64 }
 }
 
 impl HostedConnection {
@@ -327,6 +311,7 @@ mod tests {
     use super::*;
     use crate::auth::endpoint::DATABRICKS_ORG_HEADER;
     use crate::auth::testing::{ScriptedTransport, WORKSPACE_DOMAIN, header};
+    use crate::testing::{chk, eqs};
     use futures::executor::block_on;
     const MOUNT: &str = "/api/2.0/omnigent";
     const TOKEN: &str = "fixture-token-not-a-real-credential";
@@ -343,38 +328,29 @@ mod tests {
         t.json(200, LOCAL_INFO).json(200, r#"{"user_id":"local"}"#);
         let ep = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
         let mut local = HostedConnection::new(ep.clone(), None, None).unwrap();
-        assert_eq!(block_on(local.connect(&t)).unwrap().user_id, "local");
-        assert_eq!(
-            local.rotate_bearer(SecretString::new("t")),
-            Err(E::UnsupportedAuthentication)
-        );
         let t_bad = ScriptedTransport::new();
         t_bad.json(200, HOSTED_INFO);
         let mut c_bad = HostedConnection::new(ep, None, None).unwrap();
-        assert_eq!(
-            block_on(c_bad.connect(&t_bad)),
-            Err(E::UnsupportedAuthentication)
-        );
-        let t = ScriptedTransport::new();
-        t.json(200, HOSTED_INFO)
+        let th = ScriptedTransport::new();
+        th.json(200, HOSTED_INFO)
             .json(200, r#"{"user_id":"alice"}"#)
             .json(401, "{}")
             .json(200, HOSTED_INFO)
             .json(200, r#"{"user_id":"bob"}"#);
         let mut conn =
             HostedConnection::new(hosted(), Some(SecretString::new(TOKEN)), None).unwrap();
-        assert_eq!(
-            conn.rotate_bearer(SecretString::new("r")),
-            Err(E::NotConnected)
-        );
-        assert_eq!(block_on(conn.connect(&t)).unwrap().user_id, "alice");
+        eqs! {
+            block_on(local.connect(&t)).unwrap().user_id => "local";
+            local.rotate_bearer(SecretString::new("t")) => Err(E::UnsupportedAuthentication);
+            block_on(c_bad.connect(&t_bad)) => Err(E::UnsupportedAuthentication);
+            conn.rotate_bearer(SecretString::new("r")) => Err(E::NotConnected);
+            block_on(conn.connect(&th)).unwrap().user_id => "alice";
+        }
         conn.rotate_bearer(SecretString::new("renewed")).unwrap();
-        assert_eq!(
-            block_on(conn.get_json(&t, "/v1/sessions", &[])),
-            Err(E::Unauthorized { reason: None })
-        );
-        assert!(!conn.is_connected());
-        assert_eq!(block_on(conn.connect(&t)), Err(E::IdentityMismatch));
+        eqs! {
+            block_on(conn.get_json(&th, "/v1/sessions", &[])) => Err(E::Unauthorized { reason: None });
+            (conn.is_connected(), block_on(conn.connect(&th))) => (false, Err(E::IdentityMismatch));
+        }
         let ep_org = ServerEndpoint::new(&format!(
             "https://fixture.cloud.{WORKSPACE_DOMAIN}:8443{MOUNT}?o=123"
         ))
@@ -386,11 +362,7 @@ mod tests {
             .json(200, "bad");
         let mut co = HostedConnection::new(ep_org, Some(SecretString::new(TOKEN)), None).unwrap();
         block_on(co.connect(&to)).unwrap();
-        assert_eq!(header(&to.take()[0], DATABRICKS_ORG_HEADER), Some("123"));
-        assert_eq!(block_on(co.get_json(&to, "/v1/x", &[])), Err(E::Forbidden));
-        assert!(matches!(
-            block_on(co.get_json(&to, "/v1/x", &[])),
-            Err(E::MalformedResponse { .. })
-        ));
+        eqs! { header(&to.take()[0], DATABRICKS_ORG_HEADER) => Some("123"); block_on(co.get_json(&to, "/v1/x", &[])) => Err(E::Forbidden); }
+        chk! { block_on(co.get_json(&to, "/v1/x", &[])) => Err(E::MalformedResponse { .. }); }
     }
 }

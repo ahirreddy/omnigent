@@ -3,16 +3,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use futures::future::join_all;
 use serde_json::json;
 
-use super::requests::{acknowledgement, uncertain_ack, validate_identifier};
+use super::requests::{
+    acknowledgement, invalid_input, session_path, uncertain_ack, validate_identifier,
+};
 use super::sessions::{SessionChange, SessionSummary, decode_snapshot_value};
 use super::{ClientCore, ClientEvent, SessionError, State, lock};
 use crate::http::HttpTransport;
 use crate::session_families::NESTED_MEMBER_EDIT_REFUSAL;
 
 pub(super) fn nested_member_refusal() -> SessionError {
-    SessionError::InvalidInput {
-        reason: NESTED_MEMBER_EDIT_REFUSAL.to_owned(),
-    }
+    invalid_input(NESTED_MEMBER_EDIT_REFUSAL)
 }
 
 pub(super) fn family_changed_by(
@@ -124,15 +124,13 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Moves `session_id` into the nest of `destination_id`, or out of its nest with `None` (`PATCH /v1/sessions/{id}` with `nest_source_id`, servers that report `session_nest_moves`).
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::ReadOnly`] for a session the caller doesn't own; [`SessionError::DeliveryUncertain`] for an unreadable acknowledgement; the write errors, such as the server's refusal of a session it can't move.
     pub async fn move_to_nest(
         &self,
         session_id: &str,
         destination_id: Option<&str>,
     ) -> Result<SessionSummary, SessionError> {
         dispatched!(self, {
-            validate_identifier(session_id)?;
+            let path = session_path(session_id, "")?;
             if let Some(destination) = destination_id {
                 validate_identifier(destination)?;
             }
@@ -147,7 +145,6 @@ impl<T: HttpTransport> ClientCore<T> {
                     cached.and_then(|row| row.family.as_ref().map(|family| family.id.clone()));
                 (left, state.metadata_epoch(session_id))
             };
-            let path = format!("/v1/sessions/{session_id}");
             let body = json!({ "nest_source_id": destination_id });
             let response = self
                 .write(self.prepare("PATCH", &path, &[], Some(&body))?)

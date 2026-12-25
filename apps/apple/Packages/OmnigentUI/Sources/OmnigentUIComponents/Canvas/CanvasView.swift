@@ -6,7 +6,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 nonisolated struct CanvasScroll: Equatable {
   var offset: CGPoint
   var content: CGSize
@@ -14,15 +13,9 @@ nonisolated struct CanvasScroll: Equatable {
   var visible: CGRect
 }
 nonisolated struct CanvasGeometry: Equatable {
-  static let cardWidth: CGFloat = 280
-  static let cardHeight: CGFloat = 132
-  static let gridStep: CGFloat = 32
-  static let margin: CGFloat = 64
-  static let minZoom: CGFloat = 0.05
-  static let maxZoom: CGFloat = 2.5
-  static let zoomStep: CGFloat = 1.25
-  static let maxDots: CGFloat = 60_000
-  static let drawMargin: CGFloat = 400
+  static let (cardWidth, cardHeight, gridStep): (CGFloat, CGFloat, CGFloat) = (280, 132, 32)
+  static let (margin, minZoom, maxZoom): (CGFloat, CGFloat, CGFloat) = (64, 0.05, 2.5)
+  static let (zoomStep, maxDots, drawMargin): (CGFloat, CGFloat, CGFloat) = (1.25, 60_000, 400)
   static let maxCoordinate = 1_000_000
   let origin: CGPoint
   let size: CGSize
@@ -133,7 +126,6 @@ private final class CanvasPane: NativeLayoutView {
     alignment: .center)
   private let (failure, board, main) = (NativeSlot(), NativeSlot(), NativeStack())
   private let panel = ProjectBoardQuickView()
-  private var width = ProjectBoardQuickView.storedWidth()
   private var (panelID, awaitedProject): (String?, String?) = (nil, nil)
   private var previous: CanvasViewState?
   private var (hasProjectButton, context) = (false, NativeViewContext())
@@ -144,15 +136,8 @@ private final class CanvasPane: NativeLayoutView {
     strip.describeContent("Canvases")
     main.setViews([header, strip, failure, contentDivider()])
     main.append(board, share: 1)
-    addSubview(main)
-    addSubview(panel)
-    panel.resize = { [weak self] delta in
-      guard let self else { return }
-      self.width = ProjectBoardQuickView.resizeWidth(
-        self.width, delta: delta, rtl: self.context.isRightToLeft,
-        containerWidth: self.bounds.width)
-      self.requestLayout()
-    }
+    addSubviews([main, panel])
+    panel.bindResize(in: self) { [weak self] in self?.context.isRightToLeft == true }
   }
   func show(_ input: CanvasView, in context: NativeViewContext) {
     let styleChanged =
@@ -197,11 +182,7 @@ private final class CanvasPane: NativeLayoutView {
     }
   }
   override func arrange(in rect: CGRect) {
-    let split = rect.divided(
-      atDistance: panel.isHidden ? 0 : min(width, max(0, rect.width - 120)),
-      from: context.isRightToLeft ? .minXEdge : .maxXEdge)
-    if !panel.isHidden { panel.place(in: split.slice) }
-    main.place(in: split.remainder)
+    main.place(in: panel.placeSplit(in: rect, rtl: context.isRightToLeft))
   }
   private func makeHeader(_ state: CanvasViewState) -> NativeView {
     let title = contentLabel("Canvas", font: context.font(.title2, weight: .semibold))
@@ -353,8 +334,7 @@ private final class CanvasCardView: NativeLayoutView {
   }
   private func makeLink(_ request: CanvasPullRequest, in ctx: NativeViewContext) -> ContentAction {
     let button = ContentAction(request.text, symbol: "arrow.triangle.pull", in: ctx) {
-      [weak self] in
-      if let url = self?.card?.pullRequest?.url { self?.board?.openLink(url) }
+      [weak self] in if let url = self?.card?.pullRequest?.url { self?.board?.openLink(url) }
     }
     button.identify("canvas-card-pull-request")
     button.explain(request.tooltip)
@@ -472,18 +452,15 @@ private final class CanvasBoardSurface: NativeLayoutView {
     let zoom: CGFloat
     let origin: CGPoint
   }
-  private let grid = CanvasDotGrid(frame: .zero)
-  private let scroll = CanvasScrollView(frame: .zero)
+  private let (grid, scroll) = (CanvasDotGrid(frame: .zero), CanvasScrollView(frame: .zero))
   private let (controls, create, empty) = (NativeSlot(), NativeSlot(), NativeSlot())
   private var state: CanvasViewState?
   private var (actions, context) = (CanvasActions(), NativeViewContext())
   private var geometry = CanvasGeometry(cards: [])
   private var zoom: CGFloat = 1
   private var (followsFit, refit, updating) = (true, false, false)
-  private var previous: CanvasScroll?
-  private var viewports: [String: Viewport] = [:]
-  private var destination: CGPoint?
-  private var cards: [String: CanvasCardView] = [:]
+  private var (previous, viewports): (CanvasScroll?, [String: Viewport]) = (nil, [:])
+  private var (destination, cards): (CGPoint?, [String: CanvasCardView]) = (nil, [:])
   private var dragOffset = CGSize.zero
   private(set) var dragging: String?
   private var margin = CGPoint.zero
@@ -500,8 +477,7 @@ private final class CanvasBoardSurface: NativeLayoutView {
     if self.state?.cards.map(\.id) != state.cards.map(\.id) { refit = true }
     if self.state?.cards != state.cards { geometry = CanvasGeometry(cards: state.cards) }
     let refreshControls =
-      self.state == nil
-      || (self.actions.resetLayout == nil) != (actions.resetLayout == nil)
+      self.state == nil || (self.actions.resetLayout == nil) != (actions.resetLayout == nil)
       || (self.actions.newSession == nil) != (actions.newSession == nil)
       || self.context.isEnabled != context.isEnabled || self.context.isDark != context.isDark
     (self.state, self.actions, self.context) = (state, actions, context)
@@ -537,8 +513,8 @@ private final class CanvasBoardSurface: NativeLayoutView {
     margin = CGPoint(
       x: max(0, (size.width - scaled.width) / 2), y: max(0, (size.height - scaled.height) / 2))
     let limit =
-      (CGFloat(CanvasGeometry.maxCoordinate) * 2 + CanvasGeometry.cardWidth
-        + CanvasGeometry.margin * 2) * CanvasGeometry.maxZoom
+      (CGFloat(CanvasGeometry.maxCoordinate) * 2 + CanvasGeometry.cardWidth + CanvasGeometry.margin
+        * 2) * CanvasGeometry.maxZoom
     scroll.resize(
       CGSize(
         width: min(limit, max(size.width, scaled.width)),
@@ -601,9 +577,8 @@ private final class CanvasBoardSurface: NativeLayoutView {
     view.position(
       at: CGRect(
         x: margin.x + (base.width + delta.width) * zoom,
-        y: margin.y + (base.height + delta.height) * zoom,
-        width: CanvasGeometry.cardWidth * zoom, height: CanvasGeometry.cardHeight * zoom),
-      zoom: zoom)
+        y: margin.y + (base.height + delta.height) * zoom, width: CanvasGeometry.cardWidth * zoom,
+        height: CanvasGeometry.cardHeight * zoom), zoom: zoom)
   }
   func select(_ id: String) {
     guard context.isEnabled else { return }
@@ -648,8 +623,8 @@ private final class CanvasBoardSurface: NativeLayoutView {
     let area = ContentInsets(Theme.Spacing.medium).inset(rect, rtl: rtl)
     let size = controls.contentSizeThatFits(width: area.width, height: area.height)
     controls.place(
-      x: rtl ? area.maxX - size.width : area.minX, y: area.maxY - size.height,
-      width: size.width, height: size.height)
+      x: rtl ? area.maxX - size.width : area.minX, y: area.maxY - size.height, width: size.width,
+      height: size.height)
     let corner = ContentInsets(Theme.Spacing.large).inset(rect, rtl: rtl)
     if !create.isHidden {
       create.place(
@@ -658,8 +633,8 @@ private final class CanvasBoardSurface: NativeLayoutView {
     if !empty.isHidden {
       let label = empty.contentSizeThatFits(width: area.width)
       empty.place(
-        x: area.midX - label.width / 2, y: area.midY - label.height / 2,
-        width: label.width, height: label.height)
+        x: area.midX - label.width / 2, y: area.midY - label.height / 2, width: label.width,
+        height: label.height)
     }
   }
   private func setupActions() {
@@ -721,8 +696,7 @@ private final class CanvasScrollView: NativeScrollView {
     super.init(frame: frame)
     installPlatformScroll()
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
   func go(to point: CGPoint) {
     let next = CGPoint(
       x: min(max(0, canvas.frame.width - visible.width), max(0, point.x)),
@@ -865,14 +839,13 @@ private final class CanvasDotGrid: NativeLayoutView {
     let rows = indices(top, extent: bounds.height, count: lattice.rows)
     let columns = indices(left, extent: bounds.width, count: lattice.columns)
     let grid = Grid(columns: columns.count, rows: rows.count, zoom: zoom)
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    dots.frame = CGRect(
-      origin: CGPoint(
-        x: left + CGFloat(columns.lowerBound) * distance,
-        y: top + CGFloat(rows.lowerBound) * distance), size: bounds.size)
-    dots.fillColor = NativeColor.secondaryText.withAlphaComponent(0.3).cgColor
-    if drawn != grid { (drawn, dots.path) = (grid, grid.path) }
-    CATransaction.commit()
+    withoutLayerAnimations {
+      dots.frame = CGRect(
+        origin: CGPoint(
+          x: left + CGFloat(columns.lowerBound) * distance,
+          y: top + CGFloat(rows.lowerBound) * distance), size: bounds.size)
+      dots.fillColor = NativeColor.secondaryText.withAlphaComponent(0.3).cgColor
+      if drawn != grid { (drawn, dots.path) = (grid, grid.path) }
+    }
   }
 }

@@ -20,16 +20,22 @@ const LOCAL_USER: &str = "local";
 const DEFAULT_WORKSPACE: &str = "0";
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum NotificationError => "A push payload, ledger or scope that cannot be used." {
-        #[error("invalid notification server URL: {0}")] InvalidServerUrl(HostedAuthError) => "The server URL is not an accepted API root.",
-        #[error("the notification scope has an empty {field}")] EmptyIdentity { field: &'static str => "`user_id` or `workspace_id`." } => "An empty user or workspace id.",
-        #[error("the notification has no omnigent payload")] MissingPayload => "No `omnigent` object in the payload: not an Omnigent notification.",
-        #[error("unsupported notification payload version {version}")] UnsupportedVersion { version: String => "The version as sent." } => "A payload version other than [`PAYLOAD_VERSION`].",
-        #[error("the notification payload has no string {field}")] MissingField { field: &'static str => "The field." } => "A required string field is missing or not a string.",
-        #[error("the notification {field} is not a valid identifier")] InvalidIdentifier { field: &'static str => "The field." } => "A session, event or installation id that is not a plain identifier.",
-        #[error("unknown notification kind {kind:?}")] UnknownKind { kind: String => "The kind as sent." } => "A `kind` this client does not know.",
-        #[error("malformed notification ledger: {message}")] MalformedLedger { message: String => "What was wrong." } => "A persisted ledger that does not decode.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum NotificationError {
+        #[error("invalid notification server URL: {0}")] InvalidServerUrl(HostedAuthError),
+        #[error("the notification scope has an empty {field}")] EmptyIdentity { field: &'static str },
+        #[error("the notification has no omnigent payload")] MissingPayload,
+        #[error("unsupported notification payload version {version}")] UnsupportedVersion { version: String },
+        #[error("the notification payload has no string {field}")] MissingField { field: &'static str },
+        #[error("the notification {field} is not a valid identifier")] InvalidIdentifier { field: &'static str },
+        #[error("unknown notification kind {kind:?}")] UnknownKind { kind: String },
+        #[error("malformed notification ledger: {message}")] MalformedLedger { message: String },
     }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum NotificationKind { Approval, Completed, Failed }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum PushPresentation { Present, Duplicate, SuppressViewed }
+}
+
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct NotificationRoute { pub scope: NotificationScope, pub session_id: String, pub event_id: String, pub kind: NotificationKind }
 }
 
 /// Whether `value` is a non-empty ASCII `[A-Za-z0-9_-]` identifier of at most [`MAX_IDENTIFIER_BYTES`].
@@ -119,14 +125,6 @@ impl NotificationScope {
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum NotificationKind => "What a notification is about." {
-        Approval => "`approval`: a session is waiting for a decision.",
-        Completed => "`completed`: a turn finished.",
-        Failed => "`failed`: a turn failed.",
-    }
-}
-
 impl NotificationKind {
     /// The wire value.
     #[must_use]
@@ -147,15 +145,6 @@ impl NotificationKind {
                 kind: other.to_owned(),
             }),
         }
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct NotificationRoute => "A scoped push notification: where tapping it leads." {
-        pub scope: NotificationScope => "The account.",
-        pub session_id: String => "The session to open.",
-        pub event_id: String => "The event, for dedupe.",
-        pub kind: NotificationKind => "What happened.",
     }
 }
 
@@ -306,14 +295,6 @@ impl NotificationLedger {
             keys.pop_front();
         }
         Ok(Self { keys })
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum PushPresentation => "What to do with a push that arrived while the app runs." {
-        Present => "Show the banner.",
-        Duplicate => "Already shown once.",
-        SuppressViewed => "The user is looking at that session in that account right now.",
     }
 }
 

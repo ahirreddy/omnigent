@@ -2,7 +2,6 @@ public import CoreGraphics
 internal import Darwin
 public import Foundation
 public import Observation
-
 #if os(macOS)
   public import AppKit
   /// The native view type engines render into.
@@ -45,9 +44,7 @@ public import Observation
   /// Creates empty state.
   public init() {}
   package func enqueue(_ prompt: BrowserPrompt) { pendingPrompts.append(prompt) }
-  package func remove(_ prompt: BrowserPromptBase) {
-    pendingPrompts.removeAll { $0.base === prompt }
-  }
+  package func remove(_ prompt: BrowserPromptBase) { pendingPrompts.removeAll { $0.base === prompt } }
   /// Clears the blocked-popup notice.
   public func dismissBlockedPopup() { lastBlockedPopup = nil }
   package func report(_ error: BrowserError) { lastError = error }
@@ -61,9 +58,7 @@ nonisolated public struct BrowserFindResult: Hashable, Sendable {
   /// One-based index of the highlighted match, when the engine reports it.
   public let activeMatch: Int?
   /// Creates a result.
-  public init(matchFound: Bool, matchCount: Int?, activeMatch: Int?) {
-    (self.matchFound, self.matchCount, self.activeMatch) = (matchFound, matchCount, activeMatch)
-  }
+  public init(matchFound: Bool, matchCount: Int?, activeMatch: Int?) { (self.matchFound, self.matchCount, self.activeMatch) = (matchFound, matchCount, activeMatch) }
 }
 /// One browsing context hosted by a specific engine.
 public protocol BrowserTab: AnyObject {
@@ -82,8 +77,7 @@ public protocol BrowserTab: AnyObject {
   func evaluateIsolatedJavaScript(_ script: String) async throws(BrowserError) -> BrowserScriptValue
   var evaluatesInIsolatedWorld: Bool { get }
   func takeSnapshotPNG() async throws(BrowserError) -> Data
-  func find(_ text: String, forward: Bool, caseSensitive: Bool) async throws(BrowserError)
-    -> BrowserFindResult
+  func find(_ text: String, forward: Bool, caseSensitive: Bool) async throws(BrowserError) -> BrowserFindResult
   func stopFinding()
   func showDevTools() throws(BrowserError)
   func setZoomFactor(_ factor: Double)
@@ -103,9 +97,7 @@ extension BrowserTab {
   /// Engines whose `platformView` takes typing itself need no view of their own for it.
   public var keyboardView: BrowserPlatformView { platformView }
   /// Engines without an isolated world run the script in the page's.
-  public func evaluateIsolatedJavaScript(_ script: String) async throws(BrowserError)
-    -> BrowserScriptValue
-  { try await evaluateJavaScript(script) }
+  public func evaluateIsolatedJavaScript(_ script: String) async throws(BrowserError) -> BrowserScriptValue { try await evaluateJavaScript(script) }
   /// Engines without an isolated world share the page's.
   public var evaluatesInIsolatedWorld: Bool { false }
 }
@@ -116,14 +108,11 @@ public protocol BrowserTabDelegate: AnyObject {
   func tab(_ tab: any BrowserTab, didOpen popup: BrowserPopup)
   func tab(_ tab: any BrowserTab, didBlock popup: BrowserBlockedPopup)
   func tab(_ tab: any BrowserTab, didStart download: BrowserDownload)
-  func tab(_ tab: any BrowserTab, contextMenuItemsFor context: BrowserContextMenuContext)
-    -> [BrowserContextMenuItem]
+  func tab(_ tab: any BrowserTab, contextMenuItemsFor context: BrowserContextMenuContext) -> [BrowserContextMenuItem]
 }
 extension BrowserTabDelegate {
   /// No extra items by default.
-  public func tab(_ tab: any BrowserTab, contextMenuItemsFor context: BrowserContextMenuContext)
-    -> [BrowserContextMenuItem]
-  { [] }
+  public func tab(_ tab: any BrowserTab, contextMenuItemsFor context: BrowserContextMenuContext) -> [BrowserContextMenuItem] { [] }
 }
 /// What was under the pointer when a context menu opened.
 nonisolated public struct BrowserContextMenuContext: Sendable, Hashable {
@@ -134,9 +123,7 @@ nonisolated public struct BrowserContextMenuContext: Sendable, Hashable {
   /// Whether the target is editable.
   public let isEditable: Bool
   /// Creates a context.
-  public init(linkURL: URL?, selectionText: String, isEditable: Bool) {
-    (self.linkURL, self.selectionText, self.isEditable) = (linkURL, selectionText, isEditable)
-  }
+  public init(linkURL: URL?, selectionText: String, isEditable: Bool) { (self.linkURL, self.selectionText, self.isEditable) = (linkURL, selectionText, isEditable) }
 }
 /// A context menu item the app adds.
 public struct BrowserContextMenuItem {
@@ -145,25 +132,16 @@ public struct BrowserContextMenuItem {
   /// Runs when chosen.
   public let action: () -> Void
   /// Creates an item.
-  public init(title: String, action: @escaping () -> Void) {
-    (self.title, self.action) = (title, action)
-  }
+  public init(title: String, action: @escaping () -> Void) { (self.title, self.action) = (title, action) }
 }
 /// Where a page asked a new tab or window to open.
 nonisolated public enum BrowserPopupDisposition: String, Sendable, Hashable {
-  case foregroundTab
-  case backgroundTab
-  case popup
-  case window
+  case foregroundTab, backgroundTab, popup, window
   /// Whether the app should give it a window rather than a tab.
   public var wantsWindow: Bool { self == .popup || self == .window }
 }
 /// Which page-opened windows a tab allows. Engines enforce it synchronously.
-nonisolated public enum BrowserPopupPolicy: String, Sendable, Hashable, CaseIterable {
-  case allow
-  case requireUserGesture
-  case block
-}
+nonisolated public enum BrowserPopupPolicy: String, Sendable, Hashable, CaseIterable { case allow, requireUserGesture, block }
 /// A tab a page opened.
 public struct BrowserPopup {
   /// The new tab.
@@ -177,11 +155,7 @@ public struct BrowserPopup {
   /// The size the page asked for, in points.
   public let requestedSize: CGSize?
   /// Creates a popup.
-  public init(tab: any BrowserTab, opener: any BrowserTab, targetURL: URL?,
-    disposition: BrowserPopupDisposition, requestedSize: CGSize?) {
-    (self.tab, self.opener, self.targetURL, self.disposition, self.requestedSize) = (
-      tab, opener, targetURL, disposition, requestedSize)
-  }
+  public init(tab: any BrowserTab, opener: any BrowserTab, targetURL: URL?, disposition: BrowserPopupDisposition, requestedSize: CGSize?) { (self.tab, self.opener, self.targetURL, self.disposition, self.requestedSize) = (tab, opener, targetURL, disposition, requestedSize) }
 }
 /// A window the popup policy stopped.
 nonisolated public struct BrowserBlockedPopup: Sendable, Hashable, Identifiable {
@@ -195,30 +169,21 @@ nonisolated public struct BrowserBlockedPopup: Sendable, Hashable, Identifiable 
   public init(url: URL?, reason: String) { (id, self.url, self.reason) = (UUID(), url, reason) }
 }
 /// Mouse buttons available to trusted page input.
-nonisolated public enum BrowserAgentButton: String, Hashable, Sendable {
-  case left
-  case middle
-  case right
-}
+nonisolated public enum BrowserAgentButton: String, Hashable, Sendable { case left, middle, right }
 extension BrowserAgentInput {
   /// Engines without DevTools have nothing to hold: no CDP agent can reach their pages.
   public func holdForAgent(_ held: Bool) {}
   /// Engines without DevTools have no target id.
   public func devToolsTargetID() throws(BrowserError) -> String? { nil }
   /// Secondary buttons, hover and drag require a renderer-direct engine.
-  public func click(at point: CGPoint, button: BrowserAgentButton, count: Int)
-    async throws(BrowserError) {
+  public func click(at point: CGPoint, button: BrowserAgentButton, count: Int) async throws(BrowserError) {
     guard button == .left else { throw .agentActionFailed("This engine cannot click that button.") }
     try await click(at: point, clickCount: count)
   }
   /// Refuses hover when the engine lacks trusted pointer movement.
-  public func hover(at point: CGPoint) throws(BrowserError) {
-    throw .agentActionFailed("This engine cannot hover with trusted input.")
-  }
+  public func hover(at point: CGPoint) throws(BrowserError) { throw .agentActionFailed("This engine cannot hover with trusted input.") }
   /// Refuses drag when the engine lacks trusted pointer movement.
-  public func drag(from start: CGPoint, to end: CGPoint, remeasure: () async throws -> CGPoint)
-    throws(BrowserError) -> Bool
-  { throw .agentActionFailed("This engine cannot drag with trusted input.") }
+  public func drag(from start: CGPoint, to end: CGPoint, remeasure: () async throws -> CGPoint) throws(BrowserError) -> Bool { throw .agentActionFailed("This engine cannot drag with trusted input.") }
 }
 /// Input an agent sends to a tab's page.
 public protocol BrowserAgentInput: AnyObject {
@@ -230,60 +195,30 @@ public protocol BrowserAgentInput: AnyObject {
   func click(at point: CGPoint, clickCount: Int) async throws(BrowserError)
   func click(at point: CGPoint, button: BrowserAgentButton, count: Int) async throws(BrowserError)
   func hover(at point: CGPoint) async throws(BrowserError)
-  func drag(from start: CGPoint, to end: CGPoint, remeasure: () async throws -> CGPoint)
-    async throws(BrowserError) -> Bool
+  func drag(from start: CGPoint, to end: CGPoint, remeasure: () async throws -> CGPoint) async throws(BrowserError) -> Bool
   func scroll(at point: CGPoint, deltaX: Double, deltaY: Double) async throws(BrowserError)
   func insertText(_ text: String) async throws(BrowserError)
   func press(_ key: BrowserAgentKey, modifiers: BrowserAgentModifiers) async throws(BrowserError)
 }
 /// Keys an agent can press.
 nonisolated public enum BrowserAgentKey: Sendable, Hashable {
-  case enter
-  case tab
-  case escape
-  case backspace
-  case delete
-  case arrowLeft
-  case arrowRight
-  case arrowUp
-  case arrowDown
-  case home
-  case end
-  case pageUp
-  case pageDown
+  case enter, tab, escape, backspace, delete, arrowLeft, arrowRight, arrowUp, arrowDown, home, end, pageUp, pageDown
   case character(Character)
   private static let named: [String: Self] = [
-    "enter": .enter, "return": .enter, "tab": .tab, "escape": .escape, "esc": .escape,
-    "backspace": .backspace, "delete": .delete, "arrowleft": .arrowLeft,
-    "arrowright": .arrowRight, "arrowup": .arrowUp, "arrowdown": .arrowDown, "home": .home,
-    "end": .end, "pageup": .pageUp, "pagedown": .pageDown, "space": .character(" ")]
+    "enter": .enter, "return": .enter, "tab": .tab, "escape": .escape, "esc": .escape, "backspace": .backspace, "delete": .delete,
+    "arrowleft": .arrowLeft, "arrowright": .arrowRight, "arrowup": .arrowUp, "arrowdown": .arrowDown,
+    "home": .home, "end": .end, "pageup": .pageUp, "pagedown": .pageDown, "space": .character(" ")]
+  private static let domNames: [Self: String] = [
+    .enter: "Enter", .tab: "Tab", .escape: "Escape", .backspace: "Backspace", .delete: "Delete",
+    .arrowLeft: "ArrowLeft", .arrowRight: "ArrowRight", .arrowUp: "ArrowUp", .arrowDown: "ArrowDown",
+    .home: "Home", .end: "End", .pageUp: "PageUp", .pageDown: "PageDown"]
   /// Parses a DOM `KeyboardEvent.key`-style name ("Enter", "ArrowDown", "a").
   public init?(name: String) {
-    if let key = Self.named[name.lowercased()] {
-      self = key
-    } else if name.count == 1, let character = name.first {
-      self = .character(character)
-    } else { return nil }
+    if let key = Self.named[name.lowercased()] { self = key }
+    else if name.count == 1, let character = name.first { self = .character(character) } else { return nil }
   }
   /// The DOM `key` value.
-  public var domKey: String {
-    switch self {
-    case .enter: "Enter"
-    case .tab: "Tab"
-    case .escape: "Escape"
-    case .backspace: "Backspace"
-    case .delete: "Delete"
-    case .arrowLeft: "ArrowLeft"
-    case .arrowRight: "ArrowRight"
-    case .arrowUp: "ArrowUp"
-    case .arrowDown: "ArrowDown"
-    case .home: "Home"
-    case .end: "End"
-    case .pageUp: "PageUp"
-    case .pageDown: "PageDown"
-    case .character(let character): String(character)
-    }
-  }
+  public var domKey: String { if case .character(let character) = self { String(character) } else { Self.domNames[self] ?? "" } }
 }
 /// Modifier keys held during an agent key press.
 nonisolated public struct BrowserAgentModifiers: OptionSet, Sendable, Hashable {
@@ -299,17 +234,14 @@ nonisolated public struct BrowserAgentModifiers: OptionSet, Sendable, Hashable {
   public static let option = Self(rawValue: 1 << 2)
   /// Command (Meta).
   public static let command = Self(rawValue: 1 << 3)
+  private static let lookup: [String: Self] = [
+    "shift": .shift, "control": .control, "ctrl": .control, "alt": .option, "option": .option, "meta": .command, "command": .command, "cmd": .command]
   /// Parses names such as "Shift", "Control", "Alt", "Meta". Unknown names return nil.
   public init?(names: [String]) {
     var result: Self = []
     for name in names {
-      switch name.lowercased() {
-      case "shift": result.insert(.shift)
-      case "control", "ctrl": result.insert(.control)
-      case "alt", "option": result.insert(.option)
-      case "meta", "command", "cmd": result.insert(.command)
-      default: return nil
-      }
+      guard let bit = Self.lookup[name.lowercased()] else { return nil }
+      result.insert(bit)
     }
     self = result
   }
@@ -341,11 +273,7 @@ nonisolated public struct BrowserURLRules: BrowserURLPolicy, Codable, Hashable {
   /// Allows localhost and loopback addresses despite `blockPrivateAddresses` and `allow`.
   public var allowLoopback: Bool
   /// Creates rules. The defaults suit agents: web schemes only, no private addresses.
-  public init(schemes: [String] = ["http", "https"], allow: [String] = [], deny: [String] = [],
-    blockPrivateAddresses: Bool = true, allowLoopback: Bool = false) {
-    (self.schemes, self.allow, self.deny, self.blockPrivateAddresses, self.allowLoopback) = (
-      schemes.map { $0.lowercased() }, allow, deny, blockPrivateAddresses, allowLoopback)
-  }
+  public init(schemes: [String] = ["http", "https"], allow: [String] = [], deny: [String] = [], blockPrivateAddresses: Bool = true, allowLoopback: Bool = false) { (self.schemes, self.allow, self.deny, self.blockPrivateAddresses, self.allowLoopback) = (schemes.map { $0.lowercased() }, allow, deny, blockPrivateAddresses, allowLoopback) }
   /// Rules that allow everything.
   public static let unrestricted = Self(schemes: [], blockPrivateAddresses: false)
   /// Itself.
@@ -354,33 +282,21 @@ nonisolated public struct BrowserURLRules: BrowserURLPolicy, Codable, Hashable {
   public func evaluate(_ url: URL) -> BrowserURLDecision {
     if url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc" { return .allow }
     let scheme = url.scheme?.lowercased() ?? ""
-    if !schemes.isEmpty, !schemes.contains(scheme) {
-      return .deny("The scheme \"\(scheme)\" is not allowed.")
-    }
-    let host = Self.unbracketed(url.host(percentEncoded: false)?.lowercased() ?? "")
-    if deny.contains(where: { Self.host(host, matches: $0) }) {
-      return .deny("The host \(host) is on the deny list.")
-    }
+    if !schemes.isEmpty, !schemes.contains(scheme) { return .deny("The scheme \"\(scheme)\" is not allowed.") }
+    let host = Self.unbracketed(url.cleanHost?.lowercased() ?? "")
+    if deny.contains(where: { Self.host(host, matches: $0) }) { return .deny("The host \(host) is on the deny list.") }
     let loopback = Self.isLoopback(host)
-    if loopback, !allowLoopback, blockPrivateAddresses {
-      return .deny("Loopback hosts are not allowed.")
-    }
-    if !loopback, blockPrivateAddresses, Self.isPrivateAddressLiteral(host) {
-      return .deny("The private address \(host) is not allowed.")
-    }
-    if !allow.isEmpty, !allow.contains(where: { Self.host(host, matches: $0) }),
-      !(loopback && allowLoopback) { return .deny("The host \(host) is not on the allow list.") }
+    if loopback, !allowLoopback, blockPrivateAddresses { return .deny("Loopback hosts are not allowed.") }
+    if !loopback, blockPrivateAddresses, Self.isPrivateAddressLiteral(host) { return .deny("The private address \(host) is not allowed.") }
+    if !allow.isEmpty, !allow.contains(where: { Self.host(host, matches: $0) }), !(loopback && allowLoopback) { return .deny("The host \(host) is not on the allow list.") }
     return .allow
   }
   /// Whether `host` is `pattern` or one of its subdomains. A leading "*." or "." is ignored.
   public static func host(_ host: String, matches pattern: String) -> Bool {
     var normalized = pattern.lowercased()
-    if normalized.hasPrefix("*.") {
-      normalized.removeFirst(2)
-    } else if normalized.hasPrefix(".") { normalized.removeFirst() }
-    guard !normalized.isEmpty else { return false }
+    if normalized.hasPrefix("*.") { normalized.removeFirst(2) } else if normalized.hasPrefix(".") { normalized.removeFirst() }
     let lower = host.lowercased()
-    return lower == normalized || lower.hasSuffix("." + normalized)
+    return !normalized.isEmpty && (lower == normalized || lower.hasSuffix("." + normalized))
   }
   /// "localhost", its subdomains, 127.0.0.0/8 and ::1.
   public static func isLoopback(_ host: String) -> Bool {
@@ -398,29 +314,17 @@ nonisolated public struct BrowserURLRules: BrowserURLPolicy, Codable, Hashable {
     if !octets.isEmpty { return isPrivate(octets) }
     let bytes = ipBytes(lower, family: AF_INET6, count: 16)
     guard !bytes.isEmpty else { return false }
-    if bytes[0..<10].allSatisfy({ $0 == 0 }), bytes[10] == 0xFF, bytes[11] == 0xFF {
-      return isPrivate(Array(bytes[12..<16]))
-    }
-    if bytes[0] & 0xE0 != 0x20 { return true }  // Only 2000::/3 is global unicast.
-    return bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D && bytes[3] == 0xB8
+    if bytes[0..<10].allSatisfy({ $0 == 0 }), bytes[10] == 0xFF, bytes[11] == 0xFF { return isPrivate(Array(bytes[12..<16])) }
+    return bytes[0] & 0xE0 != 0x20 || (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D && bytes[3] == 0xB8)
   }
   private static func isPrivate(_ octets: [UInt8]) -> Bool {
     let (first, second, third) = (octets[0], octets[1], octets[2])
     switch (first, second) {
-    case (0, _), (10, _), (127, _), (169, 254), (192, 168), (100, 64...127), (172, 16...31),
-      (198, 18...19):
-      return true
-    default: break
+    case (0, _), (10, _), (127, _), (169, 254), (192, 168), (100, 64...127), (172, 16...31), (198, 18...19): return true
+    default: return ((first, second) == (192, 0) && (third == 0 || third == 2)) || (first, second, third) == (198, 51, 100) || (first, second, third) == (203, 0, 113) || first >= 224
     }
-    if (first, second) == (192, 0), third == 0 || third == 2 { return true }
-    if (first, second, third) == (198, 51, 100) || (first, second, third) == (203, 0, 113) {
-      return true
-    }
-    return first >= 224
   }
-  private static func unbracketed(_ host: String) -> String {
-    host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
-  }
+  private static func unbracketed(_ host: String) -> String { host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host }
   private static func ipBytes(_ host: String, family: Int32, count: Int) -> [UInt8] {
     var bytes = [UInt8](repeating: 0, count: count)
     return inet_pton(family, host, &bytes) == 1 ? bytes : []

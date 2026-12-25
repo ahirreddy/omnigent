@@ -3,86 +3,49 @@ internal import Foundation
 internal import OmnigentPlatform
 internal import Security
 internal import WebKit
-
 extension SystemBrowserTab: WKNavigationDelegate {
-  func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
-    state.lastError = nil
-  }
+  func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) { state.lastError = nil }
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) { mainFrameCommitted() }
-  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?,
-    withError error: any Error) {
-    let failingURL = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
-    report(error, url: failingURL ?? webView.url)
-  }
-  func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: any Error
-  ) { report(error, url: webView.url) }
-  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-    state.lastError = .contentProcessTerminated(reason: "WebKit did not say why.")
-  }
-  func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-    decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
-    if let url = navigationAction.request.url, let urlPolicy,
-      case .deny(let reason) = urlPolicy.evaluate(url) {
+  func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?, withError error: any Error) { report(error, url: ((error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? webView.url) }
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: any Error) { report(error, url: webView.url) }
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { state.lastError = .contentProcessTerminated(reason: "WebKit did not say why.") }
+  func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
+    if let url = navigationAction.request.url, let urlPolicy, case .deny(let reason) = urlPolicy.evaluate(url) {
       state.lastError = .navigationBlocked(url: url, reason: reason)
       decisionHandler(.cancel)
       return
     }
-    if let url = navigationAction.request.url, let scheme = url.scheme,
-      !WKWebView.handlesURLScheme(scheme), BrowserExternalApplication.isExternal(url) {
+    if let url = navigationAction.request.url, let scheme = url.scheme, !WKWebView.handlesURLScheme(scheme), BrowserExternalApplication.isExternal(url) {
       decisionHandler(.cancel)
-      BrowserExternalApplication.request(
-        url, origin: navigationAction.sourceFrame.request.url, from: self, delegate: delegate)
+      BrowserExternalApplication.request(url, origin: navigationAction.sourceFrame.request.url, from: self, delegate: delegate)
       return
     }
     decisionHandler(navigationAction.shouldPerformDownload ? .download : .allow)
   }
-  func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
-    decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void) {
-    let response = navigationResponse.response as? HTTPURLResponse
-    let attachment = response?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased()
-      .hasPrefix("attachment") == true
-    let shouldDownload =
-      navigationResponse.isForMainFrame && (attachment || !navigationResponse.canShowMIMEType)
-    decisionHandler(shouldDownload ? .download : .allow)
+  func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void) {
+    let attachment = (navigationResponse.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased().hasPrefix("attachment") == true
+    decisionHandler(navigationResponse.isForMainFrame && (attachment || !navigationResponse.canShowMIMEType) ? .download : .allow)
   }
-  func webView(
-    _ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload
-  ) { track(download) }
-  func webView(
-    _ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload
-  ) { track(download) }
+  func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { track(download) }
+  func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { track(download) }
   private func track(_ download: WKDownload) {
     let tracker = SystemDownloadTracker(tab: self, download: download)
-    downloadTrackers[ObjectIdentifier(download)] = tracker
-    download.delegate = tracker
+    (downloadTrackers[ObjectIdentifier(download)], download.delegate) = (tracker, tracker)
   }
-  func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
-    completionHandler:
-      @escaping @MainActor @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-  ) {
+  func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping @MainActor @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
     let space = challenge.protectionSpace
     switch space.authenticationMethod {
-    case NSURLAuthenticationMethodServerTrust:
-      serverTrust(challenge, completionHandler: completionHandler)
-    case NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest,
-      NSURLAuthenticationMethodDefault, NSURLAuthenticationMethodNTLM:
-      let prompt = BrowserAuthPrompt(space: BrowserProtectionSpace(
-          host: space.host, port: space.port, realm: space.realm ?? "",
-          scheme: space.authenticationMethod, isProxy: space.isProxy(),
-          isSecure: space.protocol == "https")) { [weak self] credential in
-        if let credential {
-          completionHandler(.useCredential, URLCredential(
-              user: credential.username, password: credential.password, persistence: .none))
-        } else { completionHandler(.cancelAuthenticationChallenge, nil) }
+    case NSURLAuthenticationMethodServerTrust: serverTrust(challenge, completionHandler: completionHandler)
+    case NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodDefault, NSURLAuthenticationMethodNTLM:
+      present(.authentication(BrowserAuthPrompt(space: BrowserProtectionSpace(host: space.host, port: space.port, realm: space.realm ?? "", scheme: space.authenticationMethod, isProxy: space.isProxy(), isSecure: space.protocol == "https")) { [weak self] credential in
+        if let credential { completionHandler(.useCredential, URLCredential(user: credential.username, password: credential.password, persistence: .none)) }
+        else { completionHandler(.cancelAuthenticationChallenge, nil) }
         self?.pruneFinishedPrompts()
-      }
-      present(.authentication(prompt))
+      }))
     default: completionHandler(.performDefaultHandling, nil)
     }
   }
-  private func serverTrust(_ challenge: URLAuthenticationChallenge, completionHandler:
-      @escaping @MainActor @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-  ) {
+  private func serverTrust(_ challenge: URLAuthenticationChallenge, completionHandler: @escaping @MainActor @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
     let space = challenge.protectionSpace
     var error: CFError?
     guard let trust = space.serverTrust, !SecTrustEvaluateWithError(trust, &error) else {
@@ -98,69 +61,43 @@ extension SystemBrowserTab: WKNavigationDelegate {
     let summary = chain.first.flatMap { SecCertificateCopySubjectSummary($0) as String? } ?? ""
     let issuer = chain.dropFirst().first.flatMap { SecCertificateCopySubjectSummary($0) as String? }
     var components = URLComponents()
-    components.scheme = "https"
-    components.host = space.host
-    components.port = space.port == 443 ? nil : space.port
+    (components.scheme, components.host, components.port) = ("https", space.host, space.port == 443 ? nil : space.port)
     let trustError = error.map { $0 as any Error as NSError }
-    let prompt = BrowserCertificatePrompt(url: components.url,
-      message: trustError?.localizedDescription ?? "The certificate is not trusted.",
-      errorCode: trustError?.code ?? Int(errSecNotTrusted),
-      subject: summary, issuer: issuer ?? summary, isOverridable: true) { [weak self] proceed in
+    present(.certificateError(BrowserCertificatePrompt(url: components.url, message: trustError?.localizedDescription ?? "The certificate is not trusted.", errorCode: trustError?.code ?? Int(errSecNotTrusted), subject: summary, issuer: issuer ?? summary, isOverridable: true) { [weak self] proceed in
       if proceed {
         self?.certificateExceptions.insert(exception)
         completionHandler(.useCredential, URLCredential(trust: trust))
       } else { completionHandler(.cancelAuthenticationChallenge, nil) }
       self?.pruneFinishedPrompts()
-    }
-    present(.certificateError(prompt))
+    }))
   }
 }
 final class SystemDownloadTracker: NSObject, WKDownloadDelegate {
   private weak var tab: SystemBrowserTab?
   private let download: WKDownload
-  private var record: BrowserDownload?
-  private var progressObservation: NSKeyValueObservation?
-  init(tab: SystemBrowserTab, download: WKDownload) {
-    self.tab = tab
-    self.download = download
-  }
-  func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
-    suggestedFilename: String, completionHandler: @escaping @MainActor @Sendable (URL?) -> Void) {
+  private var record: BrowserDownload?, progressObservation: NSKeyValueObservation?
+  init(tab: SystemBrowserTab, download: WKDownload) { (self.tab, self.download) = (tab, download) }
+  func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping @MainActor @Sendable (URL?) -> Void) {
     guard let tab else {
       completionHandler(nil)
       return
     }
-    let prompt = BrowserDownloadPrompt(
-      url: response.url, suggestedName: suggestedFilename, mimeType: response.mimeType ?? "",
-      totalBytes: response.expectedContentLength >= 0 ? response.expectedContentLength : nil
-    ) { [weak self, weak tab] destination in
+    tab.present(.download(BrowserDownloadPrompt(url: response.url, suggestedName: suggestedFilename, mimeType: response.mimeType ?? "", totalBytes: response.expectedContentLength >= 0 ? response.expectedContentLength : nil) { [weak self, weak tab] destination in
       completionHandler(destination)
       tab?.pruneFinishedPrompts()
-      guard let self, let destination else {
-        self?.finish()
-        return
-      }
-      self.started(destination: destination, response: response, name: suggestedFilename)
-    }
-    tab.present(.download(prompt))
+      if let self, let destination { self.started(destination: destination, response: response, name: suggestedFilename) } else { self?.finish() }
+    }))
   }
   private func started(destination: URL, response: URLResponse, name: String) {
     guard let tab else { return }
     let download = download
-    let record = BrowserDownload(
-      url: response.url, suggestedName: name, destination: destination, engine: .system,
-      totalBytes: response.expectedContentLength >= 0 ? response.expectedContentLength : nil
-    ) { download.cancel { _ in } }
-    self.record = record
-    progressObservation = download.progress.observe(
-      \.completedUnitCount, options: [.new], changeHandler: Self.progressHandler(self))
+    let record = BrowserDownload(url: response.url, suggestedName: name, destination: destination, engine: .system, totalBytes: response.expectedContentLength >= 0 ? response.expectedContentLength : nil) { download.cancel { _ in } }
+    (self.record, progressObservation) = (record, download.progress.observe(\.completedUnitCount, options: [.new], changeHandler: Self.progressHandler(self)))
     tab.delegate?.tab(tab, didStart: record)
   }
-  private static func progressHandler(_ tracker: SystemDownloadTracker)
-    -> @Sendable (Progress, NSKeyValueObservedChange<Int64>) -> Void {
+  private static func progressHandler(_ tracker: SystemDownloadTracker) -> @Sendable (Progress, NSKeyValueObservedChange<Int64>) -> Void {
     { [weak tracker] progress, _ in
-      let completed = progress.completedUnitCount
-      let total = progress.totalUnitCount
+      let (completed, total) = (progress.completedUnitCount, progress.totalUnitCount)
       Task { @MainActor in
         tracker?.record?.receivedBytes = completed
         if total > 0 { tracker?.record?.totalBytes = total }
@@ -168,14 +105,12 @@ final class SystemDownloadTracker: NSObject, WKDownloadDelegate {
     }
   }
   func downloadDidFinish(_ download: WKDownload) {
-    record?.receivedBytes = record?.totalBytes ?? record?.receivedBytes ?? 0
-    record?.state = .complete
+    if let record { (record.receivedBytes, record.state) = (record.totalBytes ?? record.receivedBytes, .complete) }
     finish()
   }
   func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
     let nsError = error as NSError
-    record?.state = nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
-      ? .cancelled : .failed(error.localizedDescription)
+    record?.state = nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled ? .cancelled : .failed(error.localizedDescription)
     if record == nil { tab?.state.lastError = .downloadFailed(error.localizedDescription) }
     finish()
   }
@@ -189,92 +124,53 @@ extension SystemBrowserTab: WKUIDelegate {
     state.enqueue(prompt)
     guard let delegate else {
       prompt.cancelOrDeny()
-      state.lastError = .featureUnsupported(
-        feature: "\(prompt.kindName) (no tab delegate)", engine: .system)
+      state.lastError = .featureUnsupported(feature: "\(prompt.kindName) (no tab delegate)", engine: .system)
       return
     }
     delegate.tab(self, didRequest: prompt)
   }
-  func pruneFinishedPrompts() {
-    for prompt in state.pendingPrompts where prompt.base.isFinished { state.remove(prompt.base) }
-  }
+  func pruneFinishedPrompts() { state.pendingPrompts.filter(\.base.isFinished).forEach { state.remove($0.base) } }
   func withdrawPrompts(reason: String) {
     for prompt in state.pendingPrompts {
-      // WebKit raises an exception if a completion handler goes unanswered.
       prompt.cancelOrDeny()
       prompt.base.withdraw(reason: reason)
       state.remove(prompt.base)
       delegate?.tab(self, didCancel: prompt)
     }
   }
-  private func dialog(
-    _ kind: BrowserDialogKind, frame: WKFrameInfo, message: String, defaultText: String,
-    answer: @escaping (Bool, String?) -> Void) {
-    let prompt = BrowserDialogPrompt(
-      kind: kind, origin: Self.originURL(frame.securityOrigin), message: message,
-      defaultText: defaultText) { [weak self] accepted, text in
+  private func dialog(_ kind: BrowserDialogKind, frame: WKFrameInfo, message: String, defaultText: String, answer: @escaping (Bool, String?) -> Void) {
+    present(.dialog(BrowserDialogPrompt(kind: kind, origin: Self.originURL(frame.securityOrigin), message: message, defaultText: defaultText) { [weak self] accepted, text in
       answer(accepted, text)
       self?.pruneFinishedPrompts()
-    }
-    present(.dialog(prompt))
+    }))
   }
-  func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
-    initiatedByFrame frame: WKFrameInfo,
-    completionHandler: @escaping @MainActor @Sendable () -> Void) {
-    dialog(.alert, frame: frame, message: message, defaultText: "") { _, _ in completionHandler() }
-  }
-  func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
-    initiatedByFrame frame: WKFrameInfo,
-    completionHandler: @escaping @MainActor @Sendable (Bool) -> Void) {
-    dialog(.confirm, frame: frame, message: message, defaultText: "") { accepted, _ in
-      completionHandler(accepted)
-    }
-  }
-  func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
-    defaultText: String?, initiatedByFrame frame: WKFrameInfo,
-    completionHandler: @escaping @MainActor @Sendable (String?) -> Void) {
+  func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor @Sendable () -> Void) { dialog(.alert, frame: frame, message: message, defaultText: "") { _, _ in completionHandler() } }
+  func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor @Sendable (Bool) -> Void) { dialog(.confirm, frame: frame, message: message, defaultText: "") { accepted, _ in completionHandler(accepted) } }
+  func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor @Sendable (String?) -> Void) {
     let initial = defaultText ?? ""
-    let answer: (Bool, String?) -> Void = { accepted, text in
-      completionHandler(accepted ? (text ?? initial) : nil)
-    }
-    dialog(.prompt, frame: frame, message: prompt, defaultText: initial, answer: answer)
+    dialog(.prompt, frame: frame, message: prompt, defaultText: initial) { completionHandler($0 ? ($1 ?? initial) : nil) }
   }
   #if os(macOS)
-    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
-      initiatedByFrame frame: WKFrameInfo,
+    func webView(
+      _ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo,
       // swiftlint:disable:next discouraged_optional_collection
-      completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void  // WebKit's signature.
+      completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void
     ) {
-      let mode: BrowserFileChooserMode = parameters.allowsDirectories
-        ? .openFolder : parameters.allowsMultipleSelection ? .openMultiple : .open
-      let prompt = BrowserFileChooserPrompt(
-        mode: mode, allowedExtensions: [], allowedMIMETypes: [], suggestedName: ""
-      ) { [weak self] urls in
+      let mode: BrowserFileChooserMode = parameters.allowsDirectories ? .openFolder : parameters.allowsMultipleSelection ? .openMultiple : .open
+      present(.fileChooser(BrowserFileChooserPrompt(mode: mode, allowedExtensions: [], allowedMIMETypes: [], suggestedName: "") { [weak self] urls in
         completionHandler(urls.isEmpty ? nil : urls)
         self?.pruneFinishedPrompts()
-      }
-      present(.fileChooser(prompt))
+      }))
     }
   #endif
-  func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
-    initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
-    decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
-    let permissions: BrowserPermissions = switch type {
-      case .camera: .camera
-      case .microphone: .microphone
-      case .cameraAndMicrophone: [.camera, .microphone]
-      @unknown default: .other
-      }
-    let prompt = BrowserPermissionPrompt(
-      origin: BrowserPermissionStore.origin(of: Self.originURL(origin)), permissions: permissions
-    ) { [weak self] answer in
-      decisionHandler(answer == .allow ? .grant : .deny)
+  func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType, decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
+    let permissions: BrowserPermissions = type == .camera ? .camera : type == .microphone ? .microphone : type == .cameraAndMicrophone ? [.camera, .microphone] : .other
+    present(.permission(BrowserPermissionPrompt(origin: BrowserPermissionStore.origin(of: Self.originURL(origin)), permissions: permissions) { [weak self] in
+      decisionHandler($0 == .allow ? .grant : .deny)
       self?.pruneFinishedPrompts()
-    }
-    present(.permission(prompt))
+    }))
   }
-  func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
-    for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+  func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
     let url = navigationAction.request.url
     if popupPolicy == .block {
       blockPopup(url: url, reason: "Popups are blocked for this tab.")
@@ -289,15 +185,10 @@ extension SystemBrowserTab: WKUIDelegate {
       return nil
     }
     let popup = SystemBrowserTab(profile: profile, configuration: configuration)
-    popup.popupPolicy = popupPolicy
-    popup.urlPolicy = urlPolicy
-    let size = if let width = windowFeatures.width?.doubleValue,
-        let height = windowFeatures.height?.doubleValue
-      { CGSize(width: width, height: height) } else { nil as CGSize? }
-    let disposition: BrowserPopupDisposition =
-      size != nil || windowFeatures.toolbarsVisibility?.boolValue == false ? .popup : .foregroundTab
-    delegate.tab(self, didOpen: BrowserPopup(
-        tab: popup, opener: self, targetURL: url, disposition: disposition, requestedSize: size))
+    (popup.popupPolicy, popup.urlPolicy) = (popupPolicy, urlPolicy)
+    let size = windowFeatures.width.flatMap { width in windowFeatures.height.map { CGSize(width: width.doubleValue, height: $0.doubleValue) } }
+    let disposition: BrowserPopupDisposition = size != nil || windowFeatures.toolbarsVisibility?.boolValue == false ? .popup : .foregroundTab
+    delegate.tab(self, didOpen: BrowserPopup(tab: popup, opener: self, targetURL: url, disposition: disposition, requestedSize: size))
     return popup.webView
   }
   func webViewDidClose(_ webView: WKWebView) { close() }
@@ -308,9 +199,7 @@ extension SystemBrowserTab: WKUIDelegate {
   }
   static func originURL(_ origin: WKSecurityOrigin) -> URL? {
     var components = URLComponents()
-    components.scheme = origin.protocol
-    components.host = origin.host
-    components.port = origin.port == 0 ? nil : origin.port
+    (components.scheme, components.host, components.port) = (origin.protocol, origin.host, origin.port == 0 ? nil : origin.port)
     return components.url
   }
 }
@@ -319,64 +208,16 @@ final class SystemAgentInput: BrowserAgentInput {
   init(tab: SystemBrowserTab) { self.tab = tab }
   var isRendererDirect: Bool { false }
   var needsHostWindow: Bool { true }
-  func prepareForAgent(viewport: CGSize) {
-    tab?.platformView.place(in: CGRect(origin: .zero, size: viewport))
-  }
+  func prepareForAgent(viewport: CGSize) { tab?.platformView.place(in: CGRect(origin: .zero, size: viewport)) }
   private func run(_ script: String) async throws(BrowserError) {
     guard let tab else { throw .tabClosed }
-    let result = try await tab.evaluateJavaScript(script)
-    if case .string(let message) = result, message.hasPrefix("error:") {
-      throw .agentActionFailed(String(message.dropFirst("error:".count)))
-    }
+    if case .string(let message) = try await tab.evaluateJavaScript(script), message.hasPrefix("error:") { throw .agentActionFailed(String(message.dropFirst("error:".count))) }
   }
-  func click(at point: CGPoint, clickCount: Int) async throws(BrowserError) {
-    try await run(
-      """
-      (() => {
-        const x = \(point.x), y = \(point.y), detail = \(max(1, clickCount));
-        const el = document.elementFromPoint(x, y);
-        if (!el) return 'error:no element at (' + x + ', ' + y + ')';
-        const init = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y,
-                       view: window, detail, button: 0 };
-        el.dispatchEvent(new PointerEvent('pointerdown', init));
-        el.dispatchEvent(new MouseEvent('mousedown', init));
-        if (typeof el.focus === 'function') el.focus();
-        el.dispatchEvent(new PointerEvent('pointerup', init));
-        el.dispatchEvent(new MouseEvent('mouseup', init));
-        el.click();
-        return 'ok';
-      })()
-      """)
-  }
-  func scroll(at point: CGPoint, deltaX: Double, deltaY: Double) async throws(BrowserError) {
-    try await run(
-      """
-      (() => {
-        const el = document.elementFromPoint(\(point.x), \(point.y));
-        let target = el;
-        while (target && target !== document.body && target.scrollHeight <= target.clientHeight)
-          target = target.parentElement;
-        (target && target !== document.body ? target : window).scrollBy(\(deltaX), \(deltaY));
-        return 'ok';
-      })()
-      """)
-  }
+  func click(at point: CGPoint, clickCount: Int) async throws(BrowserError) { try await run("(() => { const x = \(point.x), y = \(point.y), detail = \(max(1, clickCount)), el = document.elementFromPoint(x, y); if (!el) return 'error:no element at (' + x + ', ' + y + ')'; const init = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: window, detail, button: 0 }; el.dispatchEvent(new PointerEvent('pointerdown', init)); el.dispatchEvent(new MouseEvent('mousedown', init)); if (typeof el.focus === 'function') el.focus(); el.dispatchEvent(new PointerEvent('pointerup', init)); el.dispatchEvent(new MouseEvent('mouseup', init)); el.click(); return 'ok'; })()") }
+  func scroll(at point: CGPoint, deltaX: Double, deltaY: Double) async throws(BrowserError) { try await run("(() => { let target = document.elementFromPoint(\(point.x), \(point.y)); while (target && target !== document.body && target.scrollHeight <= target.clientHeight) target = target.parentElement; (target && target !== document.body ? target : window).scrollBy(\(deltaX), \(deltaY)); return 'ok'; })()") }
   func insertText(_ text: String) async throws(BrowserError) {
     let quoted = try Self.jsString(text)
-    try await run(
-      """
-      (() => {
-        const el = document.activeElement;
-        if (!el || el === document.body) return 'error:no element is focused';
-        if (document.execCommand('insertText', false, \(quoted))) return 'ok';
-        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')?.set;
-        if (!setter) return 'error:the focused element is not editable';
-        setter.call(el, (el.value || '') + \(quoted));
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        return 'ok';
-      })()
-      """)
+    try await run("(() => { const el = document.activeElement; if (!el || el === document.body) return 'error:no element is focused'; if (document.execCommand('insertText', false, \(quoted))) return 'ok'; const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')?.set; if (!setter) return 'error:the focused element is not editable'; setter.call(el, (el.value || '') + \(quoted)); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); return 'ok'; })()")
   }
   func press(_ key: BrowserAgentKey, modifiers: BrowserAgentModifiers) async throws(BrowserError) {
     if case .character(let character) = key, modifiers.isEmpty {
@@ -384,26 +225,7 @@ final class SystemAgentInput: BrowserAgentInput {
       return
     }
     let domKey = try Self.jsString(key.domKey)
-    try await run(
-      """
-      (() => {
-        const el = document.activeElement || document.body;
-        const init = { key: \(domKey), bubbles: true, cancelable: true,
-                       shiftKey: \(modifiers.contains(.shift)),
-                       ctrlKey: \(modifiers.contains(.control)),
-                       altKey: \(modifiers.contains(.option)),
-                       metaKey: \(modifiers.contains(.command)) };
-        const proceed = el.dispatchEvent(new KeyboardEvent('keydown', init));
-        el.dispatchEvent(new KeyboardEvent('keyup', init));
-        if (!proceed) return 'ok';
-        if (init.key === 'Enter' && el.form && el.tagName !== 'TEXTAREA') el.form.requestSubmit();
-        if (init.key === 'Backspace') document.execCommand('delete');
-        if (init.key === 'Delete') document.execCommand('forwardDelete');
-        return 'ok';
-      })()
-      """)
+    try await run("(() => { const el = document.activeElement || document.body, init = { key: \(domKey), bubbles: true, cancelable: true, shiftKey: \(modifiers.contains(.shift)), ctrlKey: \(modifiers.contains(.control)), altKey: \(modifiers.contains(.option)), metaKey: \(modifiers.contains(.command)) }; const proceed = el.dispatchEvent(new KeyboardEvent('keydown', init)); el.dispatchEvent(new KeyboardEvent('keyup', init)); if (!proceed) return 'ok'; if (init.key === 'Enter' && el.form && el.tagName !== 'TEXTAREA') el.form.requestSubmit(); if (init.key === 'Backspace') document.execCommand('delete'); if (init.key === 'Delete') document.execCommand('forwardDelete'); return 'ok'; })()")
   }
-  static func jsString(_ text: String) throws(BrowserError) -> String {
-    try AgentBrowserScripts.literal(text)
-  }
+  static func jsString(_ text: String) throws(BrowserError) -> String { try AgentBrowserScripts.literal(text) }
 }

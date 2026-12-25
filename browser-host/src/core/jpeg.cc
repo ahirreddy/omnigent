@@ -73,36 +73,29 @@ void DownscaleBgra(const uint8_t* bgra, int width, int height, int max_width,
     *out_height = height;
     return;
   }
-  const int target_width = max_width;
-  const int target_height =
-      std::max(1, static_cast<int>(static_cast<long long>(height) * target_width / width));
-  out->assign(static_cast<size_t>(target_width) * target_height * 4, 0);
-  for (int y = 0; y < target_height; ++y) {
-    const int y0 = static_cast<int>(static_cast<long long>(y) * height / target_height);
-    const int y1 =
-        std::max(y0 + 1, static_cast<int>(static_cast<long long>(y + 1) * height / target_height));
-    for (int x = 0; x < target_width; ++x) {
-      const int x0 = static_cast<int>(static_cast<long long>(x) * width / target_width);
-      const int x1 =
-          std::max(x0 + 1, static_cast<int>(static_cast<long long>(x + 1) * width / target_width));
-      unsigned sums[4] = {0, 0, 0, 0};
-      for (int source_y = y0; source_y < y1; ++source_y) {
-        const uint8_t* row = bgra + (static_cast<size_t>(source_y) * width + x0) * 4;
-        for (int source_x = x0; source_x < x1; ++source_x, row += 4) {
-          for (int channel = 0; channel < 4; ++channel) {
-            sums[channel] += row[channel];
-          }
+  const int tw = max_width;
+  const int th = std::max(1, static_cast<int>(static_cast<long long>(height) * tw / width));
+  out->assign(static_cast<size_t>(tw) * th * 4, 0);
+  for (int y = 0; y < th; ++y) {
+    const int y0 = static_cast<int>(static_cast<long long>(y) * height / th);
+    const int y1 = std::max(y0 + 1, static_cast<int>(static_cast<long long>(y + 1) * height / th));
+    for (int x = 0; x < tw; ++x) {
+      const int x0 = static_cast<int>(static_cast<long long>(x) * width / tw);
+      const int x1 = std::max(x0 + 1, static_cast<int>(static_cast<long long>(x + 1) * width / tw));
+      unsigned sums[4] = {};
+      for (int sy = y0; sy < y1; ++sy) {
+        const uint8_t* row = bgra + (static_cast<size_t>(sy) * width + x0) * 4;
+        for (int sx = x0; sx < x1; ++sx, row += 4) {
+          for (int c = 0; c < 4; ++c) sums[c] += row[c];
         }
       }
       const unsigned count = static_cast<unsigned>((y1 - y0) * (x1 - x0));
-      uint8_t* pixel = out->data() + (static_cast<size_t>(y) * target_width + x) * 4;
-      for (int channel = 0; channel < 4; ++channel) {
-        pixel[channel] = static_cast<uint8_t>(sums[channel] / count);
-      }
+      uint8_t* px = out->data() + (static_cast<size_t>(y) * tw + x) * 4;
+      for (int c = 0; c < 4; ++c) px[c] = static_cast<uint8_t>(sums[c] / count);
     }
   }
-  *out_width = target_width;
-  *out_height = target_height;
+  *out_width = tw;
+  *out_height = th;
 }
 
 }  // namespace rb

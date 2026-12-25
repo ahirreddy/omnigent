@@ -7,10 +7,7 @@
 namespace rb {
 
 struct PixelRect {
-  int x = 0;
-  int y = 0;
-  int width = 0;
-  int height = 0;
+  int x = 0, y = 0, width = 0, height = 0;
 
   bool empty() const { return width <= 0 || height <= 0; }
   int right() const { return x + width; }
@@ -18,49 +15,31 @@ struct PixelRect {
   long long area() const { return empty() ? 0 : static_cast<long long>(width) * height; }
   bool operator==(const PixelRect&) const = default;
 
-  PixelRect Intersect(const PixelRect& other) const {
-    const int left = std::max(x, other.x);
-    const int top = std::max(y, other.y);
-    const int right_edge = std::min(right(), other.right());
-    const int bottom_edge = std::min(bottom(), other.bottom());
-    if (right_edge <= left || bottom_edge <= top) {
-      return {};
-    }
-    return {left, top, right_edge - left, bottom_edge - top};
+  PixelRect Intersect(const PixelRect& o) const {
+    const int l = std::max(x, o.x), t = std::max(y, o.y);
+    const int r = std::min(right(), o.right()), b = std::min(bottom(), o.bottom());
+    return (r <= l || b <= t) ? PixelRect{} : PixelRect{l, t, r - l, b - t};
   }
 
-  PixelRect Union(const PixelRect& other) const {
-    if (empty()) {
-      return other;
-    }
-    if (other.empty()) {
-      return *this;
-    }
-    const int left = std::min(x, other.x);
-    const int top = std::min(y, other.y);
-    return {left, top, std::max(right(), other.right()) - left,
-            std::max(bottom(), other.bottom()) - top};
+  PixelRect Union(const PixelRect& o) const {
+    if (empty()) return o;
+    if (o.empty()) return *this;
+    const int l = std::min(x, o.x), t = std::min(y, o.y);
+    return {l, t, std::max(right(), o.right()) - l, std::max(bottom(), o.bottom()) - t};
   }
 
-  /// Grows the rect outwards to even coordinates (4:2:0 chroma blocks), clipped to `bounds`.
   PixelRect AlignedToEven(const PixelRect& bounds) const {
-    const int left = x & ~1;
-    const int top = y & ~1;
-    const int right_edge = (right() + 1) & ~1;
-    const int bottom_edge = (bottom() + 1) & ~1;
-    return PixelRect{left, top, right_edge - left, bottom_edge - top}.Intersect(bounds);
+    const int l = x & ~1, t = y & ~1, r = (right() + 1) & ~1, b = (bottom() + 1) & ~1;
+    return PixelRect{l, t, r - l, b - t}.Intersect(bounds);
   }
 };
 
-/// Accumulates damaged rects. Past `kMaxRects` it collapses them into their bounding box.
 class Damage {
  public:
   static constexpr size_t kMaxRects = 8;
 
   void Add(const PixelRect& rect) {
-    if (rect.empty()) {
-      return;
-    }
+    if (rect.empty()) return;
     for (PixelRect& existing : rects_) {
       if (!existing.Intersect(rect).empty()) {
         existing = existing.Union(rect);
@@ -70,9 +49,7 @@ class Damage {
     rects_.push_back(rect);
     if (rects_.size() > kMaxRects) {
       PixelRect bounds;
-      for (const PixelRect& existing : rects_) {
-        bounds = bounds.Union(existing);
-      }
+      for (const PixelRect& existing : rects_) bounds = bounds.Union(existing);
       rects_.assign(1, bounds);
     }
   }
@@ -82,9 +59,7 @@ class Damage {
   void Clear() { rects_.clear(); }
   long long area() const {
     long long total = 0;
-    for (const PixelRect& rect : rects_) {
-      total += rect.area();
-    }
+    for (const PixelRect& rect : rects_) total += rect.area();
     return total;
   }
 

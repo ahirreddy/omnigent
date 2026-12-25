@@ -2,6 +2,7 @@
 
 use serde_json::Value;
 
+use super::requests::{invalid_identifier, malformed_detail};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 use crate::macros::pub_structs;
@@ -11,13 +12,11 @@ const LOGO_PREFIX: &str = "/v1/branding/logo/";
 pub const MAX_LOGO_BYTES: usize = 5 * 1024 * 1024;
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ServerBranding"))] pub struct Branding => "The operator's branding, when it sets any." {
-        pub app_name: Option<String> => "Replaces \"Omnigent\" where the app names itself.",
-        pub heading: Option<String> => "Replaces the new-session heading; `Some(\"\")` hides it.",
-        pub logo_main: Option<String> => "The main logo's path, shown in place of the mascot.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub logo_loading: Option<String> => "The working indicator's logo path.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub logo_favicon: Option<String> => "The favicon's path.",
-        pub powered_by: bool => "\"Powered by Omnigent\" shows.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ServerBranding"))] pub struct Branding => "Operator server branding." {
+        pub app_name: Option<String>, pub heading: Option<String>, pub logo_main: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub logo_loading: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub logo_favicon: Option<String>,
+        pub powered_by: bool,
     }
 }
 
@@ -58,8 +57,6 @@ impl Branding {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// A branding logo's bytes, by the path `/v1/info.branding.logos` gave.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] for a path outside the logo route, [`SessionError::MalformedResponse`] for an empty or oversized image, and the read errors.
     pub async fn branding_logo(&self, path: &str) -> Result<Vec<u8>, SessionError> {
         dispatched!(self, {
             let variant = path
@@ -67,16 +64,15 @@ impl<T: HttpTransport> ClientCore<T> {
                 .filter(|variant| {
                     !variant.is_empty() && variant.bytes().all(|byte| byte.is_ascii_lowercase())
                 })
-                .ok_or_else(|| SessionError::InvalidIdentifier {
-                    value: path.to_owned(),
-                })?;
+                .ok_or_else(|| invalid_identifier(path))?;
             let response = self
                 .read(self.prepare("GET", &format!("{LOGO_PREFIX}{variant}"), &[], None)?)
                 .await?;
             if response.body.is_empty() || response.body.len() > MAX_LOGO_BYTES {
-                return Err(SessionError::MalformedResponse {
-                    detail: format!("{path}: {} bytes is not a logo", response.body.len()),
-                });
+                return Err(malformed_detail(format!(
+                    "{path}: {} bytes is not a logo",
+                    response.body.len()
+                )));
             }
             Ok(response.body)
         })

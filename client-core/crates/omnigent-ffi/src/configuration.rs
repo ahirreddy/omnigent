@@ -64,75 +64,51 @@ entry_pairs! {
     pub(crate) (harness_statuses, harness_map): HarnessReadiness => HarnessStatus { harness, readiness };
 }
 
-bidi_struct_from!(core::ModelChoice, ModelChoice {
-    same: [
-        id, model, display_name, description, hidden, is_default,
-        default_reasoning_effort, supported_reasoning_efforts,
-    ],
-    pre_b(c): { title: c.title().to_owned(), value: c.value().to_owned() },
-});
-bidi_struct_from!(
-    core::SessionConfiguration,
-    SessionConfiguration {
+bidi_struct_from! {
+    core::ModelChoice, ModelChoice {
+        same: [id, model, display_name, description, hidden, is_default, default_reasoning_effort, supported_reasoning_efforts],
+        pre_b(c): { title: c.title().to_owned(), value: c.value().to_owned() },
+    };
+    core::SessionConfiguration, SessionConfiguration {
         same: [
-            agent_id,
-            harness,
-            wrapper,
-            model_override,
-            base_model,
-            effort,
-            model_reported,
-            effort_reported,
-            reported_reasoning_effort,
-            host_id,
-            host_online,
-            runner_online,
-            runner_bound,
-            host_resumable,
-            parent_id,
-            routing_mode,
-            approval_mode,
-            git_branch,
-            sandbox_launching,
-            sandbox_launch,
-            inference_configured,
+            agent_id, harness, wrapper, model_override, base_model, effort, model_reported,
+            effort_reported, reported_reasoning_effort, host_id, host_online, runner_online,
+            runner_bound, host_resumable, parent_id, routing_mode, approval_mode, git_branch,
+            sandbox_launching, sandbox_launch, inference_configured,
         ],
         vec_into: [models],
-    }
-);
-bidi_struct_from!(
-    core::ConfigurationEdit,
-    ConfigurationEdit {
-        same: [model_selected, effort_selected, model, effort],
-        into: [baseline],
-    }
-);
-bidi_struct_from!(core::HarnessChoice, HarnessChoice {
-    same: [id, name, harness, builtin],
-    pre_b(c): { title: c.title(), preserves_history: c.preserves_history() },
-});
-bidi_struct_from!(core::ConfigurationHost, ConfigurationHost {
-    same: [host_id, name, status],
-    to_b(h): { configured_harnesses: h.configured_harnesses.map(harness_statuses) },
-    to_a(h): { configured_harnesses: h.configured_harnesses.map(harness_map) },
-});
-bidi_struct_from!(
-    core::ConfigurationCatalog,
-    ConfigurationCatalog {
-        same: [model_options_error],
-        opt_into: [host, model_options_identity],
-        vec_into: [agents, model_options],
-    }
-);
+    };
+    core::ConfigurationEdit, ConfigurationEdit {
+        same: [model_selected, effort_selected, model, effort], into: [baseline],
+    };
+    core::HarnessChoice, HarnessChoice {
+        same: [id, name, harness, builtin],
+        pre_b(c): { title: c.title(), preserves_history: c.preserves_history() },
+    };
+    core::ConfigurationHost, ConfigurationHost {
+        same: [host_id, name, status],
+        to_b(h): { configured_harnesses: h.configured_harnesses.map(harness_statuses) },
+        to_a(h): { configured_harnesses: h.configured_harnesses.map(harness_map) },
+    };
+    core::ConfigurationCatalog, ConfigurationCatalog {
+        same: [model_options_error], opt_into: [host, model_options_identity], vec_into: [agents, model_options],
+    };
+}
 
-pub(crate) fn launch_approval_menu(wrapper: Option<&str>) -> Option<ApprovalModeMenu> {
-    let m = approval_core::launch_approval_mode_menu(wrapper)?;
-    Some(ApprovalModeMenu {
+fn approval_menu(m: approval_core::ApprovalModeMenu, with_next: bool) -> ApprovalModeMenu {
+    let next = with_next
+        .then(|| m.next().map(|o| o.value.clone()))
+        .flatten();
+    ApprovalModeMenu {
         harness: m.harness,
         options: m.options,
         selected: m.selected,
-        next: None,
-    })
+        next,
+    }
+}
+
+pub(crate) fn launch_approval_menu(wrapper: Option<&str>) -> Option<ApprovalModeMenu> {
+    approval_core::launch_approval_mode_menu(wrapper).map(|m| approval_menu(m, false))
 }
 
 export_fns! {
@@ -165,11 +141,8 @@ export_fns! {
         => core::ConfigurationCatalog::from(catalog).configuration_by_adding_model_options(&current.into()).into();
     fn harness_switch_unavailable_reason(catalog: ConfigurationCatalog, target: HarnessChoice, current: SessionConfiguration) -> Option<String>
         => core::ConfigurationCatalog::from(catalog).unavailable_reason(&target.into(), &current.into());
-    fn approval_mode_menu(configuration: SessionConfiguration) -> Option<ApprovalModeMenu> => {
-        let m = approval_core::approval_mode_menu(&core::SessionConfiguration::from(configuration))?;
-        let next = m.next().map(|o| o.value.clone());
-        Some(ApprovalModeMenu { harness: m.harness, options: m.options, selected: m.selected, next })
-    };
+    fn approval_mode_menu(configuration: SessionConfiguration) -> Option<ApprovalModeMenu>
+        => approval_core::approval_mode_menu(&core::SessionConfiguration::from(configuration)).map(|m| approval_menu(m, true));
 }
 
 session_methods! {

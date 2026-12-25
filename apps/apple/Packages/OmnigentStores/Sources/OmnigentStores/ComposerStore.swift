@@ -53,11 +53,7 @@ import OmnigentWorkspaceUI
   public internal(set) var nativeQueueIsStale = false
   /// The queue action awaiting the host’s acknowledgement.
   public internal(set) var startingQueueAction: String?
-  struct UnconfirmedQueueStart: Equatable {
-    let action: String
-    var stillOffered = false
-  }
-  var unconfirmedQueueStart: UnconfirmedQueueStart?
+  var unconfirmedQueueStart: (action: String, stillOffered: Bool)?
   @ObservationIgnored var queueReadRevision = 0
   @ObservationIgnored var submissionHarnessRevision = 0
   let submissionModesRead = ConfigurationRead<NativeSubmissionModes>()
@@ -333,7 +329,28 @@ extension ComposerStore {
       text = ""
       await selectEffort(effort)
     case .clear: if let successor = await clearContext() { return .openSession(successor) }
-    case .some(let action): return runLocally(action)
+    case .newSession:
+      text = ""
+      return .newSession
+    case .sideChat(let question): return .sideChat(question: question)
+    case .context:
+      let facts = conversationFacts?()
+      commandNotice = OmnigentCoreFFI.contextReport(
+        configuration: configuration, tokensUsed: facts?.tokensUsed,
+        contextWindow: facts?.contextWindow, items: UInt64(facts?.items ?? 0))
+    case .mcp: commandNotice = nil
+    case .permissions:
+      (text, commandNotice) = ("", nil)
+      approvalPickerRequests += 1
+    case .show(let output): commandNotice = output
+    case .goal:
+      (text, commandNotice) = ("", nil)
+      return .goal
+    case .rewind:
+      (text, commandNotice, rewindPicker) = (
+        "", nil, RewindPicker(sessionID: sessionID, core: core)
+      )
+      return .rewind
     }
     return .handled
   }
@@ -359,34 +376,6 @@ extension ComposerStore {
     guard queue.isHoldingForHost else { return }
     queue.releaseHeld()
     await drainQueue(isRunning: conversationFacts?()?.isRunning ?? false)
-  }
-  private func runLocally(_ action: SlashAction) -> ComposerSendOutcome {
-    switch action {
-    case .newSession:
-      text = ""
-      return .newSession
-    case .sideChat(let question): return .sideChat(question: question)
-    case .context:
-      let facts = conversationFacts?()
-      commandNotice = OmnigentCoreFFI.contextReport(
-        configuration: configuration, tokensUsed: facts?.tokensUsed,
-        contextWindow: facts?.contextWindow, items: UInt64(facts?.items ?? 0))
-    case .mcp: commandNotice = nil
-    case .permissions:
-      (text, commandNotice) = ("", nil)
-      approvalPickerRequests += 1
-    case .show(let output): commandNotice = output
-    case .goal:
-      (text, commandNotice) = ("", nil)
-      return .goal
-    case .rewind:
-      (text, commandNotice, rewindPicker) = (
-        "", nil, RewindPicker(sessionID: sessionID, core: core)
-      )
-      return .rewind
-    case .sendText, .sendGoal, .runSkill, .compact, .setModel, .setEffort, .clear: break
-    }
-    return .handled
   }
   func slashAction() -> SlashAction? {
     let message = draftMessage

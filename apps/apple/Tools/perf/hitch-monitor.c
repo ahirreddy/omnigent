@@ -1,8 +1,4 @@
-// Main-thread hitch monitor for profiling a Debug build: inject with
-// DYLD_INSERT_LIBRARIES=hitch-monitor.dylib OMNIGENT_HITCH_LOG=<file>. A background thread
-// pings the main queue every 4 ms and appends each ping that waited 12 ms or more as
-// "<unix ms> <wait ms>" to the log, "# stalled <unix ms>" while a long one lasts and
-// "# alive <unix ms>" every 250 ms; perf.py turns a time window of it into hitch counts.
+// Main-thread hitch monitor injected via DYLD_INSERT_LIBRARIES (writes OMNIGENT_HITCH_LOG).
 #include <dispatch/dispatch.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -20,12 +16,12 @@ static double now_ms(void) {
 }
 
 static double wall_ms(void) {
-  struct timeval value;
-  gettimeofday(&value, NULL);
-  return value.tv_sec * 1000.0 + value.tv_usec / 1000.0;
+  struct timeval v;
+  gettimeofday(&v, NULL);
+  return v.tv_sec * 1000.0 + v.tv_usec / 1000.0;
 }
 
-static void pong(void *context) { dispatch_semaphore_signal((dispatch_semaphore_t)context); }
+static void pong(void *ctx) { dispatch_semaphore_signal((dispatch_semaphore_t)ctx); }
 
 static void *watch(void *unused) {
   (void)unused;
@@ -34,7 +30,6 @@ static void *watch(void *unused) {
   for (;;) {
     double sent = now_ms();
     dispatch_async_f(dispatch_get_main_queue(), answered, pong);
-    // A long stall is marked while it lasts, so a reader can tell busy from quiet.
     if (dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC))) {
       fprintf(hitch_log, "# stalled %.0f\n", wall_ms() - (now_ms() - sent));
       fflush(hitch_log);
@@ -57,9 +52,7 @@ static void *watch(void *unused) {
 
 __attribute__((constructor)) static void start_hitch_monitor(void) {
   const char *path = getenv("OMNIGENT_HITCH_LOG");
-  if (path == NULL) return;
-  hitch_log = fopen(path, "a");
-  if (hitch_log == NULL) return;
+  if (!path || !(hitch_log = fopen(path, "a"))) return;
   fprintf(hitch_log, "# start %.0f\n", wall_ms());
   fflush(hitch_log);
   pthread_t thread;

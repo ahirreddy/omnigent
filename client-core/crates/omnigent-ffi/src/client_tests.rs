@@ -16,7 +16,8 @@ use crate::connection::UrlPolicy;
 use crate::events::{AuthenticationMode, SignInMethod};
 use crate::host::{HttpRequest, HttpResponse, TransportError};
 use crate::test_support::{
-    FakeHttp, Harness, connected, connection_errors, hdr, json, last_phase, locked, phases,
+    FakeHttp, Harness, asserts, call, chk, connected, connection_errors, eqs, has_event, hdr, json,
+    last_phase, locked, phases,
 };
 
 const SERVER: &str = "http://127.0.0.1:6797";
@@ -43,17 +44,13 @@ fn route_oidc(h: &Harness, access: &str) {
 
 fn oidc_server() -> Harness {
     let h = Harness::new(UrlPolicy::Development);
-    h.http.ok("/.well-known/omnigent.json", r#"{"manifest_version":1,"server_name":"Lab","auth":{"mode":"oidc","native_redirect_uris":["ai.omnigent.ios:/callback"]}}"#);
-    h.http.ok(
-        "/v1/info",
-        r#"{"single_user":false,"accounts_enabled":false,"login_url":"/auth/login"}"#,
-    );
-    h.http.ok("/v1/me", r#"{"user_id":"ada"}"#);
-    h.http.ok(
-        "/v1/sessions",
-        r#"{"object":"list","data":[],"has_more":false}"#,
-    );
-    h.http.ok("/oauth/revoke", "{}");
+    h.http.ok_all(&[
+        ("/.well-known/omnigent.json", r#"{"manifest_version":1,"server_name":"Lab","auth":{"mode":"oidc","native_redirect_uris":["ai.omnigent.ios:/callback"]}}"#),
+        ("/v1/info", r#"{"single_user":false,"accounts_enabled":false,"login_url":"/auth/login"}"#),
+        ("/v1/me", r#"{"user_id":"ada"}"#),
+        ("/v1/sessions", r#"{"object":"list","data":[],"has_more":false}"#),
+        ("/oauth/revoke", "{}"),
+    ]);
     route_oidc(&h, "token-1");
     h
 }
@@ -64,21 +61,21 @@ fn sign_in_oidc(h: &mut Harness) -> ConnectedServer {
     let state = url::Url::parse(&ch.authorize_url)
         .unwrap()
         .query_pairs()
-        .find(|(k, _)| k == "native_state")
-        .map(|(_, v)| v.into_owned())
+        .find_map(|(k, v)| (k == "native_state").then(|| v.into_owned()))
         .unwrap();
     let cb = format!("{}?state={state}&code=abc", ch.redirect_uri);
-    h.call(|c| async move { c.complete_oidc_sign_in(ch.attempt_id, cb).await })
-        .unwrap()
+    call! { h, c => c.complete_oidc_sign_in(ch.attempt_id, cb).await }.unwrap()
 }
 
 #[test]
 fn oidc_sign_in_renewal_sign_out_and_drop() {
     let mut h = oidc_server();
-    let d = h
-        .call(|c| async move { c.discover_server(SERVER.into()).await })
-        .unwrap();
-    assert_eq!(d.auth_mode, Some(AuthMode::Oidc));
+    assert_eq!(
+        call! { h, c => c.discover_server(SERVER.into()).await }
+            .unwrap()
+            .auth_mode,
+        Some(AuthMode::Oidc)
+    );
     let ConnectionPhase::SignInRequired {
         methods,
         mode,
@@ -88,143 +85,73 @@ fn oidc_sign_in_renewal_sign_out_and_drop() {
     else {
         panic!("expected sign-in required");
     };
-    assert_eq!(
-        (mode, server_name.as_deref()),
-        (AuthenticationMode::Oidc, Some("Lab"))
-    );
-    assert_eq!(
-        methods,
-        [
-            SignInMethod::LoopbackBrowser {
-                path: "/oauth/callback".into()
-            },
-            SignInMethod::BrowserTicket
-        ]
-    );
-
     let server = sign_in_oidc(&mut h);
-    assert_eq!(
-        (server.user_id.as_str(), lock(&h.store.items).len()),
-        ("ada", 1)
-    );
+    eqs! {
+        (mode, server_name.as_deref()) => (AuthenticationMode::Oidc, Some("Lab"));
+        methods => [SignInMethod::LoopbackBrowser { path: "/oauth/callback".into() }, SignInMethod::BrowserTicket];
+        (server.user_id.as_str(), lock(&h.store.items).len()) => ("ada", 1);
+    }
 
     route_oidc(&h, "token-2");
     h.events.take();
     h.advance(3_600_000);
     let ev = h.events.take();
-    assert!(
-        ev.iter()
-            .any(|e| matches!(e, CoreEvent::CredentialRotated { .. }))
-            && phases(&ev).is_empty()
-    );
+    asserts! { has_event! { ev, CoreEvent::CredentialRotated { .. } }; phases(&ev).is_empty(); }
 
-    h.core.disconnect();
-    h.pump();
-    assert!(matches!(
-        h.connect_to(SERVER).unwrap(),
-        ConnectionPhase::Connected { .. }
-    ));
-    h.core.disconnect();
-    h.pump();
+    h.disconnect();
+    chk! { h.connect_to(SERVER).unwrap() => ConnectionPhase::Connected { .. }; }
+    h.disconnect();
     h.http
         .route("/oauth/token", json(400, r#"{"error":"invalid_grant"}"#));
-    assert!(matches!(
-        h.connect_to(SERVER).unwrap(),
-        ConnectionPhase::SignInRequired {
-            reason: Some(CoreError::Oidc { .. }),
-            ..
-        }
-    ));
+    chk! { h.connect_to(SERVER).unwrap() => ConnectionPhase::SignInRequired { reason: Some(CoreError::Oidc { .. }), .. }; }
     assert!(lock(&h.store.items).is_empty());
 
     route_oidc(&h, "token-1");
     sign_in_oidc(&mut h);
     h.http.route("/oauth/revoke", json(500, "{}"));
     h.events.take();
-    h.call(|c| async move { c.sign_out().await }).unwrap();
-    assert_eq!(
-        (
-            h.http.count("/oauth/revoke"),
-            lock(&h.store.items).len(),
-            connection_errors(&h.events.all()).len()
-        ),
-        (1, 0, 1)
-    );
-
+    call! { h, c => c.sign_out().await }.unwrap();
     let weak = Arc::downgrade(&h.core.inner);
     h.core = ClientCore::new_demo(h.clock.clone(), h.scheduler.clone()).unwrap();
     h.pump();
-    assert_eq!(weak.strong_count(), 0);
+    eqs! {
+        (h.http.count("/oauth/revoke"), lock(&h.store.items).len(), connection_errors(&h.events.all()).len()) => (1, 0, 1);
+        weak.strong_count() => 0;
+    }
 }
 
 #[test]
 fn accounts_setup_mismatch_and_browser_ticket() {
     let mut h = Harness::new(UrlPolicy::Development);
-    h.http.ok(
-        "/.well-known/omnigent.json",
-        r#"{"manifest_version":1,"auth":{"mode":"accounts"}}"#,
-    );
-    h.http.ok(
-        "/v1/info",
-        r#"{"single_user":false,"accounts_enabled":true,"needs_setup":true,"login_url":"/login"}"#,
-    );
-    h.http.ok(
-        "/auth/setup",
-        r#"{"token":"tok-admin","expires_in":3600,"user":{"id":"admin"}}"#,
-    );
-    h.http.ok("/v1/me", r#"{"user_id":"admin"}"#);
-    h.http.ok(
-        "/v1/sessions",
-        r#"{"object":"list","data":[],"has_more":false}"#,
-    );
-    assert!(
-        matches!(
-            h.connect_to(SERVER).unwrap(),
-            ConnectionPhase::SignInRequired { .. }
-        ) && h.core.needs_account_setup()
-    );
-    assert_eq!(
-        h.call(|c| async move { c.create_first_admin("admin".into(), "pw".into()).await })
-            .unwrap()
-            .user_id,
-        "admin"
-    );
-    h.core.disconnect();
-    h.pump();
+    h.http.ok_all(&[
+        ("/.well-known/omnigent.json", r#"{"manifest_version":1,"auth":{"mode":"accounts"}}"#),
+        ("/v1/info", r#"{"single_user":false,"accounts_enabled":true,"needs_setup":true,"login_url":"/login"}"#),
+        ("/auth/setup", r#"{"token":"tok-admin","expires_in":3600,"user":{"id":"admin"}}"#),
+        ("/v1/me", r#"{"user_id":"admin"}"#),
+        ("/v1/sessions", r#"{"object":"list","data":[],"has_more":false}"#),
+    ]);
+    chk! { h.connect_to(SERVER).unwrap() => ConnectionPhase::SignInRequired { .. }; }
+    assert!(h.core.needs_account_setup());
+    eqs! { call! { h, c => c.create_first_admin("admin".into(), "pw".into()).await }.unwrap().user_id => "admin"; }
+    h.disconnect();
     h.http.ok("/v1/me", r#"{"user_id":"other"}"#);
-    let err = h
-        .call(|c| async move { c.connect(SERVER.into(), Some("admin".into())).await })
-        .unwrap_err();
-    assert!(
-        err.requires_sign_in()
-            && matches!(
-                last_phase(&h),
-                ConnectionPhase::SignInRequired {
-                    reason: Some(CoreError::Session { .. }),
-                    ..
-                }
-            )
-    );
+    let err = call! { h, c => c.connect(SERVER.into(), Some("admin".into())).await }.unwrap_err();
+    assert!(err.requires_sign_in());
+    chk! { last_phase(&h) => ConnectionPhase::SignInRequired { reason: Some(CoreError::Session { .. }), .. }; }
 
     let mut ticket = oidc_server();
     ticket.connect_to(SERVER).unwrap();
     ticket.http.ok("/auth/cli-login", r#"{"ticket":"t-1","login_url":"/auth/cli-consent?ticket=t-1","user_code":"ABCD-EFGH","expires_in":600}"#);
     ticket.http.route("/auth/cli-poll", json(202, "{}"));
-    let info = ticket
-        .call(|c| async move { c.begin_browser_login().await })
-        .unwrap();
-    assert_eq!(info.user_code.as_deref(), Some("ABCD-EFGH"));
+    let info = call! { ticket, c => c.begin_browser_login().await }.unwrap();
     ticket.advance(4_000);
-    assert_eq!(ticket.http.count("/auth/cli-poll"), 2);
+    eqs! { info.user_code.as_deref() => Some("ABCD-EFGH"); ticket.http.count("/auth/cli-poll") => 2; }
     ticket.http.ok(
         "/auth/cli-poll",
         r#"{"token":"tok-b","expires_in":3600,"user":{"id":"ada"}}"#,
     );
     ticket.advance(2_000);
-    assert!(matches!(
-        last_phase(&ticket),
-        ConnectionPhase::Connected { .. }
-    ));
+    chk! { last_phase(&ticket) => ConnectionPhase::Connected { .. }; }
     let polls = ticket.http.count("/auth/cli-poll");
     ticket.advance(10_000);
     assert_eq!(ticket.http.count("/auth/cli-poll"), polls);
@@ -250,36 +177,23 @@ fn composer_uncertain_send_attachments_previews_and_demo_upload() {
     let core = Arc::clone(&h.core);
     core.update_composer(SESSION.into(), "hello".into())
         .unwrap();
-    assert_eq!(core.composer_text(SESSION.into()).unwrap(), "hello");
-    let sent = h
-        .call(|c| async move {
-            c.send_queued_message(SESSION.into(), "hello".into(), None, None, Vec::new())
-                .await
-        })
-        .unwrap();
-    assert_eq!(
-        (sent.queued, sent.item_id.as_deref(), sent.draft.as_str()),
-        (true, Some("i1"), "")
-    );
+    let sent = call! { h, c => c.send_queued_message(SESSION.into(), "hello".into(), None, None, Vec::new()).await }.unwrap();
+    eqs! {
+        core.composer_text(SESSION.into()).unwrap() => "hello";
+        (sent.queued, sent.item_id.as_deref(), sent.draft.as_str()) => (true, Some("i1"), "");
+    }
 
     h.http
         .fail_next(&format!("/v1/sessions/{SESSION}/events"), timed_out());
-    assert!(matches!(
-        h.call(|c| async move {
-            c.send_queued_message(SESSION.into(), "once".into(), None, None, Vec::new())
-                .await
-        })
-        .unwrap_err(),
-        CoreError::Session {
-            delivery_uncertain: true,
-            ..
-        }
-    ));
-    assert!(core.is_send_blocked(SESSION.into()).unwrap());
-    assert!(
-        core.acknowledge_uncertain_send(SESSION.into()).unwrap()
-            && !core.is_send_blocked(SESSION.into()).unwrap()
-    );
+    chk! {
+        call! { h, c => c.send_queued_message(SESSION.into(), "once".into(), None, None, Vec::new()).await }.unwrap_err()
+            => CoreError::Session { delivery_uncertain: true, .. };
+    }
+    asserts! {
+        core.is_send_blocked(SESSION.into()).unwrap();
+        core.acknowledge_uncertain_send(SESSION.into()).unwrap();
+        !core.is_send_blocked(SESSION.into()).unwrap();
+    }
 
     let id = core
         .add_attachment(
@@ -300,27 +214,16 @@ fn composer_uncertain_send_attachments_previews_and_demo_upload() {
                 .await
         }
     });
-    assert_eq!(
-        core.attachment_draft(SESSION.into()).unwrap().items[0].status,
-        UploadStatus::Uploading { progress: 0.5 }
-    );
+    eqs! { core.attachment_draft(SESSION.into()).unwrap().items[0].status => UploadStatus::Uploading { progress: 0.5 }; }
     gate.send(()).unwrap();
     h.pump();
     assert!(transfer.borrow_mut().take().unwrap().is_ok());
-    assert_eq!(
-        core.attachment_draft(SESSION.into()).unwrap().items[0].status,
-        UploadStatus::Uploaded {
-            file_id: "file_1".into()
-        }
-    );
+    eqs! { core.attachment_draft(SESSION.into()).unwrap().items[0].status => UploadStatus::Uploaded { file_id: "file_1".into() }; }
     let id2 = core
         .add_attachment(SESSION.into(), "b.txt".into(), None, b"b".to_vec())
         .unwrap();
     h.entropy.failing.store(true, Ordering::SeqCst);
-    assert!(
-        h.call(|c| async move { c.upload_attachment(SESSION.into(), id2).await })
-            .is_err()
-    );
+    assert!(call! { h, c => c.upload_attachment(SESSION.into(), id2).await }.is_err());
 
     h.http.route(
         &format!("/v1/sessions/{SESSION}/resources/files/file_1/content"),
@@ -330,16 +233,11 @@ fn composer_uncertain_send_attachments_previews_and_demo_upload() {
             body: vec![1, 2, 3],
         },
     );
-    let p = h
-        .call(|c| async move { c.attachment_preview(SESSION.into(), "file_1".into()).await })
-        .unwrap();
-    assert_eq!((p.data, p.file_extension.as_str()), (vec![1, 2, 3], "png"));
+    let p = call! { h, c => c.attachment_preview(SESSION.into(), "file_1".into()).await }.unwrap();
+    eqs! { (p.data, p.file_extension.as_str()) => (vec![1, 2, 3], "png"); }
     assert!(
-        h.call(|c| async move {
-            c.attachment_preview(SESSION.into(), "message-image/../1".into())
-                .await
-        })
-        .is_err()
+        call! { h, c => c.attachment_preview(SESSION.into(), "message-image/../1".into()).await }
+            .is_err()
     );
 
     let mut demo = Harness::demo();
@@ -355,10 +253,7 @@ fn composer_uncertain_send_attachments_previews_and_demo_upload() {
             vec![0; 5 * 1024 * 1024 + 1],
         )
         .unwrap();
-    assert!(
-        demo.call(|c| async move { c.upload_attachment("demo-design".into(), item).await })
-            .is_ok()
-    );
+    assert!(call! { demo, c => c.upload_attachment("demo-design".into(), item).await }.is_ok());
 }
 
 #[test]
@@ -375,26 +270,16 @@ fn paired_workspace_phone_and_mac_authorization() {
         mode: AuthenticationMode::Oidc,
     };
     *lock(&phone.store.get_failure) = Some(locked());
-    assert_eq!(
-        phone
-            .call({
-                let s = server.clone();
-                |c| async move { c.connect_paired_workspace(s).await }
-            })
-            .unwrap(),
-        server
-    );
-    assert_eq!(
-        phone.sockets.last().0.url,
-        "wss://workspace.example.test/v1/sessions/updates"
-    );
-    assert_eq!(phone.call(|c| async move { c.sign_out().await }), Ok(()));
-    assert!(phone.connect_to(SERVER).is_err());
-    assert!(
-        lock(&phone.http.requests)
-            .iter()
-            .all(|r| !r.url.contains("/auth/"))
-    );
+    let expected = server.clone();
+    eqs! {
+        call! { phone, c => c.connect_paired_workspace(expected).await }.unwrap() => server;
+        phone.sockets.last().0.url => "wss://workspace.example.test/v1/sessions/updates";
+        call! { phone, c => c.sign_out().await } => Ok(());
+    }
+    asserts! {
+        phone.connect_to(SERVER).is_err();
+        lock(&phone.http.requests).iter().all(|r| !r.url.contains("/auth/"));
+    }
 
     let mut mac = oidc_server();
     let mac_server = sign_in_oidc(&mut mac);
@@ -431,19 +316,10 @@ fn paired_workspace_phone_and_mac_authorization() {
         (WebSocket, &ws, "GET", "/v1/sessions/updates"),
     ] {
         let signed = prepare(&mac.core, kind, base, method, route).unwrap();
-        assert!(
-            signed
-                .headers
-                .iter()
-                .any(|h| h.name == "Authorization" && h.value == "Bearer renewed")
-        );
-        assert!(
-            signed
-                .headers
-                .iter()
-                .any(|h| h.name == "Cookie"
-                    && h.value == core::auth::endpoint::ADMIN_VIEW_OFF_COOKIE)
-        );
+        asserts! {
+            signed.headers.iter().any(|h| h.name == "Authorization" && h.value == "Bearer renewed");
+            signed.headers.iter().any(|h| h.name == "Cookie" && h.value == core::auth::endpoint::ADMIN_VIEW_OFF_COOKIE);
+        }
     }
     for (kind, base, method, route) in [
         (Http, SERVER, "GET", "/v1/admin"),

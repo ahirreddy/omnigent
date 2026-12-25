@@ -6,7 +6,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 extension ComposerPreferences {
   @MainActor static var commandReturnSends: Bool {
     UserDefaults.standard.bool(forKey: submitWithCommandReturnKey)
@@ -161,10 +160,9 @@ nonisolated public enum SettingsPortability {
     return values
   }
   /// Replaces exportable preferences with `settings` and returns the number written.
-  @discardableResult
-  public static func apply(_ settings: [String: String], to defaults: UserDefaults = .standard)
-    -> Int
-  {
+  @discardableResult public static func apply(
+    _ settings: [String: String], to defaults: UserDefaults = .standard
+  ) -> Int {
     let numeric = Set(
       exportableKeys.filter {
         defaults.object(forKey: $0).map { $0 is Double && !isBoolean($0) } == true
@@ -322,8 +320,8 @@ nonisolated public enum PickerVisibility {
     if hiddenTitles.isEmpty { return "Showing all \(entries.count)." }
     let named = Array(hiddenTitles.prefix(3))
     let overflow = hiddenTitles.count - named.count
-    let listed = (overflow > 0 ? named + ["\(overflow) more"] : named)
-      .formatted(.list(type: .and).locale(Locale(identifier: "en_US")))
+    let listed = (overflow > 0 ? named + ["\(overflow) more"] : named).formatted(
+      .list(type: .and).locale(Locale(identifier: "en_US")))
     return "Showing \(entries.count - hiddenTitles.count) of \(entries.count). Hidden: \(listed)."
   }
 }
@@ -512,7 +510,7 @@ public enum SettingsSearchIndex {
         SettingsSearchEntry(
           id: "pane:\(pane.rawValue)", title: pane.title,
           location: scope.serversCategory ?? "Server", target: .serverPane(pane)))
-      for (_, spec) in paneRows where spec == paneRows.first(where: { $0.0 == pane })?.1 {
+      for (targetPane, spec) in paneRows where targetPane == pane {
         entries.append(
           make(
             spec.split(separator: "|")[...], location: "\(paneParent)\(pane.title)",

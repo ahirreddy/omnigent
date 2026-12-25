@@ -9,7 +9,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Inline segmented or searchable sheet picker for sandbox profiles.
 public struct SandboxProfilePicker {
   let state: SandboxProfilesState
@@ -50,8 +49,7 @@ public struct SandboxProfilePicker {
       })
     else { return nil }
     let selection = NativeValue(
-      { index },
-      { if profiles.indices.contains($0) { actions.select(profiles[$0]) } })
+      { index }, { if profiles.indices.contains($0) { actions.select(profiles[$0]) } })
     let segments = ContentSegments(
       "Sandbox profile", labels: profiles.map(\.name), selection: selection, in: context)
     #if os(macOS)
@@ -95,8 +93,6 @@ private final class ProfileResults: NativeSlot {
     content = stack
     refresh(model, in: context)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   func refresh(_ next: SandboxProfileList, in context: NativeViewContext) {
     let previous = state
     model = next
@@ -182,8 +178,7 @@ private final class RepositoryEditor: NativeSlot {
   private let add: ContentAction
   private let validation = NativeSlot()
   private var waiting = Set<String>()
-  private var branchFields: [String: ContentField] = [:]
-  private var notes: [String: NativeSlot] = [:]
+  private var (branchFields, notes): ([String: ContentField], [String: NativeSlot]) = ([:], [:])
   private var menus: [String: NativeSlot] = [:]
   private let warning = NativeSlot()
   init(_ model: SandboxRepositoriesEditor, in context: NativeViewContext) {
@@ -200,8 +195,6 @@ private final class RepositoryEditor: NativeSlot {
     rebuild()
     attachmentDidChange = { [weak self] attached in if attached { self?.requestBranches() } }
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   func refresh(_ model: SandboxRepositoriesEditor, in context: NativeViewContext) {
     let next = model.state
     let structureChanged =
@@ -369,8 +362,8 @@ private final class RepositoryEditor: NativeSlot {
     stack.append(validation)
   }
   private var canAdd: Bool {
-    context.isEnabled && !url.trimmedSpaces.isEmpty
-      && actions.urlProblem(url, state.repos) == nil && state.repos.count < state.maxRepos
+    context.isEnabled && !url.trimmedSpaces.isEmpty && actions.urlProblem(url, state.repos) == nil
+      && state.repos.count < state.maxRepos
   }
   private func validate() {
     add.isEnabled = canAdd
@@ -396,9 +389,7 @@ private final class RepositoryEditor: NativeSlot {
 /// MCP server row in the create-agent form.
 nonisolated public struct AgentMCPServerForm: Hashable, Sendable, Identifiable {
   /// Transport used by the MCP server.
-  public enum Transport: String, Hashable, Sendable, CaseIterable {
-    case stdio, http
-  }
+  public enum Transport: String, Hashable, Sendable, CaseIterable { case stdio, http }
   /// Stable row identifier.
   public var id = UUID()
   /// Server display name.
@@ -461,8 +452,8 @@ public struct CreateAgentSheet {
     harnesses: [AgentHarnessOption], title: String = "Create Custom Agent",
     saveLabel: String = "Create", notice: String? = nil, isSaving: Bool = false,
     errorMessage: String? = nil, problem: @escaping @MainActor (AgentForm) -> String?,
-    save: @escaping @MainActor (AgentForm) -> Void,
-    importBundle: (@MainActor () -> Void)? = nil, cancel: @escaping @MainActor () -> Void
+    save: @escaping @MainActor (AgentForm) -> Void, importBundle: (@MainActor () -> Void)? = nil,
+    cancel: @escaping @MainActor () -> Void
   ) {
     (self.harnesses, self.title, self.saveLabel, self.notice, self.isSaving) = (
       harnesses, title, saveLabel, notice, isSaving
@@ -536,8 +527,8 @@ public struct CreateAgentSheet {
         ctx.formSection(
           "Instructions",
           views: [
-            ContentField("Instructions", text: form.instructions, lines: 4...12, in: ctx)
-              .named("create-agent-instructions")
+            ContentField("Instructions", text: form.instructions, lines: 4...12, in: ctx).named(
+              "create-agent-instructions")
           ]),
         ctx.formSection(
           "MCP Servers",
@@ -686,8 +677,8 @@ public struct RemoteHostInventory: Sendable {
     var display: String {
       if id == "CPU" { return (used / 100).formatted(.percent.precision(.fractionLength(0))) }
       let bytes: (Double) -> String = {
-        Int64(clamping: UInt64(min(max($0, 0), Double(Int64.max))))
-          .formatted(.byteCount(style: .memory))
+        Int64(clamping: UInt64(min(max($0, 0), Double(Int64.max)))).formatted(
+          .byteCount(style: .memory))
       }
       return "\(bytes(used)) / \(bytes(total))"
     }
@@ -783,9 +774,7 @@ public struct RemoteHostInventory: Sendable {
   }
 }
 struct RemoteHostAlias: Identifiable, Equatable {
-  enum SSHState: Equatable {
-    case available, archived, missing, unknown
-  }
+  enum SSHState: Equatable { case available, archived, missing, unknown }
   let id: String
   let state: SSHState
 }
@@ -945,15 +934,14 @@ struct RemoteHostRecord: Identifiable, Codable {
     _ operation: RemoteHostOperation, name: String, server: URL, provider: RemoteHostProvider
   ) throws -> RemoteHostTerminal {
     if records.contains(where: { record in
-      guard record.provider == provider.name, record.name == name,
-        record.exitCode == nil, terminals[record.id] != nil
+      guard record.provider == provider.name, record.name == name, record.exitCode == nil,
+        terminals[record.id] != nil
       else { return false }
       switch (record.operation, operation) {
       case (
         .forward(let local, let remote, let reverse),
         .forward(let otherLocal, let otherRemote, let otherReverse)
-      ):
-        return reverse == otherReverse && (reverse ? remote == otherRemote : local == otherLocal)
+      ): return reverse == otherReverse && (reverse ? remote == otherRemote : local == otherLocal)
       case (.forward, _), (_, .forward), (.tool, _), (_, .tool): return false
       case (.extend, .extend): return true
       case (.extend, _), (_, .extend): return false

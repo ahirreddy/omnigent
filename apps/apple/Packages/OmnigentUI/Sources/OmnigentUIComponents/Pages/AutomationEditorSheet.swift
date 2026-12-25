@@ -8,7 +8,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Sheet for creating or editing a scheduled or trigger-backed automation.
 public struct AutomationEditorSheet {
   @NativeValue var draft: AutomationDraftState
@@ -97,8 +96,7 @@ public struct AutomationEditorSheet {
       missing
         ? (draft.trigger == nil
           ? "Add instructions." : "Fill in the trigger\u{2019}s required fields and instructions.")
-        : nil,
-      isTrigger && context.triggerScheduleUnsupported ? "Use a supported schedule." : nil,
+        : nil, isTrigger && context.triggerScheduleUnsupported ? "Use a supported schedule." : nil,
       context.blocker, draft.agentID.isEmpty ? "Pick an agent." : nil, context.mcpProblem,
       scheduleInAdvanced ? context.scheduleProblem : nil, context.costLimitProblem,
     ]
@@ -331,9 +329,8 @@ public struct AutomationEditorSheet {
       draft.runsInSandbox
         ? context.sandboxNotice.map { env.formDetail($0).named("automation-sandbox-notice") } : nil,
       scheduleInAdvanced
-        ? context.scheduleProblem.map {
-          env.errDetail($0).named("automation-schedule-problem")
-        } : nil,
+        ? context.scheduleProblem.map { env.errDetail($0).named("automation-schedule-problem") }
+        : nil,
     ].compactMap(\.self)
   }
   private func projectMenu(in env: NativeViewContext) -> NativeView {
@@ -350,8 +347,7 @@ public struct AutomationEditorSheet {
       })
   }
   private func projectEntries(in env: NativeViewContext) -> [TabMenuEntry] {
-    let projects = context.projects
-    let none = draft.projectID.isEmpty && draft.projectName == nil
+    let (projects, none) = (context.projects, draft.projectID.isEmpty && draft.projectName == nil)
     var items: [TabMenuEntry] = [
       .item("No project", symbol: none ? "checkmark" : nil) {
         (draft.projectID, draft.projectName) = ("", nil)
@@ -496,8 +492,6 @@ private final class WorkspaceSelection: NativeSlot {
         if draft.value.baseBranch != nil { draft.value.baseBranch = nil }
       })
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 }
 final class AutomationEditorForm: NativeSlot {
   private let source: NativeValue<AutomationEditorSheet>
@@ -517,8 +511,8 @@ final class AutomationEditorForm: NativeSlot {
     (self.source, self.draft) = (source, draft)
     form = PageSheet(
       input.title, action: input.saveTitle, identifier: "automation-save", in: context,
-      cancel: { source.value.cancel() },
-      submit: { if source.value.canSave { source.value.save() } })
+      cancel: { source.value.cancel() }, submit: { if source.value.canSave { source.value.save() } }
+    )
     name = context.cardSection([
       context.textField(
         "Name your automation", text: draft.name, id: "automation-name", label: "Name")
@@ -545,8 +539,6 @@ final class AutomationEditorForm: NativeSlot {
       update: { [advanced] in if $0 { advanced.value = true } })
     observe(in: context)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   func show(_ next: AutomationEditorSheet, in context: NativeViewContext) {
     source.value = next
     observe(in: context)
@@ -631,8 +623,7 @@ final class AutomationEditorForm: NativeSlot {
           AutomationScheduleRows(draft: draft, context: model.context).makeView(in: context)
         } : nil,
       model.triggersUnavailable
-        ? context.formDetail("Integration triggers aren’t available on this server.") : nil,
-      status,
+        ? context.formDetail("Integration triggers aren’t available on this server.") : nil, status,
     ])
     return schedule
   }

@@ -7,8 +7,8 @@ use omnigent_protocol::sessions::{SessionList, SessionListItem, SessionStatus};
 use serde_json::{Value, json};
 
 use super::requests::{
-    invalid_input, malformed, page_query, session_path, uncertain, uncertain_ack,
-    validate_identifier,
+    invalid_input, malformed, malformed_detail, page_query, resource_path, session_path, uncertain,
+    uncertain_ack,
 };
 use super::sessions::{
     EXPAND_FAMILIES, PROJECT_LABEL, SessionPage, SessionSummary, decode_snapshot_value,
@@ -51,10 +51,8 @@ impl From<&SessionListItem> for ProjectMember {
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ProjectSummary => "One of the caller's projects." {
-        pub id: Option<String> => "The first-class project id; `None` for a legacy label-only project.",
-        pub name: String => "The name.",
-        pub icon: Option<String> => "An emoji icon (`config.icon`), when set.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub muted: bool => "This viewer muted the sessions filed in this project.",
+        pub id: Option<String>, pub name: String, pub icon: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub muted: bool,
     }
 }
 
@@ -155,8 +153,6 @@ fn validate_name(name: &str) -> Result<String, SessionError> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// One page of the caller's unarchived sessions filed under `name`, most recently updated first (the web folder's `?project=` read, which matches ids and legacy labels).
-    /// # Errors
-    /// [`SessionError::InvalidPageLimit`] and [`SessionError::InvalidPagination`] before any request; the read errors; [`SessionError::MalformedResponse`].
     pub async fn project_session_page(
         &self,
         name: &str,
@@ -187,11 +183,8 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The caller's projects in their display order (`GET /v1/sessions/projects`).
-    /// # Errors
-    /// The read errors; [`SessionError::MalformedResponse`] for a body that is not a list of projects.
     pub async fn projects(&self) -> Result<Vec<ProjectSummary>, SessionError> {
-        let result = self.get_json("/v1/sessions/projects", &[]).await;
-        self.dispatch();
+        let result = dispatch!(self, self.get_json("/v1/sessions/projects", &[]).await);
         if matches!(result, Err(SessionError::HttpStatus { status: 404 })) {
             return Ok(Vec::new());
         }
@@ -206,12 +199,8 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Creates an empty first-class project (`POST /v1/projects`).
-    /// # Errors
-    /// [`SessionError::InvalidTitle`] for an empty or over-long name, before any request; `Rejected` (409) for a name already in use; the write errors.
     pub async fn create_project(&self, name: &str) -> Result<ProjectSummary, SessionError> {
-        let result = self.create_project_row(name).await;
-        self.dispatch();
-        result
+        dispatch!(self, self.create_project_row(name).await)
     }
 
     async fn create_project_row(&self, name: &str) -> Result<ProjectSummary, SessionError> {
@@ -223,16 +212,12 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Renames a project.
-    /// # Errors
-    /// [`SessionError::InvalidTitle`] before any request; the read and write errors.
     pub async fn rename_project(
         &self,
         project: &ProjectSummary,
         new_name: &str,
     ) -> Result<ProjectSummary, SessionError> {
-        let result = self.rename_project_rows(project, new_name).await;
-        self.dispatch();
-        result
+        dispatch!(self, self.rename_project_rows(project, new_name).await)
     }
 
     pub(super) async fn rename_project_rows(
@@ -242,8 +227,7 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<ProjectSummary, SessionError> {
         let name = validate_name(new_name)?;
         let renamed = if let Some(id) = &project.id {
-            validate_identifier(id)?;
-            let path = format!("/v1/projects/{id}");
+            let path = resource_path("/v1/projects", id, "")?;
             let ack = self
                 .write_json("PATCH", &path, &json!({"name": name}))
                 .await?;
@@ -268,8 +252,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Deletes a project: every member is archived and removed from it (sessions are never deleted), then the first-class project itself, as the web's `useDeleteProject`.
-    /// # Errors
-    /// The read and write errors.
     pub async fn delete_project(&self, project: &ProjectSummary) -> Result<(), SessionError> {
         dispatched!(self, {
             let unfile = json!({"archived": true, "project_id": "", "labels": {PROJECT_LABEL: ""}});
@@ -305,8 +287,7 @@ impl<T: HttpTransport> ClientCore<T> {
                 return Err(error);
             }
             if let Some(id) = &project.id {
-                validate_identifier(id)?;
-                let path = format!("/v1/projects/{id}");
+                let path = resource_path("/v1/projects", id, "")?;
                 self.write(self.prepare("DELETE", &path, &[], None)?)
                     .await?;
             }
@@ -315,21 +296,18 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// How many of `project`'s sessions, archived included, have an agent still working, which deleting the project stops: the web asks before it deletes them.
-    /// # Errors
-    /// The read errors; [`SessionError::MalformedResponse`]; `InvalidPagination`.
     pub async fn project_working_sessions(
         &self,
         project: &ProjectSummary,
     ) -> Result<u32, SessionError> {
-        let result = self.project_members(&project.name).await;
-        self.dispatch();
-        let working = result?.iter().filter(|member| member.working).count();
+        let working = dispatch!(self, self.project_members(&project.name).await)?
+            .iter()
+            .filter(|member| member.working)
+            .count();
         Ok(u32::try_from(working).unwrap_or(u32::MAX))
     }
 
     /// Saves `projects` as the caller's manual order (`PUT /v1/projects/order`), as the web's `useSaveProjectOrder`: label-only projects are promoted first so every entry has an id.
-    /// # Errors
-    /// The promotion's errors (see [`Self::rename_project`]); the write errors.
     pub async fn save_project_order(
         &self,
         projects: &[ProjectSummary],
@@ -370,11 +348,8 @@ impl<T: HttpTransport> ClientCore<T> {
             let response = self
                 .read(self.prepare("GET", "/v1/sessions", &query, None)?)
                 .await?;
-            let page = SessionList::from_json(&response.body).map_err(|error| {
-                SessionError::MalformedResponse {
-                    detail: format!("/v1/sessions?project: {error}"),
-                }
-            })?;
+            let page = SessionList::from_json(&response.body)
+                .map_err(|error| malformed_detail(format!("/v1/sessions?project: {error}")))?;
             members.extend(page.data.iter().map(ProjectMember::from));
             let next = page
                 .next_cursor(after.as_deref())

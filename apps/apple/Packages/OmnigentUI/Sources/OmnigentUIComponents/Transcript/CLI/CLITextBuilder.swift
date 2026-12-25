@@ -40,13 +40,11 @@ nonisolated enum CLITextSpec: Hashable, Sendable {
     }
   }
 }
-
 nonisolated struct CLITextUnit: Sendable {
   var range: NSRange
   var padTop: CGFloat = 0
   var padBottom: CGFloat = 0
 }
-
 nonisolated indirect enum CLITextNode: Sendable {
   case text(Int)
   case stack([CLITextStackItem], roundsChildren: Bool = false)
@@ -58,7 +56,6 @@ nonisolated indirect enum CLITextNode: Sendable {
   case region(Self, id: String)
   case background(Self, leading: CGFloat, color: SRGB, opacity: Double)
 }
-
 extension CLITextNode {
   nonisolated var followsTextWidth: Bool {
     switch self {
@@ -68,24 +65,20 @@ extension CLITextNode {
     }
   }
 }
-
 nonisolated struct CLITextStackItem: Sendable {
   var gap: CGFloat
   var node: CLITextNode
 }
-
 nonisolated struct CLITextColumn: Sendable {
   var leading: CGFloat
   var width: CGFloat
 }
-
 nonisolated struct CLITextBuild: @unchecked Sendable {
   var text: NSAttributedString
   var units: [CLITextUnit]
   var root: CLITextNode
   var labels: [String: String] = [:]
 }
-
 nonisolated extension NSAttributedString {
   func paragraph(startingAt location: Int) -> NSRange {
     let utf16 = string.utf16
@@ -95,7 +88,6 @@ nonisolated extension NSAttributedString {
     return NSRange(location: location, length: utf16.distance(from: start, to: end))
   }
 }
-
 nonisolated struct CLITextBuilder {
   let style: CLITextStyle
   let metrics: CLITextMetrics
@@ -107,14 +99,12 @@ nonisolated struct CLITextBuilder {
     var text: NSAttributedString
     var start: CGFloat
   }
-
   struct Context {
     var indent: CGFloat = 0
     var color: SRGB
     var onLineGrid = false
     var nestedListIndent = 0
   }
-
   struct InlineBase {
     var color: SRGB
     var weight: PlatformFont.Weight = .regular
@@ -315,7 +305,6 @@ nonisolated struct CLITextBuilder {
     return result
   }
 }
-
 nonisolated extension CLITextBuilder {
   private mutating func prompt(_ text: String) -> CLITextNode {
     let runs = UserPrompt.runs(text)
@@ -339,7 +328,6 @@ nonisolated extension CLITextBuilder {
       })
   }
 }
-
 nonisolated extension CLITextBuilder {
   mutating func blocks(_ blocks: [MarkdownBlock], in context: Context, isListItem: Bool = false)
     -> CLITextNode
@@ -518,13 +506,11 @@ nonisolated extension CLITextBuilder {
       result.addAttribute(
         .foregroundColor, value: CLICodeHighlightCache.color(span.token, palette).platformColor,
         range: NSRange(location: span.range.lowerBound, length: span.range.count))
-      position = upper
-      offset = span.range.upperBound
+      (position, offset) = (upper, span.range.upperBound)
     }
     return result
   }
 }
-
 nonisolated extension CLITextBuilder {
   mutating func work(_ spec: CLIWorkSpec) -> CLITextNode {
     .stack(

@@ -1,56 +1,43 @@
-//! A field that distinguishes "not sent" from an explicit `null`.
+//! Tri-state wire field distinguishing absent from explicit `null`.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// A wire field whose absence means something different from an explicit `null`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum Field<T> {
-    /// The key was not in the payload: keep whatever is already known.
     #[default]
     Absent,
-    /// The key was sent as `null`: clear the known value.
     Null,
-    /// The key was sent with a value.
     Present(T),
 }
 
 impl<T> Field<T> {
-    /// True when the key was not in the payload.
     #[must_use]
     pub const fn is_absent(&self) -> bool {
         matches!(self, Self::Absent)
     }
-
-    /// True when the key was in the payload, as a value or `null`.
     #[must_use]
     pub const fn is_reported(&self) -> bool {
         !self.is_absent()
     }
-
-    /// The value, if one was sent.
     #[must_use]
     pub const fn value(&self) -> Option<&T> {
         match self {
-            Self::Present(value) => Some(value),
+            Self::Present(v) => Some(v),
             Self::Absent | Self::Null => None,
         }
     }
-
-    /// The value, if one was sent.
     #[must_use]
     pub fn into_value(self) -> Option<T> {
         match self {
-            Self::Present(value) => Some(value),
+            Self::Present(v) => Some(v),
             Self::Absent | Self::Null => None,
         }
     }
-
-    /// Applies this field as a sparse update: absent keeps `target`, `null` clears it, a value replaces it.
     pub fn apply_to(self, target: &mut Option<T>) {
         match self {
             Self::Absent => {}
             Self::Null => *target = None,
-            Self::Present(value) => *target = Some(value),
+            Self::Present(v) => *target = Some(v),
         }
     }
 }
@@ -64,7 +51,7 @@ impl<T> From<Option<T>> for Field<T> {
 impl<T: Serialize> Serialize for Field<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            Self::Present(value) => serializer.serialize_some(value),
+            Self::Present(v) => serializer.serialize_some(v),
             Self::Absent | Self::Null => serializer.serialize_none(),
         }
     }
@@ -76,11 +63,9 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Field<T> {
     }
 }
 
-pub(crate) fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Default + Deserialize<'de>,
-{
+pub(crate) fn null_as_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
+    deserializer: D,
+) -> Result<T, D::Error> {
     Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 

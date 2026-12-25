@@ -1,7 +1,6 @@
 #if os(macOS)
   public import AppKit
   public import OmnigentPlatform
-
   /// A lazily built sidebar destination and its live pane.
   public struct SettingsPageCategory: Identifiable {
     /// The category title used as the sidebar selection key.
@@ -66,8 +65,7 @@
     private var page: SettingsPage
     private var ctx: NativeViewContext
     private let (canvas, glass): (ThemeBackdrop, ThemeBackdrop)
-    private let title = NativeLabel("", lines: 1)
-    private let sidebar = MacSettingsSidebarView(frame: .zero)
+    private let (title, sidebar) = (NativeLabel("", lines: 1), MacSettingsSidebarView(frame: .zero))
     private var (pane, categoryID): (NSView?, String?) = (nil, nil)
     private let (selection, focusRequest) = (NativeObservation(), NativeObservation())
     private var (query, searchFocus) = ("", 0)
@@ -273,8 +271,9 @@
         self?.setNeedsRedraw()
       }
     }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    @available(*, unavailable) required init?(coder: NSCoder) {
+      fatalError("init(coder:) is unavailable")
+    }
     func show(_ row: MacSettingsNavRow, selected: Bool, style: MacSettingsNavigationStyle) {
       let changed = self.style != style
       self.style = style
@@ -346,8 +345,7 @@
       style: .plain, scrolls: true, rowHeight: .fixed(Theme.Control.sidebarRow))
     private var (field, empty): (BoundControl<MacSearchField>?, NativeStack?) = (nil, nil)
     private var (emptyTitle, emptyHint): (NativeLabel?, NativeLabel?) = (nil, nil)
-    private var rows: [MacSettingsNavRow] = []
-    private var rowsByID: [String: MacSettingsNavRow] = [:]
+    private var (rows, rowsByID): ([MacSettingsNavRow], [String: MacSettingsNavRow]) = ([], [:])
     private var style: MacSettingsNavigationStyle?
     private var (query, hasApplied, rightToLeft) = ("", false, false)
     private var (shownCategory, locale): (String?, Locale?) = (nil, nil)
@@ -526,9 +524,7 @@
     }
   }
   final class ServerNavigationColumn: NativeLayoutView {
-    private enum Section: Hashable {
-      case general, customize, admin, archived
-    }
+    private enum Section: Hashable { case general, customize, admin, archived }
     private enum Row: Hashable {
       case pane(ServerSettingsPane)
       case gap
@@ -638,8 +634,7 @@
       return result
     }
     override func arrange(in rect: CGRect) {
-      let gap = Theme.Spacing.medium
-      let size = picker.intrinsicContentSize
+      let (gap, size) = (Theme.Spacing.medium, picker.intrinsicContentSize)
       let width = min(ceil(size.width), max(0, rect.width - 2 * gap))
       picker.place(
         x: floor((rect.width - width) / 2), y: gap, width: width, height: ceil(size.height))

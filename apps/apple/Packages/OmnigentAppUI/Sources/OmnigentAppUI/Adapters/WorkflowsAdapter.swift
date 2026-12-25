@@ -41,31 +41,25 @@ struct WorkflowsAdapter: PageAdapter {
   private var offered: ServerPages? { connection.pages?.offered }
   private func actions(_ store: WorkflowsStore) -> WorkflowsActions {
     var actions = WorkflowsActions()
-    actions.search = { local.search = $0 }
-    actions.create = {
-      await store.createDraft(name: $0.name, description: $0.description).errorMessage
-    }
-    actions.nameTaken = {
-      workflowNameTaken(taken: (store.owned.value ?? []).map(\.name), name: $0)
-    }
-    actions.open = { local.detailID = $0 }
-    actions.run = { if let workflow = store.listed($0) { routes.run(workflow) } }
+    (actions.search, actions.open, actions.clone, actions.delete, actions.cancelDelete) = (
+      { local.search = $0 }, { local.detailID = $0 }, asyncAction(store.clone),
+      { checkDelete(store, id: $0) }, { local.deletePrompt = nil }
+    )
+    (actions.create, actions.nameTaken, actions.run, actions.dismissError) = (
+      { await store.createDraft(name: $0.name, description: $0.description).errorMessage },
+      { workflowNameTaken(taken: (store.owned.value ?? []).map(\.name), name: $0) },
+      { if let workflow = store.listed($0) { routes.run(workflow) } }, { store.actionError = nil }
+    )
     if offered?.automations == true {
       actions.createAutomation = {
         if let workflow = store.listed($0) { routes.createAutomation(workflow) }
       }
     }
-    actions.clone = asyncAction(store.clone)
-    actions.delete = { checkDelete(store, id: $0) }
-    actions.confirmDelete = { id in
-      local.deletePrompt = nil
-      Task { await store.delete(id) }
-    }
-    actions.retryDeleteCheck = {
-      if let prompt = local.deletePrompt { checkDelete(store, id: prompt.id) }
-    }
-    actions.cancelDelete = { local.deletePrompt = nil }
-    (actions.retry, actions.loadMore) = (
+    (actions.confirmDelete, actions.retryDeleteCheck, actions.retry, actions.loadMore) = (
+      { id in
+        local.deletePrompt = nil
+        Task { await store.delete(id) }
+      }, { if let prompt = local.deletePrompt { checkDelete(store, id: prompt.id) } },
       asyncAction(store.loadOwned), asyncAction(store.loadMoreOwned)
     )
     if offered?.workflowSharing == true {
@@ -73,7 +67,6 @@ struct WorkflowsAdapter: PageAdapter {
         asyncAction(store.loadShared), asyncAction(store.loadMoreShared)
       )
     }
-    actions.dismissError = { store.actionError = nil }
     return actions
   }
   private func checkDelete(_ store: WorkflowsStore, id: String) {
@@ -287,7 +280,9 @@ private struct WorkflowDetailAdapter: PageAdapter {
   private var planningSessionID: String? {
     detail.flatMap { $0.workflow.sharedWithMe ? nil : $0.planningSessionId }
   }
-  private var planningJournal: SessionTasksStore? { planningSessionID.flatMap { connection.tasks($0) } }
+  private var planningJournal: SessionTasksStore? {
+    planningSessionID.flatMap { connection.tasks($0) }
+  }
   func render(in page: PageAdapterContent<Self>) {
     page.banner(local.banner)
     page.load("workflow", key: workflowID) { await store.loadDetail(workflowID) }
@@ -364,8 +359,17 @@ private struct WorkflowDetailAdapter: PageAdapter {
     state.isDraft = workflow.isDraft
     if workflow.sharedWithMe { state.sharedBy = workflow.ownerDisplayName ?? "another user" }
     let hasChanges = proposal?.hasChanges == true
+    let shareButton: WorkflowShareButton? =
+      offered?.workflowSharing == true && !workflow.sharedWithMe
+      ? (offered?.sharingDisabled == true
+        ? .disabled("Sharing is turned off on this server.")
+        : workflow.shareable
+          ? .enabled
+          : .disabled(
+            "This workflow was saved before sharing was available. Clone it, then share the copy."))
+      : nil
     (state.canRun, state.share, state.isCloning, state.offersAutomations) = (
-      !workflow.isDraft && !hasChanges, shareButton(workflow), store.isCloning,
+      !workflow.isDraft && !hasChanges, shareButton, store.isCloning,
       offered?.automations == true
     )
     if let proposed = proposal?.newDescription {
@@ -403,34 +407,26 @@ private struct WorkflowDetailAdapter: PageAdapter {
     )
     return state
   }
-  private func shareButton(_ workflow: SavedWorkflow) -> WorkflowShareButton? {
-    guard offered?.workflowSharing == true, !workflow.sharedWithMe else { return nil }
-    if offered?.sharingDisabled == true {
-      return .disabled("Sharing is turned off on this server.")
-    }
-    return workflow.shareable
-      ? .enabled
-      : .disabled(
-        "This workflow was saved before sharing was available. Clone it, then share the copy.")
-  }
   private func actions(_ detail: WorkflowDetail, proposal: PlanProposal?) -> WorkflowDetailActions {
     let workflow = detail.workflow
     var actions = WorkflowDetailActions()
-    actions.back = back
-    actions.run = { routes.run(workflow) }
+    (actions.back, actions.run, actions.clone, actions.retryProposal, actions.dismissError) = (
+      back, { routes.run(workflow) }, asyncAction { await store.clone(workflow.id) },
+      asyncAction { await planningJournal?.retry() }, { store.actionError = nil }
+    )
     if offered?.automations == true, !workflow.sharedWithMe {
       actions.createAutomation = { routes.createAutomation(workflow) }
     }
-    actions.clone = asyncAction { await store.clone(workflow.id) }
     if !workflow.sharedWithMe {
-      actions.delete = asyncAction { if await store.delete(workflow.id) { back() } }
-      actions.editPlan = { local.plannerOpen = true }
-      actions.closePlanner = closePlanner
-      actions.share = { local.sharing = true }
-      actions.saveDescription = { await saveDescription($0, detail, proposal) }
+      (
+        actions.delete, actions.editPlan, actions.closePlanner, actions.share,
+        actions.saveDescription
+      ) = (
+        asyncAction { if await store.delete(workflow.id) { back() } }, { local.plannerOpen = true },
+        closePlanner, { local.sharing = true }, { await saveDescription($0, detail, proposal) }
+      )
     } else {
-      actions.editPlan = {}
-      actions.delete = {}
+      (actions.editPlan, actions.delete) = ({}, {})
     }
     if let proposal {
       actions.savePlan = {
@@ -447,7 +443,6 @@ private struct WorkflowDetailAdapter: PageAdapter {
       }
       actions.chooseProposedDescription = { local.acceptedProposalID = $0 ? proposal.entryId : nil }
     }
-    actions.retryProposal = asyncAction { await planningJournal?.retry() }
     (actions.openSession, actions.openTask, actions.openAutomation, actions.openWorkflow) = (
       routes.openSession, routes.openTask, routes.openAutomation, open
     )
@@ -466,7 +461,6 @@ private struct WorkflowDetailAdapter: PageAdapter {
     actions.loadMoreDescendants = asyncAction { runID in
       if let run = run(runID) { await store.loadMoreDescendants(of: run, workflowID: workflow.id) }
     }
-    actions.dismissError = { store.actionError = nil }
     return actions
   }
   private func dismissShare() {
@@ -505,11 +499,12 @@ private struct WorkflowDetailAdapter: PageAdapter {
     }
     let chat =
       chatView ?? WorkflowPlannerStart(start: { routes.plan(detail) }).makeView(in: context)
-    let openSession: (@MainActor () -> Void)? =
-      if let id = planningSessionID { { routes.openSession(id) } } else { nil }
+    let openSession: (@MainActor () -> Void)? = planningSessionID.map { id in
+      { @MainActor in routes.openSession(id) }
+    }
     let model = WorkflowPlannerPanel(
       title: detail.steps.isEmpty ? "Create plan" : "Edit plan", expanded: local.expanded,
-      openSession: openSession, close: closePlanner, content: { chat })
+      openSession: openSession, close: { closePlanner() }, content: { chat })
     if let mounted = local.panel {
       model.update(mounted, in: context)
       return mounted
@@ -542,12 +537,11 @@ enum HarnessCatalogAdapter {
       return state
     }
     func notice(_ read: InventoryReadState, _ noun: String, empty: Bool) -> String? {
-      switch read {
-      case .unsupported where noun == "MCP servers":
-        "Please update host \(host) to list MCP servers."
-      case .failed, .unsupported: "Couldn\u{2019}t load \(noun) from \(host)."
-      case .loaded: empty ? "No \(noun) found on \(host)." : nil
-      }
+      read == .loaded
+        ? (empty ? "No \(noun) found on \(host)." : nil)
+        : read == .unsupported && noun == "MCP servers"
+          ? "Please update host \(host) to list MCP servers."
+          : "Couldn\u{2019}t load \(noun) from \(host)."
     }
     state.skillsOpen = harnessInventoryFamily(harness: harness).map(harnessSkillPagesOpen) ?? false
     (state.servers, state.skills) = (read.mcpServers, read.skills)
@@ -612,50 +606,41 @@ enum HarnessCatalogAdapter {
     if probes.contains(where: { $0 == .loaded(.routeMissing) }) { return catalog }
     var probed = catalog
     probed.probesServers = true
+    let failed = HarnessMcpStatus(label: "Failed to connect", tone: .failed)
     for (server, load) in zip(catalog.servers, probes) {
-      let (result, status) = probeOutcome(load, serverTitle: server.title, host: host)
-      (probed.serverProbes[server.id], probed.serverStatuses[server.id]) = (result, status)
+      let outcome: (HarnessMcpProbe?, HarnessMcpStatus?) =
+        switch load {
+        case nil, .idle, .loaded(.routeMissing): (nil, nil)
+        case .loading: (.loading, nil)
+        case .failed: (.notice("Couldn\u{2019}t reach \(server.title)."), nil)
+        case .loaded(.hostOutdated): (.notice("Update \(host) to list tools."), nil)
+        case .loaded(.busy):
+          (.notice("Host is busy probing other MCP servers. Collapse and reopen to retry."), nil)
+        case .loaded(.probed(let tools, .connected, let truncated)):
+          (
+            .tools(
+              tools.map { HarnessMcpTool(name: $0.name, description: $0.description) },
+              truncated: truncated),
+            HarnessMcpStatus(
+              label: "Connected", tone: .connected,
+              toolCount:
+                "\(tools.count)\(truncated ? "+" : "") \(tools.count == 1 ? "tool" : "tools")")
+          )
+        case .loaded(.probed(_, .needsAuth, _)):
+          (
+            .notice(
+              "Authentication required. Harness sign-in credentials cannot be reused for this probe."
+            ), HarnessMcpStatus(label: "Needs auth", tone: .attention)
+          )
+        case .loaded(.probed(_, .unreachable, _)):
+          (.notice("Couldn\u{2019}t reach this MCP server."), failed)
+        case .loaded(.probed(_, .timeout, _)): (.notice("MCP probe timed out."), failed)
+        case .loaded(.probed(_, .unsupported, _)):
+          (.notice("This MCP configuration cannot be probed from the host."), failed)
+        }
+      (probed.serverProbes[server.id], probed.serverStatuses[server.id]) = outcome
     }
     return probed
-  }
-  private static func probeOutcome(
-    _ load: CreationLoad<McpToolsRead>?, serverTitle: String, host: String
-  ) -> (HarnessMcpProbe?, HarnessMcpStatus?) {
-    switch load {
-    case nil, .idle, .loaded(.routeMissing): (nil, nil)
-    case .loading: (.loading, nil)
-    case .failed: (.notice("Couldn\u{2019}t reach \(serverTitle)."), nil)
-    case .loaded(.hostOutdated): (.notice("Update \(host) to list tools."), nil)
-    case .loaded(.busy):
-      (.notice("Host is busy probing other MCP servers. Collapse and reopen to retry."), nil)
-    case .loaded(.probed(let tools, let connection, let truncated)):
-      probedOutcome(tools: tools, connection: connection, truncated: truncated)
-    }
-  }
-  private static func probedOutcome(
-    tools: [McpTool], connection: McpConnection, truncated: Bool
-  ) -> (HarnessMcpProbe?, HarnessMcpStatus?) {
-    let failed = HarnessMcpStatus(label: "Failed to connect", tone: .failed)
-    return switch connection {
-    case .connected:
-      (
-        .tools(
-          tools.map { HarnessMcpTool(name: $0.name, description: $0.description) },
-          truncated: truncated),
-        HarnessMcpStatus(
-          label: "Connected", tone: .connected,
-          toolCount: "\(tools.count)\(truncated ? "+" : "") \(tools.count == 1 ? "tool" : "tools")")
-      )
-    case .needsAuth:
-      (
-        .notice(
-          "Authentication required. Harness sign-in credentials cannot be reused for this probe."),
-        HarnessMcpStatus(label: "Needs auth", tone: .attention)
-      )
-    case .unreachable: (.notice("Couldn\u{2019}t reach this MCP server."), failed)
-    case .timeout: (.notice("MCP probe timed out."), failed)
-    case .unsupported: (.notice("This MCP configuration cannot be probed from the host."), failed)
-    }
   }
 }
 enum HarnessFixAdapter {
@@ -669,14 +654,38 @@ enum HarnessFixAdapter {
       case .failed: .unavailable("Couldn\u{2019}t load launch settings from \(host).")
       case .loaded(.notReported): .hidden
       case .loaded(.hostOutdated): .unavailable("Update \(host) to see launch settings.")
-      case .loaded(.loaded(let loaded)): .loaded(startupState(loaded, hostName: host))
+      case .loaded(.loaded(let loaded)):
+        {
+          var envNote: String
+          if loaded.environment == nil {
+            envNote =
+              loaded.hostOutdated
+              ? "Update \(host) to see environment settings."
+              : "Cannot separate environment values for this env wrapper. Command and arguments are shown unchanged."
+          } else {
+            envNote =
+              loaded.inheritsEnvironment
+              ? "Inherited values are not listed." : "Inherited environment cleared."
+            if !loaded.unset.isEmpty {
+              envNote +=
+                " Removed before applying overrides: \(loaded.unset.joined(separator: ", "))."
+            }
+          }
+          let count = loaded.argCount
+          return .loaded(
+            HarnessStartupState(
+              command: loaded.command, found: loaded.found, source: loaded.source,
+              listsEnvironment: loaded.environment != nil,
+              environment: (loaded.environment ?? []).map {
+                HarnessStartupState.Variable(name: $0.name, value: $0.value)
+              }, environmentNote: envNote, arguments: loaded.args ?? [],
+              argumentsNote: loaded.args == nil && count > 0
+                ? "\(count) configured argument\(count == 1 ? "" : "s"). Update \(host) to view values."
+                : "None configured"))
+        }()
       }
     let credAction: String? = detail.credentialAction.map {
-      switch $0 {
-      case .switchAccount: "Switch Account"
-      case .signInAgain: "Sign In Again"
-      case .reconfigure: "Reconfigure"
-      }
+      $0 == .switchAccount ? "Switch Account" : $0 == .signInAgain ? "Sign In Again" : "Reconfigure"
     }
     return HarnessDetailState(
       harness: detail.harness, name: detail.name, hostName: host, status: detail.status,
@@ -692,43 +701,31 @@ enum HarnessFixAdapter {
   static func mode(for action: HarnessCredentialAction, detail: HarnessDetail) -> HarnessFixMode {
     action == .switchAccount ? .switch : detail.mode
   }
-  private static func startupState(_ startup: HarnessStartup, hostName: String)
-    -> HarnessStartupState
-  {
-    var envNote: String
-    if startup.environment == nil {
-      envNote =
-        startup.hostOutdated
-        ? "Update \(hostName) to see environment settings."
-        : "Cannot separate environment values for this env wrapper. Command and arguments are shown unchanged."
-    } else {
-      envNote =
-        startup.inheritsEnvironment
-        ? "Inherited values are not listed." : "Inherited environment cleared."
-      if !startup.unset.isEmpty {
-        envNote += " Removed before applying overrides: \(startup.unset.joined(separator: ", "))."
-      }
-    }
-    let count = startup.argCount
-    let argsNote =
-      startup.args == nil && count > 0
-      ? "\(count) configured argument\(count == 1 ? "" : "s"). Update \(hostName) to view values."
-      : "None configured"
-    return HarnessStartupState(
-      command: startup.command, found: startup.found, source: startup.source,
-      listsEnvironment: startup.environment != nil,
-      environment: (startup.environment ?? []).map {
-        HarnessStartupState.Variable(name: $0.name, value: $0.value)
-      }, environmentNote: envNote, arguments: startup.args ?? [], argumentsNote: argsNote)
-  }
   static func sheet(
     _ phase: HarnessFixPhase, mode: HarnessFixMode, detail: HarnessDetail, isChecking: Bool
   ) -> HarnessFixSheetState? {
     let (name, host, isClaude) = (detail.name, detail.hostName, detail.harness.contains("claude"))
     guard let sheetPhase = sheetPhase(phase, name: name, isClaude: isClaude) else { return nil }
+    let title: String =
+      switch phase {
+      case .confirmSwitch: "Switch \(name) Account?"
+      case .deviceCode, .waitingForOtherSignIn, .runCommand: "Sign In to \(name) on \(host)"
+      case .managedGateway: "Set Up Managed Gateway on \(host)"
+      case .failed:
+        mode == .update
+          ? "Couldn\u{2019}t Update \(name)"
+          : mode == .install
+            ? "Couldn\u{2019}t Install \(name)" : "Couldn\u{2019}t Reconfigure \(name)"
+      case .working:
+        mode == .switch
+          ? "Switching \(name) Account\u{2026}"
+          : mode == .update
+            ? "Updating \(name)\u{2026}"
+            : mode == .install ? "Installing \(name)\u{2026}" : "Reconfiguring \(name)\u{2026}"
+      case .idle, .needsSetup, .done: "Set Up \(name) on \(host)"
+      }
     return HarnessFixSheetState(
-      title: sheetTitle(phase, mode: mode, name: name, host: host), hostName: host,
-      phase: sheetPhase, isChecking: isChecking)
+      title: title, hostName: host, phase: sheetPhase, isChecking: isChecking)
   }
   private static func sheetPhase(_ phase: HarnessFixPhase, name: String, isClaude: Bool)
     -> HarnessFixSheetState.Phase?
@@ -749,13 +746,6 @@ enum HarnessFixAdapter {
         hint: isClaude
           ? "Open the link it prints, then paste the code from your browser back into the terminal."
           : "Open the link it prints and enter the one-time code.", stillNotReady: stillNotReady)
-    default: terminalSheetPhase(phase, name: name)
-    }
-  }
-  private static func terminalSheetPhase(_ phase: HarnessFixPhase, name: String)
-    -> HarnessFixSheetState.Phase?
-  {
-    switch phase {
     case .managedGateway(let stillNotReady):
       .runCommand(
         command: "omni setup",
@@ -764,32 +754,6 @@ enum HarnessFixAdapter {
     case .needsSetup(let message): .needsSetup(message)
     case .failed(let message): .failed(message)
     case .done(let message): .done(message)
-    default: nil
-    }
-  }
-  private static func sheetTitle(
-    _ phase: HarnessFixPhase, mode: HarnessFixMode, name: String, host: String
-  ) -> String {
-    switch phase {
-    case .confirmSwitch: "Switch \(name) Account?"
-    case .deviceCode, .waitingForOtherSignIn, .runCommand: "Sign In to \(name) on \(host)"
-    case .managedGateway: "Set Up Managed Gateway on \(host)"
-    case .failed:
-      switch mode {
-      case .update: "Couldn\u{2019}t Update \(name)"
-      case .install: "Couldn\u{2019}t Install \(name)"
-      case .reconfigure, .switch: "Couldn\u{2019}t Reconfigure \(name)"
-      }
-    case .working: workingTitle(mode: mode, name: name)
-    case .idle, .needsSetup, .done: "Set Up \(name) on \(host)"
-    }
-  }
-  private static func workingTitle(mode: HarnessFixMode, name: String) -> String {
-    switch mode {
-    case .switch: "Switching \(name) Account\u{2026}"
-    case .update: "Updating \(name)\u{2026}"
-    case .install: "Installing \(name)\u{2026}"
-    case .reconfigure: "Reconfiguring \(name)\u{2026}"
     }
   }
 }
@@ -811,11 +775,7 @@ enum HarnessSetupAdapter {
     }
     let steps = plan.steps.map { step -> HarnessSetupStepState in
       let status: HarnessSetupStepState.Status =
-        switch step.status {
-        case .done: .done
-        case .todo: .todo
-        case .unknown: .unknown
-        }
+        step.status == .done ? .done : step.status == .todo ? .todo : .unknown
       let control: HarnessSetupStepState.Control =
         switch step.control {
         case .none: .none
@@ -910,11 +870,7 @@ enum CustomAgentsAdapter {
           args: edit.arguments.split(whereSeparator: \.isWhitespace).map(String.init),
           credentials: edit.credentials.map {
             let action: CredentialAction =
-              switch $0.action {
-              case .keep: .keep
-              case .replace: .replace
-              case .remove: .remove
-              }
+              $0.action == .keep ? .keep : $0.action == .replace ? .replace : .remove
             return CredentialEdit(
               name: $0.name, value: $0.value, action: action, existing: $0.existing)
           })

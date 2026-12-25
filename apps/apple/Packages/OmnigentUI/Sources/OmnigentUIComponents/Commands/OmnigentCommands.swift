@@ -246,8 +246,7 @@ public enum AppShortcuts {
     }
   }
 }
-@MainActor
-struct WindowMenuCommand {
+@MainActor struct WindowMenuCommand {
   let title: String
   let shortcut: AppShortcut?
   let run: (@MainActor () -> Void)?
@@ -260,8 +259,7 @@ struct WindowMenuCommand {
   var isDivider: Bool { title.isEmpty }
 }
 /// Shared menu and keyboard commands. Both platforms resolve the active pane again on invocation.
-@MainActor
-public struct OmnigentCommands {
+@MainActor public struct OmnigentCommands {
   /// Groups that the app inserts alongside its own native commands.
   public enum Group: String, CaseIterable {
     case newSession, settings, reconnect, server, newTab, close, tabs, split, navigate
@@ -315,15 +313,13 @@ public struct OmnigentCommands {
   }
 }
 /// Menu actions that a ``FocusedActionsRelay`` can publish as a focused value.
-@MainActor
-public protocol FocusedActions {
+@MainActor public protocol FocusedActions {
   associatedtype MenuSignature: Hashable
   var menuSignature: MenuSignature { get }
   func forwarding(to latest: @escaping @MainActor () -> Self?) -> Self
 }
 /// Publishes closure structs with stable identity across updates until ``FocusedActions/menuSignature`` changes.
-@MainActor
-public final class FocusedActionsRelay<Actions: FocusedActions> {
+@MainActor public final class FocusedActionsRelay<Actions: FocusedActions> {
   private var (latest, published): (Actions?, Actions?) = (nil, nil)
   private var signature: Actions.MenuSignature?
   private(set) var publications = 0
@@ -503,9 +499,7 @@ extension NativeViewContext {
         let item = WorkspaceMenuItem(command) {
           items(group, in: context()).first { $0.title == title && $0.shortcut == shortcut }?.run?()
         }
-        if group == .aliases {
-          (item.isHidden, item.allowsKeyEquivalentWhenHidden) = (true, true)
-        }
+        if group == .aliases { (item.isHidden, item.allowsKeyEquivalentWhenHidden) = (true, true) }
         menu.addItem(item)
       }
     }
@@ -519,8 +513,9 @@ extension NativeViewContext {
       (delegate, autoenablesItems) = (self, false)
       menuNeedsUpdate(self)
     }
-    @available(*, unavailable)
-    required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    @available(*, unavailable) required init(coder: NSCoder) {
+      fatalError("init(coder:) is unavailable")
+    }
     @MainActor func menuNeedsUpdate(_ menu: NSMenu) {
       menu.removeAllItems()
       for group in groups { source.append(group, to: menu) }
@@ -538,8 +533,9 @@ extension NativeViewContext {
         image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
       }
     }
-    @available(*, unavailable)
-    required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    @available(*, unavailable) required init(coder: NSCoder) {
+      fatalError("init(coder:) is unavailable")
+    }
     @MainActor func validateMenuItem(_ menuItem: NSMenuItem) -> Bool { available }
     @MainActor @objc private func invoke() { if isEnabled { run() } }
   }
@@ -659,13 +655,9 @@ public struct OpenCommandPaletteAction: Equatable {
   /// Equal for the same window's presenter.
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.presenter === rhs.presenter }
 }
-@MainActor
-final class PalettePresenter {
-  var open: (@MainActor (String) -> Void)?
-}
+@MainActor final class PalettePresenter { var open: (@MainActor (String) -> Void)? }
 /// Owns the palette and guide for one window. Commands are captured before presenting the sheet.
-@MainActor
-public final class PalettePresentation {
+@MainActor public final class PalettePresentation {
   private let (pageCommands, presenter) = (PagePaletteSources(), PalettePresenter())
   private var capturedCommands = SessionCommandActions()
   private var (pendingTarget, sheet): (PaletteTarget?, NativeSheet?) = (nil, nil)
@@ -707,9 +699,7 @@ public final class PalettePresentation {
       }
     #endif
     if initiallyPresented && !self.initiallyPresented {
-      Task { @MainActor [weak self] in
-        if self?.initiallyPresented == true { self?.open(.all) }
-      }
+      Task { @MainActor [weak self] in if self?.initiallyPresented == true { self?.open(.all) } }
     }
     self.initiallyPresented = initiallyPresented
   }
@@ -721,13 +711,13 @@ public final class PalettePresentation {
     ).present(in: context)
   }
   private func recentEntry(_ state: PaletteViewState) -> [PaletteEntry] {
-    guard state.quickPickAvailable, state.usesFuzzySearch, recentSwitch?.canChoose() == true
-    else { return [] }
+    guard state.quickPickAvailable, state.usesFuzzySearch, recentSwitch?.canChoose() == true else {
+      return []
+    }
     return [
       PaletteEntry(
-        id: "switch-to-recent", title: "Switch to recent session",
-        symbol: "clock.arrow.circlepath", shortcut: "⌃]",
-        keywords: ["previous", "visited", "switcher"],
+        id: "switch-to-recent", title: "Switch to recent session", symbol: "clock.arrow.circlepath",
+        shortcut: "⌃]", keywords: ["previous", "visited", "switcher"],
         target: .recentSessions(holdingDirection: nil))
     ]
   }
@@ -840,9 +830,8 @@ public struct SessionCommandActions {
     send: (@MainActor () -> Void)? = nil, interrupt: (@MainActor () -> Void)? = nil,
     jumpToLatest: (@MainActor () -> Void)? = nil, focusComposer: (@MainActor () -> Void)? = nil,
     toggleInspector: (@MainActor () -> Void)? = nil,
-    previousSession: (@MainActor () -> Void)? = nil,
-    nextSession: (@MainActor () -> Void)? = nil, toggleViewMode: (@MainActor () -> Void)? = nil,
-    openChanges: (@MainActor () -> Void)? = nil
+    previousSession: (@MainActor () -> Void)? = nil, nextSession: (@MainActor () -> Void)? = nil,
+    toggleViewMode: (@MainActor () -> Void)? = nil, openChanges: (@MainActor () -> Void)? = nil
   ) {
     (self.send, self.interrupt, self.jumpToLatest) = (send, interrupt, jumpToLatest)
     (self.focusComposer, self.toggleInspector) = (focusComposer, toggleInspector)

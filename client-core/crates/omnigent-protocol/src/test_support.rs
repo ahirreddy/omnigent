@@ -22,16 +22,13 @@ macro_rules! chk {
 }
 macro_rules! asserts { ($($c:expr;)+) => { $(assert!($c);)+ }; }
 pub(crate) use {asserts, chk, eqs, for_cases};
-/// The text of `client-core/fixtures/<path>`.
 pub(crate) fn fixture_text(path: &str) -> String {
     let full = format!("{}/../../fixtures/{path}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("reading {full}: {e}"))
 }
-/// A `.json` fixture.
 pub(crate) fn fixture(path: &str) -> Value {
     parse_json(&fixture_text(path))
 }
-/// The values of a `.jsonl` fixture, one per non-empty line.
 pub(crate) fn fixture_lines(path: &str) -> Vec<Value> {
     fixture_text(path)
         .lines()
@@ -39,18 +36,15 @@ pub(crate) fn fixture_lines(path: &str) -> Vec<Value> {
         .map(parse_json)
         .collect()
 }
-/// Parses an inline JSON literal.
 pub(crate) fn parse_json(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or_else(|e| panic!("{raw}: {e}"))
 }
-/// The `response` body of an HTTP-envelope fixture value.
 pub(crate) fn response(envelope: &Value) -> Value {
     envelope
         .get("response")
         .cloned()
         .unwrap_or_else(|| panic!("no response in {envelope}"))
 }
-/// Every fixture file under `client-core/fixtures`, as `(relative path, values)`.
 pub(crate) fn all_fixtures() -> Vec<(String, Vec<Value>)> {
     let root = format!("{}/../../fixtures", env!("CARGO_MANIFEST_DIR"));
     let (mut out, mut dirs) = (Vec::new(), vec![std::path::PathBuf::from(&root)]);

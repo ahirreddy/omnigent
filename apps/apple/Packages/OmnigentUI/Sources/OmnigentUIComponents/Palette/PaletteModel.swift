@@ -24,25 +24,29 @@ nonisolated public struct PaletteBreadcrumb: Hashable, Sendable {
 enum PaletteCatalog {
   private typealias K = AppShortcuts
   private static func item(
-    _ id: String, _ title: String, _ detail: String, _ sym: String, _ sc: AppShortcut?,
-    on: Bool = true, _ kw: [String] = [], _ target: PaletteTarget
+    _ id: String, _ title: String, _ detail: String, _ sym: String, _ sc: AppShortcut,
+    on: Bool = true, _ kw: [String], _ target: PaletteTarget
   ) -> PaletteEntry {
     PaletteEntry(
-      id: id, title: title, detail: detail, symbol: sym, shortcut: sc.map(K.text) ?? "",
-      isEnabled: on, keywords: kw, target: target)
+      id: id, title: title, detail: detail, symbol: sym, shortcut: K.text(sc), isEnabled: on,
+      keywords: kw, target: target)
   }
-  private static func item(
-    _ id: String, _ title: String, _ detail: String, _ sym: String, on: Bool = true,
-    _ kw: [String] = [], _ target: PaletteTarget
-  ) -> PaletteEntry { item(id, title, detail, sym, nil, on: on, kw, target) }
   private static func item(
     _ id: String, _ title: String, _ detail: String, _ sym: String, _ sc: AppShortcut,
     on: Bool = true, _ target: PaletteTarget
   ) -> PaletteEntry { item(id, title, detail, sym, sc, on: on, [], target) }
   private static func item(
     _ id: String, _ title: String, _ detail: String, _ sym: String, on: Bool = true,
+    _ kw: [String], _ target: PaletteTarget
+  ) -> PaletteEntry {
+    PaletteEntry(
+      id: id, title: title, detail: detail, symbol: sym, shortcut: "", isEnabled: on, keywords: kw,
+      target: target)
+  }
+  private static func item(
+    _ id: String, _ title: String, _ detail: String, _ sym: String, on: Bool = true,
     _ target: PaletteTarget
-  ) -> PaletteEntry { item(id, title, detail, sym, nil, on: on, [], target) }
+  ) -> PaletteEntry { item(id, title, detail, sym, on: on, [], target) }
   static func entries(state: PaletteViewState, commands: SessionCommandActions) -> [PaletteEntry] {
     let (scope, cur) = (state.scope, "Current session")
     var entries = [
@@ -122,15 +126,12 @@ enum PaletteCatalog {
           "workflows", "Go to Workflows", scope, "flowchart", ["plan", "steps", "routine"],
           .workflows))
     }
-    if state.showsUsage {
-      pages.append(item("usage", "Go to Usage", scope, "creditcard", .usage))
-    }
+    if state.showsUsage { pages.append(item("usage", "Go to Usage", scope, "creditcard", .usage)) }
     return pages
   }
 }
 final class PaletteCursor {
-  var id: String?
-  var editedQuery: String?
+  var (id, editedQuery): (String?, String?) = (nil, nil)
   func selectAfterEditing(_ query: String, in results: [PaletteEntry]) {
     guard editedQuery == query else { return }
     (editedQuery, id) = (nil, results.first(where: \.isEnabled)?.id)
@@ -210,8 +211,7 @@ nonisolated struct PaletteSection: Hashable, Sendable, Identifiable {
   var id: String { title }
 }
 nonisolated enum PaletteResults {
-  static let idleSessionLimit = 5
-  static let searchPageSize = 10
+  static let (idleSessionLimit, searchPageSize) = (5, 10)
   static func sections(
     scope: PaletteScope, query: String, commands: [PaletteEntry], state: PaletteViewState,
     found: PaletteSearchResults, recent: PaletteSearchResults? = nil, index: QuickPickIndex? = nil
@@ -310,8 +310,8 @@ nonisolated enum PaletteSearch {
         ? entry.title : ([entry.title, entry.detail] + entry.keywords).joined(separator: " ")
       return score(query, in: normalize(text), fuzzy: fuzzy).map { ($0, index, entry) }
     }
-    return matches.sorted { $0.score == $1.score ? $0.index < $1.index : $0.score > $1.score }
-      .map(\.entry)
+    return matches.sorted { $0.score == $1.score ? $0.index < $1.index : $0.score > $1.score }.map(
+      \.entry)
   }
   static func highlighted(_ title: String, query: String) -> AttributedString {
     var text = AttributedString(title)
@@ -393,8 +393,7 @@ nonisolated struct PaletteSessionVerb: Hashable {
     v("add-sibling", "Add a nested agent to a session", "plus.square.on.square"),
     v("pin", "Pin a session", "pin"), v("unpin", "Unpin a session", "pin.slash"),
     v("share", "Share a session", "person.badge.plus"),
-    v("fork", "Fork a session", "arrow.triangle.branch"),
-    v("rename", "Rename a session", "pencil"),
+    v("fork", "Fork a session", "arrow.triangle.branch"), v("rename", "Rename a session", "pencil"),
     v("mark-unread", "Mark a session as unread", "envelope.badge"),
     v("mark-read", "Mark a session as read", "envelope.open"),
     v("create-automation", "Create an automation from a session", "clock.arrow.circlepath"),
@@ -422,8 +421,7 @@ nonisolated struct PaletteReturnPoint {
   let matches: PaletteSearchResults
   let limit: Int
 }
-@MainActor
-struct FocusedPaletteCommand {
+@MainActor struct FocusedPaletteCommand {
   let id: String
   let title: String
   let symbol: String
@@ -486,12 +484,8 @@ struct FocusedPaletteCommand {
   }
 }
 nonisolated struct QuickPickField {
-  enum Role {
-    case title, detail, alias
-  }
-  enum Strategy {
-    case contiguous, fuzzy, words
-  }
+  enum Role { case title, detail, alias }
+  enum Strategy { case contiguous, fuzzy, words }
   enum Quality: Int, Comparable {
     case exact, prefix, wordStart, interior, subsequence
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
@@ -632,9 +626,7 @@ nonisolated final class QuickPickIndex {
 }
 nonisolated struct QuickPickMatch {
   typealias Field = QuickPickField
-  enum Source: String {
-    case session, command, server
-  }
+  enum Source: String { case session, command, server }
   enum Tier: Int, Comparable {
     case exactLabel, labelWord, labelSubstring, otherField, abbreviation
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
@@ -657,8 +649,9 @@ nonisolated struct QuickPickMatch {
       if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
       if lhs.phrase != rhs.phrase { return lhs.phrase }
       if lhs.phrase, lhs.weight != rhs.weight { return lhs.weight > rhs.weight }
-      return (lhs.worst, lhs.total, lhs.penalty, -lhs.weight)
-        < (rhs.worst, rhs.total, rhs.penalty, -rhs.weight)
+      return (lhs.worst, lhs.total, lhs.penalty, -lhs.weight) < (
+        rhs.worst, rhs.total, rhs.penalty, -rhs.weight
+      )
     }
     static func == (lhs: Self, rhs: Self) -> Bool { !(lhs < rhs || rhs < lhs) }
     mutating func add(_ hit: Field.Hit, field: Field) {
@@ -742,9 +735,7 @@ nonisolated struct QuickPickMatch {
     if !entry.detail.isEmpty {
       fields.append(Field(entry.detail, weight: 20, role: .detail, strategy: strategy))
     }
-    for keyword in entry.keywords {
-      fields.append(Field(keyword, weight: 10, strategy: strategy))
-    }
+    for keyword in entry.keywords { fields.append(Field(keyword, weight: 10, strategy: strategy)) }
     return fields
   }
   private func candidate(_ fields: [Field], contiguous: Bool = false) -> Rank? {
@@ -766,8 +757,9 @@ nonisolated struct QuickPickMatch {
       }
       guard
         let best = hits.min(by: {
-          ($0.hit.kind, $0.hit.penalty, -$0.field.weight)
-            < ($1.hit.kind, $1.hit.penalty, -$1.field.weight)
+          ($0.hit.kind, $0.hit.penalty, -$0.field.weight) < (
+            $1.hit.kind, $1.hit.penalty, -$1.field.weight
+          )
         })
       else { return nil }
       rank.add(best.hit, field: best.field)

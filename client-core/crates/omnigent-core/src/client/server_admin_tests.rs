@@ -1,20 +1,15 @@
 //! Server settings: capabilities, admin view, members, policies, sharing, MCP registry,
 //! provider connections, imports, and archived sessions.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
-use super::super::SessionError as E;
-use super::super::test_support::{
-    RouteTransport, connected, core_ok, fixture_json, json_str, path_of, query_value, run,
-};
+use super::super::test_support::prelude::*;
 use super::{ServerSettingsInfo, SharingUpdate};
 use crate::creation::CreationCapabilities;
 use crate::projects::ProjectSummary;
-use crate::testing::{asserts, chk, eqs};
-use serde_json::json;
+use SessionError as E;
 
 #[test]
 fn settings_info_admin_view_and_members() {
-    let core = connected(RouteTransport::local());
+    let core = core_local();
     core.transport().ok("/v1/info", r#"{"single_user":false,"accounts_enabled":true,"archive_worktree_cleanup":true,"login_url":"/login","enabled_connections":["mcp","github","slack","databricks"],"agent_install":true,"agent_detail":true,"agent_config_edit":true,"session_title_instructions":true,"sibling_sessions":true,"proactive_agent_available":true}"#);
     let full = run(core.server_settings_info()).unwrap();
     let info = &fixture_json("sessions/recorded-v1-info.json")["response"];
@@ -148,7 +143,7 @@ fn local_imports_archived_pages_and_uncertain_acks() {
         .into_iter()
         .filter(|r| path_of(r) == "/v1/sessions")
         .collect();
-    let c3 = connected(RouteTransport::local());
+    let c3 = core_local();
     c3.transport()
         .on_ok("PATCH", "/v1/policies/p1", r#"{"id":7}"#)
         .on_ok("POST", "/auth/users/u1/reset", "{}");

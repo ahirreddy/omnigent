@@ -451,11 +451,11 @@ impl<T: HttpTransport> ClientCore<T> {
             .map(|(edit, _)| edit)
             .collect();
         let planned = self.plan_edits(sendable);
-        let mut answers = join_all(planned.into_iter().map(|planned| async move {
-            let result = self.run_edit(planned?).await;
-            self.dispatch();
-            result
-        }))
+        let mut answers = join_all(
+            planned
+                .into_iter()
+                .map(|planned| async move { dispatch!(self, self.run_edit(planned?).await) }),
+        )
         .await
         .into_iter();
         let sent: Vec<Option<Result<SessionSummary, SessionError>>> = routes

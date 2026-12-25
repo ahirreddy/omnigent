@@ -26,21 +26,16 @@ void FrameSink::Resize(int width, int height) {
 void FrameSink::PaintView(const std::vector<PixelRect>& dirty, const void* buffer, int width,
                           int height) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (width != width_ || height != height_) {
-    // A paint from before a resize: CEF repaints at the new size next.
-    return;
-  }
-  const auto* source = static_cast<const uint8_t*>(buffer);
+  if (width != width_ || height != height_) return;
+  const auto* src = static_cast<const uint8_t*>(buffer);
   const PixelRect bounds{0, 0, width_, height_};
   const size_t stride = static_cast<size_t>(width_) * 4;
   for (const PixelRect& unclipped : dirty) {
     const PixelRect rect = unclipped.Intersect(bounds);
-    if (rect.empty()) {
-      continue;
-    }
+    if (rect.empty()) continue;
     for (int row = rect.y; row < rect.bottom(); ++row) {
-      const size_t offset = row * stride + static_cast<size_t>(rect.x) * 4;
-      std::memcpy(view_.data() + offset, source + offset, static_cast<size_t>(rect.width) * 4);
+      const size_t off = row * stride + static_cast<size_t>(rect.x) * 4;
+      std::memcpy(view_.data() + off, src + off, static_cast<size_t>(rect.width) * 4);
     }
     ComposeLocked(rect);
     damage_.Add(rect);
@@ -53,8 +48,8 @@ void FrameSink::PaintPopup(const void* buffer, int width, int height) {
   std::lock_guard<std::mutex> lock(mutex_);
   popup_width_ = width;
   popup_height_ = height;
-  popup_.assign(static_cast<const uint8_t*>(buffer),
-                static_cast<const uint8_t*>(buffer) + static_cast<size_t>(width) * height * 4);
+  const auto* bytes = static_cast<const uint8_t*>(buffer);
+  popup_.assign(bytes, bytes + static_cast<size_t>(width) * height * 4);
   if (popup_visible_) {
     ComposeLocked(popup_rect_);
     damage_.Add(popup_rect_.Intersect({0, 0, width_, height_}));
@@ -64,13 +59,9 @@ void FrameSink::PaintPopup(const void* buffer, int width, int height) {
 
 void FrameSink::SetPopupVisible(bool visible) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (popup_visible_ == visible) {
-    return;
-  }
+  if (popup_visible_ == visible) return;
   popup_visible_ = visible;
-  if (!visible) {
-    popup_.clear();
-  }
+  if (!visible) popup_.clear();
   ComposeLocked(popup_rect_);
   damage_.Add(popup_rect_.Intersect({0, 0, width_, height_}));
   last_paint_us_ = MonotonicMicros();
@@ -80,41 +71,32 @@ void FrameSink::SetPopupRect(const PixelRect& rect) {
   std::lock_guard<std::mutex> lock(mutex_);
   const PixelRect old_rect = popup_rect_;
   popup_rect_ = rect;
-  ComposeLocked(old_rect);
-  ComposeLocked(rect);
-  damage_.Add(old_rect.Intersect({0, 0, width_, height_}));
-  damage_.Add(rect.Intersect({0, 0, width_, height_}));
+  for (const PixelRect& r : {old_rect, rect}) {
+    ComposeLocked(r);
+    damage_.Add(r.Intersect({0, 0, width_, height_}));
+  }
 }
 
 void FrameSink::ComposeLocked(const PixelRect& unclipped) {
   const PixelRect rect = unclipped.Intersect({0, 0, width_, height_});
-  if (rect.empty()) {
-    return;
-  }
+  if (rect.empty()) return;
   const size_t stride = static_cast<size_t>(width_) * 4;
   for (int row = rect.y; row < rect.bottom(); ++row) {
-    const size_t offset = row * stride + static_cast<size_t>(rect.x) * 4;
-    std::memcpy(canvas_.data() + offset, view_.data() + offset,
-                static_cast<size_t>(rect.width) * 4);
+    const size_t off = row * stride + static_cast<size_t>(rect.x) * 4;
+    std::memcpy(canvas_.data() + off, view_.data() + off, static_cast<size_t>(rect.width) * 4);
   }
-  if (!popup_visible_ || popup_.empty()) {
-    return;
-  }
+  if (!popup_visible_ || popup_.empty()) return;
   const PixelRect popup = popup_rect_.Intersect(rect);
-  const int columns = std::min(popup.width, popup_width_ - (popup.x - popup_rect_.x));
-  if (popup.empty() || columns <= 0) {
-    return;
-  }
+  const int cols = std::min(popup.width, popup_width_ - (popup.x - popup_rect_.x));
+  if (popup.empty() || cols <= 0) return;
   for (int row = popup.y; row < popup.bottom(); ++row) {
-    const int popup_row = row - popup_rect_.y;
-    if (popup_row >= popup_height_) {
-      break;
-    }
-    const size_t source = (static_cast<size_t>(popup_row) * popup_width_ +
-                           static_cast<size_t>(popup.x - popup_rect_.x)) *
-                          4;
+    const int prow = row - popup_rect_.y;
+    if (prow >= popup_height_) break;
+    const size_t src = (static_cast<size_t>(prow) * popup_width_ +
+                        static_cast<size_t>(popup.x - popup_rect_.x)) *
+                       4;
     std::memcpy(canvas_.data() + row * stride + static_cast<size_t>(popup.x) * 4,
-                popup_.data() + source, static_cast<size_t>(columns) * 4);
+                popup_.data() + src, static_cast<size_t>(cols) * 4);
   }
 }
 
@@ -124,30 +106,11 @@ void FrameSink::DamageAll() {
   damage_.Add({0, 0, width_, height_});
 }
 
-bool FrameSink::HasDamage() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return !damage_.empty();
-}
-
-bool FrameSink::HasContent() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return has_content_;
-}
-
-int FrameSink::width() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return width_;
-}
-
-int FrameSink::height() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return height_;
-}
-
-uint64_t FrameSink::last_paint_us() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return last_paint_us_;
-}
+bool FrameSink::HasDamage() const { std::lock_guard<std::mutex> l(mutex_); return !damage_.empty(); }
+bool FrameSink::HasContent() const { std::lock_guard<std::mutex> l(mutex_); return has_content_; }
+int FrameSink::width() const { std::lock_guard<std::mutex> l(mutex_); return width_; }
+int FrameSink::height() const { std::lock_guard<std::mutex> l(mutex_); return height_; }
+uint64_t FrameSink::last_paint_us() const { std::lock_guard<std::mutex> l(mutex_); return last_paint_us_; }
 
 long long FrameSink::TakeFrame(I420Frame* frame, uint64_t* capture_us) {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -156,9 +119,9 @@ long long FrameSink::TakeFrame(I420Frame* frame, uint64_t* capture_us) {
     damage_.Clear();
     return 0;
   }
-  const int even_width = (width_ + 1) & ~1;
-  const int even_height = (height_ + 1) & ~1;
-  if (frame->width() != even_width || frame->height() != even_height) {
+  const int even_w = (width_ + 1) & ~1;
+  const int even_h = (height_ + 1) & ~1;
+  if (frame->width() != even_w || frame->height() != even_h) {
     frame->Resize(width_, height_);
     damage_.Clear();
     damage_.Add({0, 0, width_, height_});
@@ -166,14 +129,9 @@ long long FrameSink::TakeFrame(I420Frame* frame, uint64_t* capture_us) {
   const long long area = damage_.area();
   const int stride = width_ * 4;
   for (const PixelRect& rect : damage_.rects()) {
-    // Padding columns and rows replicate the edge, so damage there extends into the padding.
     PixelRect grown = rect;
-    if (grown.right() == width_) {
-      grown.width += even_width - width_;
-    }
-    if (grown.bottom() == height_) {
-      grown.height += even_height - height_;
-    }
+    if (grown.right() == width_) grown.width += even_w - width_;
+    if (grown.bottom() == height_) grown.height += even_h - height_;
     ConvertBgraToI420(canvas_.data(), stride, width_, height_, grown, frame);
   }
   damage_.Clear();

@@ -12,16 +12,14 @@ from uuid import uuid4
 import httpx
 
 MIN_GROWTH_SECONDS = 0.25
+API = "http://127.0.0.1:6767"
+WORKSPACE = Path(__file__).resolve().parents[3] / ".native-lab-server" / "chat-workspace"
+TITLE_PREFIX = "Native streaming validation "
 
 
 def validate_incremental_reply(
-    deltas: list[tuple[float, str]],
-    final_text: str,
-    begin: str,
-    end: str,
-    sent_at: float,
+    deltas: list[tuple[float, str]], final_text: str, begin: str, end: str, sent_at: float
 ) -> None:
-    """Check only chunks contributing to this probe's marked reply before completion."""
     final_text = final_text.strip()
     streamed = "".join(delta for _, delta in deltas)
     start = streamed.find(begin)
@@ -36,7 +34,6 @@ def validate_incremental_reply(
             if part:
                 chunks.append((received_at, part))
         offset = next_offset
-
     first_delay = f"{chunks[0][0] - sent_at:.3f}s" if chunks else "n/a"
     growth = chunks[-1][0] - chunks[0][0] if chunks else 0.0
     first_chars = len(chunks[0][1]) if chunks else 0
@@ -47,28 +44,35 @@ def validate_incremental_reply(
         f"final_chars={len(final_text)}",
         flush=True,
     )
-    failures = []
-    if not (final_text.startswith(begin) and final_text.endswith(end)):
-        failures.append("completed reply is missing the requested begin/end boundaries")
-    if "".join(part for _, part in chunks) != final_text:
-        failures.append("pre-completion deltas did not reconstruct the completed marked reply")
-    if len(chunks) < 2:
-        failures.append("need at least 2 nonempty reply chunks before the completed item")
-    if growth < MIN_GROWTH_SECONDS:
-        failures.append(f"reply growth must span at least {MIN_GROWTH_SECONDS:.2f}s")
-    if chunks and first_chars >= len(final_text):
-        failures.append("the first partial already contained the full final response")
+    failures = [
+        msg
+        for cond, msg in (
+            (
+                not (final_text.startswith(begin) and final_text.endswith(end)),
+                "completed reply is missing the requested begin/end boundaries",
+            ),
+            (
+                "".join(p for _, p in chunks) != final_text,
+                "pre-completion deltas did not reconstruct the completed marked reply",
+            ),
+            (len(chunks) < 2, "need at least 2 nonempty reply chunks before the completed item"),
+            (
+                growth < MIN_GROWTH_SECONDS,
+                f"reply growth must span at least {MIN_GROWTH_SECONDS:.2f}s",
+            ),
+            (
+                bool(chunks) and first_chars >= len(final_text),
+                "the first partial already contained the full final response",
+            ),
+        )
+        if cond
+    ]
     if failures:
         raise RuntimeError(
             "FAIL: incremental streaming not verified; provider/gateway buffering may be present: "
             + "; ".join(failures)
         )
     print("PASS: incremental response growth verified before the completed assistant item.")
-
-
-API = "http://127.0.0.1:6767"
-WORKSPACE = Path(__file__).resolve().parents[3] / ".native-lab-server" / "chat-workspace"
-TITLE_PREFIX = "Native streaming validation "
 
 
 def probe_prompt(probe_id: str) -> tuple[str, str, str]:
@@ -89,30 +93,23 @@ def item_text(item: dict) -> str:
 
 
 def write_json(path: Path, value: object) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2) + "\n")
-    temporary.replace(path)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(value, indent=2) + "\n")
+    tmp.replace(path)
 
 
 class StreamTrace:
-    """Keep wire receipt times and per-message chunks, including on a failed probe."""
-
     def __init__(self, begin: str, end: str):
         self.begin, self.end = begin, end
         self.events: list[dict] = []
         self.groups: dict[str, list[tuple[float, str]]] = {}
         self.indices: dict[str, int] = {}
-        self.final_text: str | None = None
-        self.completed_at: float | None = None
-        self.completed_epoch: float | None = None
-        self.final_id: str | None = None
-        self.prompt_at: float | None = None
-        self.prompt_epoch: float | None = None
+        self.final_text = self.completed_at = self.completed_epoch = self.final_id = None
+        self.prompt_at = self.prompt_epoch = None
 
     def accept(self, event: dict, received: float, epoch: float) -> None:
         kind = event.get("type", "")
         row = {"type": kind, "monotonic": received, "epoch": epoch}
-        # Do not persist arbitrary error payloads, credentials, or session snapshots.
         for field in ("message_id", "item_id", "index", "response_id", "status", "final"):
             if field in event:
                 row[field] = event[field]
@@ -121,8 +118,12 @@ class StreamTrace:
             if not isinstance(delta, str) or not delta:
                 return
             row["delta"] = delta
-            identity = event.get("message_id") or event.get("item_id") or event.get("response_id")
-            key = str(identity or "unidentified")
+            key = str(
+                event.get("message_id")
+                or event.get("item_id")
+                or event.get("response_id")
+                or "unidentified"
+            )
             index = event.get("index")
             duplicate = isinstance(index, int) and index <= self.indices.get(key, -1)
             row["duplicate"] = duplicate
@@ -137,9 +138,12 @@ class StreamTrace:
             if item.get("role") == "user" and self.begin in text and self.prompt_at is None:
                 self.prompt_at, self.prompt_epoch = received, epoch
             if item.get("role") == "assistant" and self.begin in text and self.final_text is None:
-                self.final_text = text
-                self.completed_at, self.completed_epoch = received, epoch
-                self.final_id = item.get("id")
+                self.final_text, self.completed_at, self.completed_epoch, self.final_id = (
+                    text,
+                    received,
+                    epoch,
+                    item.get("id"),
+                )
                 row["text"] = text
         self.events.append(row)
 
@@ -151,29 +155,25 @@ class StreamTrace:
 
 
 def validate_visible_growth(samples: list[dict], final_text: str, completed_epoch: float) -> None:
-    """Require two painted, screenshot-backed strict prefixes before wire completion."""
-
-    def normalize(text: str) -> str:
+    def norm(text: str) -> str:
         return " ".join(text.split())
 
-    final = normalize(final_text)
+    final = norm(final_text)
     eligible = [
-        s
+        (s["epoch"], norm(s["text"]))
         for s in samples
         if s.get("visible")
         and s.get("screenshot")
         and s["capture_finished_epoch"] < completed_epoch
-        and 0 < len(normalize(s["text"])) < len(final)
-        and final.startswith(normalize(s["text"]))
+        and 0 < len(norm(s["text"])) < len(final)
+        and final.startswith(norm(s["text"]))
     ]
-    for first in eligible:
-        for later in eligible:
-            if (
-                later["epoch"] - first["epoch"] >= MIN_GROWTH_SECONDS
-                and len(normalize(later["text"])) > len(normalize(first["text"]))
-                and normalize(later["text"]).startswith(normalize(first["text"]))
-            ):
-                return
+    if any(
+        t2 - t1 >= MIN_GROWTH_SECONDS and len(txt2) > len(txt1) and txt2.startswith(txt1)
+        for t1, txt1 in eligible
+        for t2, txt2 in eligible
+    ):
+        return
     raise RuntimeError(
         "Visible progressive growth not verified: need two screenshot-backed "
         "strict prefixes spanning 0.25s before the completed assistant item."
@@ -181,14 +181,13 @@ def validate_visible_growth(samples: list[dict], final_text: str, completed_epoc
 
 
 async def get_json(client: httpx.AsyncClient, path: str) -> dict:
-    response = await client.get(path)
-    response.raise_for_status()
-    return response.json()
+    r = await client.get(path)
+    r.raise_for_status()
+    return r.json()
 
 
 async def verify_local(client: httpx.AsyncClient) -> None:
-    info = await get_json(client, "/v1/info")
-    identity = await get_json(client, "/v1/me")
+    info, identity = await get_json(client, "/v1/info"), await get_json(client, "/v1/me")
     if (
         info.get("single_user") is not True
         or info.get("accounts_enabled") is not False
@@ -208,26 +207,28 @@ async def create_session(client: httpx.AsyncClient, probe_id: str) -> str:
     ]
     if len(hosts) != 1:
         raise RuntimeError("Expected exactly one online host with configured codex-native.")
-    host = hosts[0]
-    agents = (await get_json(client, "/v1/agents?limit=1000"))["data"]
-    agent = next(a for a in agents if a.get("name") == "codex-native-ui")
-    body = {
-        "agent_id": agent["id"],
-        "host_id": host["host_id"],
-        "workspace": str(WORKSPACE),
-        "title": TITLE_PREFIX + probe_id,
-    }
-    response = await client.post("/v1/sessions", json=body)
-    response.raise_for_status()
-    return response.json()["id"]
+    agent = next(
+        a
+        for a in (await get_json(client, "/v1/agents?limit=1000"))["data"]
+        if a.get("name") == "codex-native-ui"
+    )
+    r = await client.post(
+        "/v1/sessions",
+        json={
+            "agent_id": agent["id"],
+            "host_id": hosts[0]["host_id"],
+            "workspace": str(WORKSPACE),
+            "title": TITLE_PREFIX + probe_id,
+        },
+    )
+    r.raise_for_status()
+    return r.json()["id"]
 
 
 async def select_session_model(client: httpx.AsyncClient, session_id: str, model: str) -> None:
-    # Codex publishes its catalog after launch; host model previews are Claude-only.
     deadline = monotonic() + 60
     while True:
-        snapshot = await verified_session(client, session_id)
-        options = snapshot.get("model_options") or []
+        options = (await verified_session(client, session_id)).get("model_options") or []
         if options:
             break
         if monotonic() >= deadline:
@@ -237,8 +238,8 @@ async def select_session_model(client: httpx.AsyncClient, session_id: str, model
         raise RuntimeError(
             "Requested model is absent from the runner's current supported catalog."
         )
-    response = await client.patch(f"/v1/sessions/{session_id}", json={"model_override": model})
-    response.raise_for_status()
+    r = await client.patch(f"/v1/sessions/{session_id}", json={"model_override": model})
+    r.raise_for_status()
 
 
 async def verified_session(client: httpx.AsyncClient, session_id: str) -> dict:
@@ -250,22 +251,32 @@ async def verified_session(client: httpx.AsyncClient, session_id: str) -> dict:
         raise RuntimeError("Refusing to send outside a dedicated local streaming test session.")
     if not snapshot.get("host_online") or snapshot.get("status") not in ("idle", "failed"):
         raise RuntimeError("The dedicated session must have an online host and no active turn.")
-    return {
-        key: snapshot.get(key)
-        for key in (
-            "id",
-            "title",
-            "workspace",
-            "host_id",
-            "harness",
-            "llm_model",
-            "model_override",
-            "runner_online",
-            "host_online",
-            "status",
-            "model_options",
-        )
-    }
+    keys = (
+        "id",
+        "title",
+        "workspace",
+        "host_id",
+        "harness",
+        "llm_model",
+        "model_override",
+        "runner_online",
+        "host_online",
+        "status",
+        "model_options",
+    )
+    return {k: snapshot.get(k) for k in keys}
+
+
+async def _wait_ready(task: asyncio.Task, event: asyncio.Event, timeout: float, err: str) -> None:
+    waiter = asyncio.create_task(event.wait())
+    done, _ = await asyncio.wait(
+        [task, waiter], timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+    )
+    waiter.cancel()
+    if task in done:
+        await task
+    if not event.is_set():
+        raise RuntimeError(err)
 
 
 async def observe_web(
@@ -277,35 +288,32 @@ async def observe_web(
     finished: asyncio.Event,
     samples: list[dict],
 ) -> None:
-    """Read the normal web UI; no response routing, store writes, or synthetic deltas."""
     from playwright.async_api import async_playwright
 
-    async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch()
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
         page = None
         try:
             page = await browser.new_page(viewport={"width": 1280, "height": 1000})
             stream_seen = asyncio.Event()
             page.on(
                 "response",
-                lambda response: (
+                lambda r: (
                     stream_seen.set()
-                    if f"/v1/sessions/{session_id}/stream" in response.url
-                    and response.status == 200
+                    if f"/v1/sessions/{session_id}/stream" in r.url and r.status == 200
                     else None
                 ),
             )
             await page.goto(f"{url.rstrip('/')}/c/{session_id}", wait_until="domcontentloaded")
             await asyncio.wait_for(stream_seen.wait(), 40)
-            # Reading after two animation frames gives the browser a paint opportunity.
             ready.set()
             last = ""
             while not finished.is_set():
                 sample = await page.evaluate(
                     """async (begin) => {
                   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-                  const selector = '[data-testid="assistant-text-section"]';
-                  const nodes = [...document.querySelectorAll(selector)];
+                  const sel = '[data-testid="assistant-text-section"]';
+                  const nodes = [...document.querySelectorAll(sel)];
                   const node = nodes.find(n => n.innerText.startsWith(begin));
                   if (!node) return null;
                   const rect = node.getBoundingClientRect();
@@ -315,8 +323,7 @@ async def observe_web(
                     begin,
                 )
                 if sample and sample["text"] != last:
-                    last = sample["text"]
-                    name = f"web-{len(samples):03d}.png"
+                    last, name = sample["text"], f"web-{len(samples):03d}.png"
                     sample["screenshot"] = name
                     sample["capture_started_epoch"] = time()
                     await page.screenshot(path=str(evidence / name))
@@ -337,8 +344,7 @@ async def observe_web(
 async def run(args: argparse.Namespace) -> None:
     prompt, begin, end = probe_prompt(args.probe_id)
     if not args.require_incremental:
-        begin = "Omni native live connection works."
-        end = begin
+        begin = end = "Omni native live connection works."
         prompt = f"Reply with exactly: {begin} Do not call tools or access files."
     trace = StreamTrace(begin, end)
     ready, web_ready, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -371,9 +377,11 @@ async def run(args: argparse.Namespace) -> None:
             follow_redirects=False,
         ) as client:
             await verify_local(client)
-            session_id = args.session_id
-            if args.create_session:
-                session_id = await create_session(client, args.probe_id)
+            session_id = (
+                await create_session(client, args.probe_id)
+                if args.create_session
+                else args.session_id
+            )
             result["session_id"] = session_id
             if args.model:
                 await select_session_model(client, session_id, args.model)
@@ -391,11 +399,8 @@ async def run(args: argparse.Namespace) -> None:
             }
             if evidence:
                 write_json(evidence / "plan.json", plan)
-            print(
-                f"Dedicated session: {session_id}; model: "
-                f"{snapshot.get('model_override') or snapshot.get('llm_model')}",
-                flush=True,
-            )
+            model = snapshot.get("model_override") or snapshot.get("llm_model")
+            print(f"Dedicated session: {session_id}; model: {model}", flush=True)
             if args.prepare_only:
                 print("Prepared only; no prompt sent.", flush=True)
                 result["prepared"] = True
@@ -425,35 +430,24 @@ async def run(args: argparse.Namespace) -> None:
                     raise RuntimeError("Stream ended before a completed marked assistant reply.")
 
             watcher = asyncio.create_task(watch())
-            readiness = asyncio.create_task(ready.wait())
-            done, _ = await asyncio.wait(
-                [watcher, readiness], timeout=20, return_when=asyncio.FIRST_COMPLETED
-            )
-            readiness.cancel()
-            if watcher in done:
-                await watcher
-            if not ready.is_set():
-                raise RuntimeError("No SSE readiness heartbeat within 20 seconds.")
+            await _wait_ready(watcher, ready, 20, "No SSE readiness heartbeat within 20 seconds.")
             if args.web_url:
                 web_task = asyncio.create_task(
                     observe_web(
                         args.web_url, session_id, begin, evidence, web_ready, finished, web_samples
                     )
                 )
-                wait_web = asyncio.create_task(web_ready.wait())
-                done, _ = await asyncio.wait(
-                    [web_task, wait_web], timeout=50, return_when=asyncio.FIRST_COMPLETED
+                await _wait_ready(
+                    web_task,
+                    web_ready,
+                    50,
+                    "Normal web UI did not connect its session SSE stream.",
                 )
-                wait_web.cancel()
-                if web_task in done:
-                    await web_task
-                if not web_ready.is_set():
-                    raise RuntimeError("Normal web UI did not connect its session SSE stream.")
             sent_at = monotonic()
             if evidence:
                 write_json(evidence / "ready.json", {**plan, "ready_epoch": time()})
             if not args.observe_only:
-                response = await client.post(
+                r = await client.post(
                     f"/v1/sessions/{session_id}/events",
                     json={
                         "type": "message",
@@ -463,8 +457,8 @@ async def run(args: argparse.Namespace) -> None:
                         },
                     },
                 )
-                response.raise_for_status()
-                if response.json().get("denied"):
+                r.raise_for_status()
+                if r.json().get("denied"):
                     raise RuntimeError("Test prompt denied; no retry attempted.")
                 result["prompt_sent"] = True
                 print("Prompt accepted; waiting for real model output...", flush=True)
@@ -475,7 +469,6 @@ async def run(args: argparse.Namespace) -> None:
                 )
             final_text = await asyncio.wait_for(watcher, timeout=args.timeout)
             result["generated_reply_received"] = True
-            # Allow normal final rendering; samples after completion cannot count as progressive.
             if web_task:
                 await asyncio.sleep(1)
                 finished.set()
@@ -497,14 +490,15 @@ async def run(args: argparse.Namespace) -> None:
                 growth_seconds=chunks[-1][0] - chunks[0][0] if chunks else 0,
                 prompt_observed_epoch=trace.prompt_epoch,
             )
-            # Re-read actual runner identity; creation acknowledgment alone is not support proof.
             actual = await get_json(client, f"/v1/sessions/{session_id}?include_items=false")
-            result["actual_model"] = actual.get("llm_model")
-            result["actual_harness"] = actual.get("harness")
-            result["actual_model_options"] = [
-                {key: model.get(key) for key in ("id", "model", "isDefault")}
-                for model in actual.get("model_options", [])
-            ]
+            result.update(
+                actual_model=actual.get("llm_model"),
+                actual_harness=actual.get("harness"),
+                actual_model_options=[
+                    {k: m.get(k) for k in ("id", "model", "isDefault")}
+                    for m in actual.get("model_options", [])
+                ],
+            )
             if args.model and args.model != actual.get("llm_model"):
                 raise RuntimeError("Runner's actual model does not match the requested override.")
             if args.require_incremental:
@@ -521,7 +515,6 @@ async def run(args: argparse.Namespace) -> None:
                 "PASS: real SSE probe" + (" and normal web visible growth." if web_task else ".")
             )
     except BaseException as error:
-        # Exception bodies from network/provider code may contain sensitive details.
         result["failure_type"] = type(error).__name__
         if isinstance(error, (RuntimeError, TimeoutError)):
             result["failure"] = str(error)
@@ -574,23 +567,23 @@ def main() -> None:
     if args.observe_only and not args.require_incremental:
         parser.error("--observe-only requires --require-incremental.")
     if args.web_url:
-        parsed = urlparse(args.web_url)
+        p = urlparse(args.web_url)
         if (
-            parsed.scheme != "http"
-            or parsed.hostname not in ("127.0.0.1", "localhost")
-            or parsed.username
-            or parsed.password
-            or parsed.query
-            or parsed.fragment
+            p.scheme != "http"
+            or p.hostname not in ("127.0.0.1", "localhost")
+            or p.username
+            or p.password
+            or p.query
+            or p.fragment
         ):
             parser.error("--web-url must be an unauthenticated loopback HTTP origin.")
     try:
         asyncio.run(run(args))
     except (httpx.HTTPError, TimeoutError, RuntimeError) as error:
-        message = (
+        msg = (
             str(error) if isinstance(error, (RuntimeError, TimeoutError)) else type(error).__name__
         )
-        raise SystemExit(f"Live streaming not verified; no retry attempted: {message}") from None
+        raise SystemExit(f"Live streaming not verified; no retry attempted: {msg}") from None
 
 
 if __name__ == "__main__":

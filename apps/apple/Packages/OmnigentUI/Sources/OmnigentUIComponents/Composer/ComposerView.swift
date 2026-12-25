@@ -7,7 +7,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// A native message editor and its surrounding conversation controls.
 public struct ComposerView {
   let draft: NativeValue<String>
@@ -18,7 +17,6 @@ public struct ComposerView {
   var isCLI = false
   var isStartCard = false
   var hasTextChanged: (@MainActor (Bool) -> Void)?
-
   /// Binds the editor to a draft, conversation state, actions and focus requests.
   public init(
     draft: NativeValue<String>, state: ComposerViewState, actions: ComposerActions,
@@ -28,18 +26,15 @@ public struct ComposerView {
       draft, state, actions, focusRequest, showsContextDetails
     )
   }
-
   /// Creates one editor for the lifetime of this conversation.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     NativeComposerView(self, in: context)
   }
-
   /// Updates controls while preserving the text input, selection and undo history.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? NativeComposerView)?.apply(self, in: context)
   }
 }
-
 extension NativeViewContext {
   /// Lets a floating composer close its suggestions before Escape closes its window.
   public var composerClaimsEscape: (@MainActor (Bool) -> Void)? {
@@ -50,44 +45,31 @@ extension NativeViewContext {
     static let defaultValue: (@MainActor (Bool) -> Void)? = nil
   }
 }
-
 final class NativeComposerView: NativeSlot {
   private let editing: ComposerEditing
   private let changes = NativeObservation()
   private var requests = ComposerPickerRequests()
   private var hideMode: Task<Void, Never>?
   private var last: ComposerEditing.Edit?
-  private var hasPublished = false
-  private var lastClaim = false
-  private var hadText = false
-  private var targeted = false
-  private let drop = ChatDropTarget(frame: .zero)
-  private let stack = NativeStack()
+  private var (hasPublished, lastClaim, hadText, targeted) = (false, false, false, false)
+  private let (drop, stack) = (ChatDropTarget(frame: .zero), NativeStack())
   private let messages = NativeStack(spacing: Theme.Spacing.small)
   private let messageColumn: ContentColumn
-  private let delivery = NativeSlot(frame: .zero)
-  private let error = NativeSlot(frame: .zero)
-  private let designs = NativeSlot(frame: .zero)
-  private let harness = NativeSlot(frame: .zero)
-  private let queued = QueueStripHost(frame: .zero)
-  private let tray = NativeSlot(frame: .zero)
+  private let (delivery, error) = (NativeSlot(frame: .zero), NativeSlot(frame: .zero))
+  private let (designs, harness) = (NativeSlot(frame: .zero), NativeSlot(frame: .zero))
+  private let (queued, tray) = (QueueStripHost(frame: .zero), NativeSlot(frame: .zero))
   private let suggestions = SuggestionList(frame: .zero)
-  private let surface = ComposerCardSurface(frame: .zero)
-  private let band = NativeStack()
+  private let (surface, band) = (ComposerCardSurface(frame: .zero), NativeStack())
   private let cardColumn: ContentColumn
   private let unavailable = NativeSlot(frame: .zero)
   private let accessories = DraftAccessories(frame: .zero)
-  private let pill = ComposerPillLayout(frame: .zero)
-  private let buttons = ComposerInputButtons()
+  private let (pill, buttons) = (ComposerPillLayout(frame: .zero), ComposerInputButtons())
   private let below = NativeStack(spacing: Theme.Spacing.small)
   private let belowColumn: ContentColumn
-  private let hint = NativeSlot(frame: .zero)
-  private let footer = NativeSlot(frame: .zero)
-  private let connection = NativeSlot(frame: .zero)
-  private let liveness = LivenessHost(frame: .zero)
+  private let (hint, footer) = (NativeSlot(frame: .zero), NativeSlot(frame: .zero))
+  private let (connection, liveness) = (NativeSlot(frame: .zero), LivenessHost(frame: .zero))
   private var input: ComposerView { editing.input }
   private var context: NativeViewContext { editing.context }
-
   init(_ configuration: ComposerView, in context: NativeViewContext) {
     let model = ComposerEditing(configuration, in: context)
     editing = model
@@ -118,12 +100,7 @@ final class NativeComposerView: NativeSlot {
         isImporting: model.importing, isPickingPhotos: model.pickingPhotos, loaded: model.apply
       ).makeView(in: editing.context))
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   override func arrange(in rect: CGRect) { content?.place(in: rect) }
-
   func apply(_ configuration: ComposerView, in values: NativeViewContext) {
     (editing.input, editing.context) = (configuration, values)
     editing.context.presentationAnchor = self
@@ -147,7 +124,6 @@ final class NativeComposerView: NativeSlot {
     last = nil
     changes.bind({ [editing] in editing.read() }, update: { [weak self] in self?.refresh($0) })
   }
-
   private func updateMessages(_ state: ComposerViewState, actions: ComposerActions) {
     delivery.content = DeliveryBanner(
       delivery: state.delivery, acknowledge: actions.acknowledgeUncertainDelivery,
@@ -165,16 +141,16 @@ final class NativeComposerView: NativeSlot {
       QueueStrip(
         queue: state.queue, isRunning: state.isRunning, canSteer: state.canSteer,
         actions: actions.extras), in: context)
-    unavailable.content =
+    unavailable.display(
       input.isCLI
-      ? (state.isReadOnly
-        ? actions.extras.forkToContinue.map { ForkToContinueButton(action: $0).makeView(in: context) }
-        : nil)
-      : state.availability.reason.map {
-        UnavailableComposerNotice(reason: $0, fork: actions.extras.forkToContinue).makeView(
-          in: context)
-      }
-    unavailable.isHidden = unavailable.content == nil
+        ? (state.isReadOnly
+          ? actions.extras.forkToContinue.map {
+            ForkToContinueButton(action: $0).makeView(in: context)
+          } : nil)
+        : state.availability.reason.map {
+          UnavailableComposerNotice(reason: $0, fork: actions.extras.forkToContinue).makeView(
+            in: context)
+        })
     accessories.refresh(ComposerDraftAccessories(state: state, actions: actions), in: context)
     connection.content = state.connection.map {
       ConnectionNoticeRow(notice: $0, reconnect: actions.extras.reconnect).makeView(in: context)
@@ -188,7 +164,6 @@ final class NativeComposerView: NativeSlot {
       liveness.content = nil
     }
   }
-
   private func configureColumns() {
     let (touch, cli) = (context.composerLayoutStyle == .touch, input.isCLI)
     let sides = TranscriptColumnInsets(
@@ -218,13 +193,11 @@ final class NativeComposerView: NativeSlot {
       touch ? Theme.Spacing.tiny : Theme.Spacing.extraSmall
     )
   }
-
   private func updateFocus() {
     editing.focus.update(
       attached: contentIsAttached && content === drop, editable: editing.isEditable,
       focusRequest: input.focusRequest, in: context)
   }
-
   private func refresh(_ edit: ComposerEditing.Edit) {
     _ = countsRenders("composer")
     let previous = last
@@ -265,7 +238,9 @@ final class NativeComposerView: NativeSlot {
     pill.invalidateMeasurement()
     if first || previous?.mode != edit.mode || previous?.focused != edit.focused
       || previous?.shell != edit.shell || oldCollapsed != folded
-    { decorate(edit) }
+    {
+      decorate(edit)
+    }
     if first || previous?.mode != edit.mode {
       hideMode?.cancel()
       if edit.mode != nil {
@@ -285,22 +260,21 @@ final class NativeComposerView: NativeSlot {
       messages.subviews.allSatisfy(\.isHidden), below.subviews.allSatisfy(\.isHidden)
     )
   }
-
   private func collapsed(_ edit: ComposerEditing.Edit) -> Bool {
     guard context.composerLayoutStyle == .touch, input.state.purpose == .session, !edit.expanded
     else { return false }
     return context.usesCompactHeightComposer || (!edit.focused && !editing.rules(edit).hasContent)
   }
-
   private func decorate(_ edit: ComposerEditing.Edit) {
     surface.configure(
       in: context, cli: input.isCLI, startCard: input.isStartCard,
       collapsed: collapsed(edit) && !context.usesPhonePortraitComposer, targeted: targeted,
       edit: edit)
   }
-
   private func updateSurroundings(_ edit: ComposerEditing.Edit, folded: Bool) {
-    let (state, actions, touch) = (input.state, input.actions, context.composerLayoutStyle == .touch)
+    let (state, actions, touch) = (
+      input.state, input.actions, context.composerLayoutStyle == .touch
+    )
     error.content = edit.error.map {
       ErrorBanner(
         message: $0, dismiss: { [weak editing] in editing?.attachmentError.value = nil },
@@ -345,7 +319,6 @@ final class NativeComposerView: NativeSlot {
       footer.content = nil
     }
   }
-
   #if os(iOS)
     override var keyCommands: [UIKeyCommand] {
       guard !context.isTabContentHidden, context.isActiveTabPane, editing.isEditable else {
@@ -365,7 +338,6 @@ final class NativeComposerView: NativeSlot {
         AppShortcuts.sendAlternative.command("Alternate Send", action: #selector(alternate)))
       return commands
     }
-
     @objc private func dictate() { editing.dictate() }
     @objc private func expand() { editing.expanded.value.toggle() }
     @objc private func stop() { input.actions.interrupt?() }
@@ -373,23 +345,14 @@ final class NativeComposerView: NativeSlot {
     @objc private func alternate() { _ = editing.keyboard.handleReturn([.command, .option]) }
   #endif
 }
-
 /// Composer layout style for desktop card or touch bar presentation.
 nonisolated public enum ComposerLayoutStyle: Hashable, Sendable {
   /// Desktop card layout.
   case card
   /// Compact touch bar layout that expands when active.
   case touch
-
   /// Default layout style for the current platform.
-  public static var platformDefault: Self {
-    #if os(iOS)
-      .touch
-    #else
-      .card
-    #endif
-  }
-
+  public static var platformDefault: Self { platformValue(mac: .card, ios: .touch) }
   @MainActor var sendCircle: CGFloat {
     self == .touch ? ComposerBarMetrics.sendCircle : ComposerPillMetrics.button
   }
@@ -401,7 +364,6 @@ nonisolated public enum ComposerLayoutStyle: Hashable, Sendable {
     self == .touch ? sendCircle / 2 : ComposerPillMetrics.buttonRadius
   }
 }
-
 extension NativeViewContext {
   /// Composer layout style override.
   public var composerLayoutStyle: ComposerLayoutStyle {
@@ -411,7 +373,6 @@ extension NativeViewContext {
   private enum ComposerLayoutStyleOption: NativeContextKey {
     static let defaultValue: ComposerLayoutStyle = .platformDefault
   }
-
   /// Whether the composer fills its entire window (for example, the floating New Agent panel).
   public var composerFillsWindow: Bool {
     get { self[ComposerFillsWindowOption.self] }
@@ -419,45 +380,31 @@ extension NativeViewContext {
   }
   private enum ComposerFillsWindowOption: NativeContextKey { static let defaultValue = false }
 }
-
 enum ComposerBarMetrics {
-  static let collapsedVerticalPadding: CGFloat = 2
-  static let collapsedHorizontalPadding: CGFloat = 6
+  static let (collapsedVerticalPadding, collapsedHorizontalPadding): (CGFloat, CGFloat) = (2, 6)
   static let openPadding = ContentInsets(top: 6, leading: 10, bottom: 4, trailing: 6)
   static let outerPadding: CGFloat = 6
   static let maxLines = 6
-  static let sendCircle: CGFloat = 36
-  static let modeWidth: CGFloat = 96
+  static let (sendCircle, modeWidth): (CGFloat, CGFloat) = (36, 96)
 }
-
 enum ComposerPillMetrics {
-  static let padding: CGFloat = 8
-  static let row: CGFloat = 32
-  static let button: CGFloat = 28
+  static let (padding, row, button): (CGFloat, CGFloat, CGFloat) = (8, 32, 28)
   static let buttonRadius: CGFloat = 8
 }
-
 final class ComposerPillLayout: NativeLayoutView {
-  let leading = NativeSlot(frame: .zero)
-  let editor = NativeSlot(frame: .zero)
+  let (leading, editor) = (NativeSlot(frame: .zero), NativeSlot(frame: .zero))
   let trailing = NativeSlot(frame: .zero)
   var spacing: CGFloat = Theme.Spacing.extraSmall
   var usesPill = true
   var minimumEditorHeight: CGFloat = 0
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     for child in [leading, editor, trailing] { addSubview(child) }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     layout(width: limit.width, rect: nil)
   }
   override func arrange(in rect: CGRect) { _ = layout(width: rect.width, rect: rect) }
-
   private func layout(width proposal: CGFloat?, rect: CGRect?) -> CGSize {
     let (left, right) = (leading.contentSizeThatFits(), trailing.contentSizeThatFits())
     let (leadingGap, trailingGap) = (left.width > 0 ? spacing : 0, right.width > 0 ? spacing : 0)
@@ -493,35 +440,29 @@ final class ComposerPillLayout: NativeLayoutView {
     return CGSize(width: width, height: height)
   }
 }
-
 struct ComposerFooter {
   let state: ComposerViewState
   let actions: ComposerActions
   let isEditable: Bool
   let showsContextDetails: Bool
   var startCard = false
-
   private var tray: ComposerTrayView {
     ComposerTrayView(
       tray: state.tray ?? ComposerTray(), context: state.context, actions: actions.extras,
       showsContextDetails: showsContextDetails)
   }
-  private var choosableHosts: ComposerHosts? {
-    state.hosts.flatMap { $0.isLocked ? nil : $0 }
-  }
+  private var choosableHosts: ComposerHosts? { state.hosts.flatMap { $0.isLocked ? nil : $0 } }
   private var indicators: ComposerTaskIndicators { state.tray?.indicators ?? .init() }
   private var hasLeading: Bool {
     choosableHosts != nil || !indicators.isEmpty
       || ((state.tray != nil || state.context != nil) && tray.hasLeadingItems)
   }
   static let shortestLeadingWidth: CGFloat = 140
-
   func makeView(in context: NativeViewContext) -> ComposerStatus {
     let status = ComposerStatus(.footer)
     update(status, in: context)
     return status
   }
-
   func update(_ status: ComposerStatus, in context: NativeViewContext) {
     status.apply(
       state, actions: actions, in: context, isEditable: isEditable, details: showsContextDetails
@@ -531,7 +472,6 @@ struct ComposerFooter {
         ? NativeStack(spacing: Theme.Spacing.small, views: [contentDivider(), content]) : content
     }
   }
-
   private func row(_ status: ComposerStatus, in context: NativeViewContext) -> NativeView {
     if startCard { return startControls(status, in: context) }
     let actions = status.menus.forwarded
@@ -570,7 +510,6 @@ struct ComposerFooter {
     }
     return footer.named("composer-footer")
   }
-
   private func startControls(_ status: ComposerStatus, in context: NativeViewContext) -> NativeView
   {
     let leading = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .center)
@@ -588,10 +527,8 @@ struct ComposerFooter {
     ).named("composer-footer")
   }
 }
-
 struct PlanModeBadge {
   let exit: (@MainActor () -> Void)?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let label = contentCaption("Plan mode", symbol: "doc.text", in: context, color: .primaryText)
     label.explain("The agent plans and asks before making changes")
@@ -603,22 +540,15 @@ struct PlanModeBadge {
     return badge
   }
 }
-
 final class ComposerCardSurface: NativeSlot {
   let card = NativeStack(spacing: Theme.Spacing.small)
-  private let background = ThemeBackdrop(.glass(), in: .init())
-  private let hud = NativeSlot(frame: .zero)
-
+  private let (background, hud) = (ThemeBackdrop(.glass(), in: .init()), NativeSlot(frame: .zero))
   override init(frame: CGRect) {
     super.init(frame: frame)
     content = card
     addSubview(hud)
     hud.setInteractionEnabled(false)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   func configure(
     in context: NativeViewContext, cli: Bool, startCard: Bool = false, collapsed: Bool,
     targeted: Bool, edit: ComposerEditing.Edit
@@ -628,7 +558,8 @@ final class ComposerCardSurface: NativeSlot {
     )
     card.insets =
       cli
-      ? .init(horizontal: 0, vertical: touch ? ComposerBarMetrics.outerPadding : CLIMetrics.bandPadding)
+      ? .init(
+        horizontal: 0, vertical: touch ? ComposerBarMetrics.outerPadding : CLIMetrics.bandPadding)
       : startCard
         ? .init(
           top: Theme.Spacing.medium, leading: Theme.Spacing.medium, bottom: Theme.Spacing.small,
@@ -637,8 +568,8 @@ final class ComposerCardSurface: NativeSlot {
           ? (collapsed
             ? .init(
               horizontal: ComposerBarMetrics.collapsedHorizontalPadding,
-              vertical: ComposerBarMetrics.collapsedVerticalPadding) : ComposerBarMetrics.openPadding)
-          : .init(ComposerPillMetrics.padding)
+              vertical: ComposerBarMetrics.collapsedVerticalPadding)
+            : ComposerBarMetrics.openPadding) : .init(ComposerPillMetrics.padding)
     card.spacing = collapsed || context.usesPhonePortraitComposer ? 0 : Theme.Spacing.small
     let radius: CGFloat =
       cli || fills ? 0 : (startCard ? Theme.Radius.large : Theme.Radius.composer)
@@ -675,7 +606,6 @@ final class ComposerCardSurface: NativeSlot {
     }
     hud.content = edit.mode.map { ApprovalModeHUD(option: $0).makeView(in: context) }
   }
-
   override func arrange(in rect: CGRect) {
     card.place(in: rect)
     guard hud.content != nil else { return }

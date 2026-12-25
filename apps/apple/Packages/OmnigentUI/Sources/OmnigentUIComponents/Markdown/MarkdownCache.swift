@@ -10,51 +10,54 @@ import Synchronization
   import UIKit
 #endif
 
-nonisolated final class MarkdownCache: Sendable {
-  static let shared = MarkdownCache(limit: 1024)
-  private let entries: Mutex<BoundedCache<String, [MarkdownBlock]>>
-
+nonisolated final class LockedCache<Key: Hashable & Sendable, Value: Sendable>: Sendable {
+  private let entries: Mutex<BoundedCache<Key, Value>>
   init(limit: Int) { entries = Mutex(BoundedCache(limit: limit)) }
   var limit: Int { entries.withLock { $0.capacity } }
-  func contains(_ text: String) -> Bool { entries.withLock { $0.cached(text) != nil } }
-
-  func blocks(for text: String) -> [MarkdownBlock] {
-    if let cached = entries.withLock({ $0.cached(text) }) { return cached }
-    let parsed = PerformanceSignposts.measure(PerformanceSignposts.transcript, "markdown parse") {
-      MarkdownParser.parse(text)
-    }
-    entries.withLock { $0.store(parsed, for: text) }
-    return parsed
+  func cached(_ key: Key) -> Value? { entries.withLock { $0.cached(key) } }
+  func contains(_ key: Key) -> Bool { cached(key) != nil }
+  func store(_ value: Value, for key: Key) { entries.withLock { $0.store(value, for: key) } }
+  func value(for key: Key, build: () -> Value) -> Value {
+    if let hit = cached(key) { return hit }
+    let built = build()
+    store(built, for: key)
+    return built
   }
 }
-
+nonisolated final class MarkdownCache: Sendable {
+  static let shared = MarkdownCache(limit: 1024)
+  private let cache: LockedCache<String, [MarkdownBlock]>
+  init(limit: Int) { cache = LockedCache(limit: limit) }
+  var limit: Int { cache.limit }
+  func contains(_ text: String) -> Bool { cache.contains(text) }
+  func blocks(for text: String) -> [MarkdownBlock] {
+    cache.value(for: text) {
+      PerformanceSignposts.measure(PerformanceSignposts.transcript, "markdown parse") {
+        MarkdownParser.parse(text)
+      }
+    }
+  }
+}
 nonisolated final class CodeSpanCache: Sendable {
   static let shared = CodeSpanCache(limit: 512)
-
-  private struct Key: Hashable {
+  private struct Key: Hashable, Sendable {
     var code: String
     var language: String?
   }
-
-  private let entries: Mutex<BoundedCache<Key, [CodeSpan]>>
-  init(limit: Int) { entries = Mutex(BoundedCache(limit: limit)) }
-
+  private let cache: LockedCache<Key, [CodeSpan]>
+  init(limit: Int) { cache = LockedCache(limit: limit) }
   func contains(_ code: String, language: String?) -> Bool {
-    let key = Key(code: code, language: CodeHighlighting.fenceName(language))
-    return entries.withLock { $0.cached(key) != nil }
+    cache.contains(Key(code: code, language: CodeHighlighting.fenceName(language)))
   }
-
   func spans(_ code: String, language: String?) -> [CodeSpan] {
     let key = Key(code: code, language: CodeHighlighting.fenceName(language))
-    if let cached = entries.withLock({ $0.cached(key) }) { return cached }
-    let spans = PerformanceSignposts.measure(PerformanceSignposts.transcript, "code tokenize") {
-      CodeHighlighting.spans(code, language: language)
+    return cache.value(for: key) {
+      PerformanceSignposts.measure(PerformanceSignposts.transcript, "code tokenize") {
+        CodeHighlighting.spans(code, language: language)
+      }
     }
-    entries.withLock { $0.store(spans, for: key) }
-    return spans
   }
 }
-
 @MainActor
 final class MarkdownWarmup {
   private var handed: Set<Handed> = []
@@ -63,12 +66,10 @@ final class MarkdownWarmup {
   private var task: Task<Void, Never>?
   private(set) var handedCount = 0
   static let firstScreen = 12
-
   private struct Handed: Hashable {
     var id: String
     var length: Int
   }
-
   @discardableResult
   func warm(_ rows: [Row]) -> Task<Void, Never>? {
     let isSameList = rows.first?.id == lastFirstID && rows.count == lastCount
@@ -103,17 +104,13 @@ final class MarkdownWarmup {
       }
     return head
   }
-
   func settle() async { await task?.value }
-
   private static func rendersMarkdown(_ row: Row) -> Bool {
     row.role == .assistant && !row.isStreaming && !row.text.isEmpty
   }
-
   nonisolated private static func prepare(_ texts: [String]) {
     for text in texts { prepare(text) }
   }
-
   nonisolated static func prepare(_ text: String) {
     tokenize(MarkdownCache.shared.blocks(for: text))
     #if os(macOS)
@@ -122,7 +119,6 @@ final class MarkdownWarmup {
       MessageTextRunPrewarm.answers.offer(text)
     #endif
   }
-
   nonisolated private static func tokenize(_ blocks: [MarkdownBlock]) {
     for block in blocks {
       switch block {
@@ -135,13 +131,11 @@ final class MarkdownWarmup {
     }
   }
 }
-
 nonisolated enum MarkdownAutolink {
   struct Address {
     let range: Range<String.Index>
     let url: URL
   }
-
   static func addresses(in text: String) -> [Address] {
     guard text.contains("http") else { return [] }
     let address = /https?:\/\/[^\s<>]+/
@@ -156,7 +150,6 @@ nonisolated enum MarkdownAutolink {
     }
     return found
   }
-
   static func linking(_ text: String) -> AttributedString {
     var result = AttributedString()
     var rest = text.startIndex
@@ -173,51 +166,30 @@ nonisolated enum MarkdownAutolink {
     result.append(AttributedString(String(text[rest...])))
     return result
   }
-
   static func link(_ text: AttributedString, to url: URL) -> AttributedString {
     var text = text
     text[WorkspacePathAttribute.self] = nil
     text[WorkspacePathIsExplicitAttribute.self] = nil
-    text.link = url
-    text.underlineStyle = NSUnderlineStyle.single
+    (text.link, text.underlineStyle) = (url, NSUnderlineStyle.single)
     return text
   }
-
   static func trimmed(_ address: Substring) -> Substring {
     var address = address
     while let last = address.last {
       let closesNothing =
-        (last == ")" && count("(", in: address) < count(")", in: address))
-        || (last == "]" && count("[", in: address) < count("]", in: address))
+        (last == ")" && address.count { $0 == "(" } < address.count { $0 == ")" })
+        || (last == "]" && address.count { $0 == "[" } < address.count { $0 == "]" })
       guard ".,;:!?'\"*_".contains(last) || closesNothing else { break }
       address = address.dropLast()
     }
     return address
   }
-
-  private static func count(_ character: Character, in text: Substring) -> Int {
-    text.count { $0 == character }
-  }
 }
-
 extension MarkdownBlock {
   @MainActor func highlighting(_ query: String) -> Self {
-    switch self {
-    case .paragraph(let text): .paragraph(WorkspaceMarkdownFind.highlighting(text, query: query))
-    case .heading(let level, let text):
-      .heading(level: level, text: WorkspaceMarkdownFind.highlighting(text, query: query))
-    case .quote(let children): .quote(children.map { $0.highlighting(query) })
-    case .list(let ordered, let start, let items):
-      .list(
-        ordered: ordered, start: start,
-        items: items.map {
-          MarkdownListItem(blocks: $0.blocks.map { $0.highlighting(query) }, task: $0.task)
-        })
-    default: self
-    }
+    mapInlineText(includingTables: false) { WorkspaceMarkdownFind.highlighting($0, query: query) }
   }
 }
-
 nonisolated extension TypeRamp {
   func spacing(above block: MarkdownBlock, after previous: MarkdownBlock?) -> CGFloat {
     guard let previous else { return 0 }

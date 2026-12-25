@@ -15,13 +15,13 @@ pub const ARRIVAL_WINDOW_SECONDS: i64 = 60;
 pub const REPLY_PREVIEW_SENTENCES: usize = 2;
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum BoardLane => "One of the board's lanes." {
-        Draft => "Idle with an unsent draft.",
-        NeedsAttention => "A decision is pending, the last turn failed, or the agent waits in its terminal.",
-        Working => "A turn or background work is in progress.",
-        Unread => "Finished with activity the user has not seen.",
-        Done => "Finished and seen.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum BoardLane { Draft, NeedsAttention, Working, Unread, Done }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum BoardDropAction { MarkRead, MarkUnread }
+}
+
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct BoardCard { pub session_id: String, pub member_ids: Vec<String>, pub lane: BoardLane }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct BoardColumn { pub lane: BoardLane, pub cards: Vec<BoardCard> }
 }
 
 enum_table! {
@@ -30,23 +30,11 @@ enum_table! {
     pub const ALL: [Self; 5];
     /// The lane's title.
     #[must_use] pub const fn title;
-    {
-        Draft => "Draft",
-        NeedsAttention => "Needs attention",
-        Working => "Working",
-        Unread => "Unread",
-        Done => "Done",
-    }
+    { Draft => "Draft", NeedsAttention => "Needs attention", Working => "Working", Unread => "Unread", Done => "Done" }
 }
 
 impl BoardLane {
-    const URGENCY: [Self; 5] = [
-        Self::NeedsAttention,
-        Self::Unread,
-        Self::Working,
-        Self::Draft,
-        Self::Done,
-    ];
+    const URGENCY: [Self; 5] = crate::macros::table! { Self::NeedsAttention, Self::Unread, Self::Working, Self::Draft, Self::Done };
 
     fn urgency(self) -> usize {
         Self::URGENCY
@@ -65,18 +53,6 @@ pub const fn lane_of(session: &SessionSummary, is_unread: bool, has_draft: bool)
         AttentionState::Unread => BoardLane::Unread,
         AttentionState::Idle if has_draft => BoardLane::Draft,
         AttentionState::Idle => BoardLane::Done,
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct BoardCard => "One card: a family, or a session on its own." {
-        pub session_id: String => "The family's head, or the lone session: what the card shows and opens.",
-        pub member_ids: Vec<String> => "Every session the card stands for, head first.",
-        pub lane: BoardLane => "Its lane.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct BoardColumn => "One lane and its cards, in the board's order." {
-        pub lane: BoardLane => "The lane.",
-        pub cards: Vec<BoardCard> => "Its cards that match the filter.",
     }
 }
 
@@ -218,13 +194,6 @@ pub fn opening_lane(columns: &[BoardColumn]) -> BoardLane {
         .iter()
         .find(|column| !column.cards.is_empty())
         .map_or(BoardLane::Draft, |column| column.lane)
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum BoardDropAction => "What dropping a card on a lane does." {
-        MarkRead => "Its unread sessions become read: Unread to Done.",
-        MarkUnread => "Its head becomes unread: Done to Unread.",
-    }
 }
 
 /// What dropping a card from lane `from` on lane `to` does; `None` snaps it back.

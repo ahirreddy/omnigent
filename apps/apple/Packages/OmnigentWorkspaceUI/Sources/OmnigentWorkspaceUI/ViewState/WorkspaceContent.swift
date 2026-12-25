@@ -45,25 +45,22 @@ nonisolated extension SyntaxLanguage {
   public static var javascript: Self { .javaScript }
   /// Backward-compatible alias for ``SyntaxLanguage/typeScript``.
   public static var typescript: Self { .typeScript }
-  private static let metadata: [(language: Self, raw: String, display: String)] = [
-    (.bash, "bash", "Shell"), (.c, "c", "C"), (.cpp, "cpp", "C++"), (.cSharp, "csharp", "C#"),
-    (.css, "css", "CSS"), (.dockerfile, "dockerfile", "Dockerfile"), (.go, "go", "Go"),
-    (.html, "html", "HTML"), (.java, "java", "Java"), (.javaScript, "javascript", "JavaScript"),
-    (.json, "json", "JSON"), (.kotlin, "kotlin", "Kotlin"), (.makefile, "makefile", "Makefile"),
-    (.markdown, "markdown", "Markdown"), (.objectiveC, "objectiveC", "Objective-C"),
-    (.php, "php", "PHP"), (.python, "python", "Python"), (.ruby, "ruby", "Ruby"),
-    (.rust, "rust", "Rust"), (.scala, "scala", "Scala"), (.sql, "sql", "SQL"),
-    (.swift, "swift", "Swift"), (.toml, "toml", "TOML"), (.typeScript, "typescript", "TypeScript"),
-    (.xml, "xml", "XML"), (.yaml, "yaml", "YAML")]
+  private static let metadata: [Self: (raw: String, display: String)] = [
+    .bash: ("bash", "Shell"), .c: ("c", "C"), .cpp: ("cpp", "C++"), .cSharp: ("csharp", "C#"), .css: ("css", "CSS"),
+    .dockerfile: ("dockerfile", "Dockerfile"), .go: ("go", "Go"), .html: ("html", "HTML"), .java: ("java", "Java"),
+    .javaScript: ("javascript", "JavaScript"), .json: ("json", "JSON"), .kotlin: ("kotlin", "Kotlin"), .makefile: ("makefile", "Makefile"),
+    .markdown: ("markdown", "Markdown"), .objectiveC: ("objectiveC", "Objective-C"), .php: ("php", "PHP"), .python: ("python", "Python"),
+    .ruby: ("ruby", "Ruby"), .rust: ("rust", "Rust"), .scala: ("scala", "Scala"), .sql: ("sql", "SQL"), .swift: ("swift", "Swift"),
+    .toml: ("toml", "TOML"), .typeScript: ("typescript", "TypeScript"), .xml: ("xml", "XML"), .yaml: ("yaml", "YAML")]
   /// Canonical lowercase name used by Markdown fence lookup.
-  public var rawValue: String { Self.metadata.first { $0.language == self }?.raw ?? "" }
+  public var rawValue: String { Self.metadata[self]?.raw ?? "" }
   /// Looks up a language from its canonical name.
   public init?(rawValue: String) {
-    guard let match = Self.metadata.first(where: { $0.raw == rawValue }) else { return nil }
-    self = match.language
+    guard let match = Self.metadata.first(where: { $0.value.raw == rawValue }) else { return nil }
+    self = match.key
   }
   /// Display name shown in the viewer header.
-  public var displayName: String { Self.metadata.first { $0.language == self }?.display ?? "" }
+  public var displayName: String { Self.metadata[self]?.display ?? "" }
 }
 nonisolated extension LineEnding {
   /// Backward-compatible alias for ``LineEnding/crLf``.
@@ -73,37 +70,18 @@ nonisolated extension LineEnding {
 }
 nonisolated extension ImageFormat {
   /// Display label shown in the viewer header and failure copy.
-  public var rawValue: String {
-    switch self {
-    case .png: "PNG"
-    case .jpeg: "JPEG"
-    case .gif: "GIF"
-    case .webp: "WebP"
-    case .bmp: "BMP"
-    case .tiff: "TIFF"
-    case .heic: "HEIC"
-    case .ico: "ICO"
-    }
-  }
+  public var rawValue: String { self == .webp ? "WebP" : "\(self)".uppercased() }
 }
 nonisolated extension BinaryReason {
   /// User-facing explanation for binary fallback views.
   public var explanation: String {
-    switch self {
-    case .notText: "This file is not text."
-    case .nulBytes: "This file looks binary."
-    case .truncatedImage: "This image is larger than the server's preview limit."
-    }
+    self == .notText ? "This file is not text." : self == .nulBytes ? "This file looks binary." : "This image is larger than the server's preview limit."
   }
 }
 nonisolated extension TextPreview {
   /// Creates a preview without an explicit byte-order-mark flag.
-  public init(text: String, lineCount: UInt64, lineEnding: LineEnding = .lf,
-    language: SyntaxLanguage? = nil, skipHighlighting: Bool = false, clipped: Bool = false,
-    serverTruncated: Bool = false) {
-    self.init(text: text, lineCount: lineCount, lineEnding: lineEnding, hasBom: false,
-      language: language, skipHighlighting: skipHighlighting, clipped: clipped,
-      serverTruncated: serverTruncated)
+  public init(text: String, lineCount: UInt64, lineEnding: LineEnding = .lf, language: SyntaxLanguage? = nil, skipHighlighting: Bool = false, clipped: Bool = false, serverTruncated: Bool = false) {
+    self.init(text: text, lineCount: lineCount, lineEnding: lineEnding, hasBom: false, language: language, skipHighlighting: skipHighlighting, clipped: clipped, serverTruncated: serverTruncated)
   }
 }
 /// Decoded file preview variant shown by the viewer.
@@ -136,50 +114,29 @@ nonisolated public struct WorkspaceFile: Hashable, Sendable, Identifiable {
   /// Stable identifier matching ``path``.
   public var id: String { path }
   /// Creates a workspace file value.
-  public init(
-    path: String, byteCount: UInt64, preview: FilePreview, dataTable: DataTablePreview? = nil) {
-    (self.path, self.byteCount, self.preview, self.dataTable) = (path, byteCount, preview, dataTable)
-  }
+  public init(path: String, byteCount: UInt64, preview: FilePreview, dataTable: DataTablePreview? = nil) { (self.path, self.byteCount, self.preview, self.dataTable) = (path, byteCount, preview, dataTable) }
 }
 nonisolated extension TextRange {
   /// Creates a range from `Int` offsets; negative bounds produce an invalid inverted range.
-  public init(start: Int, end: Int) {
-    if start < 0 || end < 0 { self.init(start: .max, end: 0) } else {
-      self.init(start: UInt64(start), end: UInt64(end))
-    }
-  }
+  public init(start: Int, end: Int) { if start < 0 || end < 0 { self.init(start: .max, end: 0) } else { self.init(start: UInt64(start), end: UInt64(end)) } }
   /// Resolves UTF-16 offsets into `String` indices in `text`.
-  public func utf16Range(in text: String) -> Range<String.Index>? {
-    indexRange(in: text.utf16, of: text)
-  }
+  public func utf16Range(in text: String) -> Range<String.Index>? { indexRange(in: text.utf16, of: text) }
   /// Resolves UTF-8 offsets into `String` indices in `text`.
-  public func utf8Range(in text: String) -> Range<String.Index>? {
-    indexRange(in: text.utf8, of: text)
-  }
-  private func indexRange<View: Collection>(in view: View, of text: String) -> Range<String.Index>?
-  where View.Index == String.Index {
-    guard start <= end, end <= UInt64(view.count),
-      let lowerOffset = Int(exactly: start), let upperOffset = Int(exactly: end) else { return nil }
-    let lower = view.index(view.startIndex, offsetBy: lowerOffset)
-    let upper = view.index(view.startIndex, offsetBy: upperOffset)
-    guard let low = lower.samePosition(in: text), let high = upper.samePosition(in: text) else {
-      return nil
-    }
+  public func utf8Range(in text: String) -> Range<String.Index>? { indexRange(in: text.utf8, of: text) }
+  private func indexRange<View: Collection>(in view: View, of text: String) -> Range<String.Index>? where View.Index == String.Index {
+    guard start <= end, end <= UInt64(view.count), let lowerOffset = Int(exactly: start), let upperOffset = Int(exactly: end),
+      let low = view.index(view.startIndex, offsetBy: lowerOffset).samePosition(in: text),
+      let high = view.index(view.startIndex, offsetBy: upperOffset).samePosition(in: text) else { return nil }
     return low..<high
   }
 }
 nonisolated extension ContentMatch: @retroactive Identifiable {
   /// Stable identifier combining path, line, and column.
   public var id: String { "\(path):\(line):\(column)" }
-}
-nonisolated extension ContentMatch {
   /// Match range within `text` in UTF-16 code units.
   public var match: TextRange { get { matchUtf16 } set { matchUtf16 = newValue } }
   /// Creates a match with a UTF-16 offset range.
-  public init(path: String, line: UInt64, column: UInt64, text: String, match: TextRange) {
-    self.init(
-      path: path, line: line, column: column, text: text, matchUtf16: match, matchUtf8: match)
-  }
+  public init(path: String, line: UInt64, column: UInt64, text: String, match: TextRange) { self.init(path: path, line: line, column: column, text: text, matchUtf16: match, matchUtf8: match) }
 }
 nonisolated extension ContentSearchFile: @retroactive Identifiable {
   /// Stable identifier matching ``path``.
@@ -187,13 +144,9 @@ nonisolated extension ContentSearchFile: @retroactive Identifiable {
 }
 nonisolated extension ContentSearchResult {
   /// Creates a result with `warning: nil`.
-  public init(files: [ContentSearchFile], truncated: Bool = false) {
-    self.init(files: files, truncated: truncated, warning: nil)
-  }
+  public init(files: [ContentSearchFile], truncated: Bool = false) { self.init(files: files, truncated: truncated, warning: nil) }
   /// Creates a result with `truncated: false`.
-  public init(files: [ContentSearchFile], warning: String?) {
-    self.init(files: files, truncated: false, warning: warning)
-  }
+  public init(files: [ContentSearchFile], warning: String?) { self.init(files: files, truncated: false, warning: warning) }
   /// Total match count across all files.
   public var matchCount: Int { files.reduce(into: 0) { $0 += $1.matches.count } }
 }
@@ -212,20 +165,14 @@ nonisolated extension WorkspaceEntryKind {
 nonisolated extension WorkspaceEntry: @retroactive Identifiable {
   /// Stable identifier matching ``path``.
   public var id: String { path }
-}
-nonisolated extension WorkspaceEntry {
   /// Creates an entry deriving `name` from `path` when omitted.
-  public init(path: String, name: String? = nil, kind: WorkspaceEntryKind, size: UInt64? = nil,
-    modifiedAt: Date? = nil) {
-    self.init(path: path, name: name ?? WorkspacePaths.name(of: path), kind: kind, size: size,
-      modifiedAt: modifiedAt.map { Int64($0.timeIntervalSince1970) })
+  public init(path: String, name: String? = nil, kind: WorkspaceEntryKind, size: UInt64? = nil, modifiedAt: Date? = nil) {
+    self.init(path: path, name: name ?? WorkspacePaths.name(of: path), kind: kind, size: size, modifiedAt: modifiedAt.map { Int64($0.timeIntervalSince1970) })
   }
 }
 nonisolated extension DirectoryPage {
   /// Creates a final directory page with no next cursor.
-  public init(directory: String, entries: [WorkspaceEntry]) {
-    self.init(directory: directory, entries: entries, nextCursor: nil)
-  }
+  public init(directory: String, entries: [WorkspaceEntry]) { self.init(directory: directory, entries: entries, nextCursor: nil) }
 }
 /// Matches from a file-name search.
 nonisolated public struct PathSearchResult: Hashable, Sendable {
@@ -234,20 +181,11 @@ nonisolated public struct PathSearchResult: Hashable, Sendable {
   /// Whether results were truncated before covering the entire tree.
   public var truncated: Bool
   /// Creates a path search result.
-  public init(entries: [WorkspaceEntry], truncated: Bool = false) {
-    (self.entries, self.truncated) = (entries, truncated)
-  }
+  public init(entries: [WorkspaceEntry], truncated: Bool = false) { (self.entries, self.truncated) = (entries, truncated) }
 }
 nonisolated extension ChangeStatus {
   /// One-letter status badge.
-  public var badge: String {
-    switch self {
-    case .created: "A"
-    case .modified: "M"
-    case .deleted: "D"
-    case .unknown: "?"
-    }
-  }
+  public var badge: String { self == .created ? "A" : self == .modified ? "M" : self == .deleted ? "D" : "?" }
   /// Spoken and tooltip label for the status.
   public var label: String {
     switch self {
@@ -261,32 +199,22 @@ nonisolated extension ChangeStatus {
 nonisolated extension ChangedFile: @retroactive Identifiable {
   /// Stable identifier matching ``path``.
   public var id: String { path }
-}
-nonisolated extension ChangedFile {
   /// Creates a changed file with optional counts and timestamp.
-  public init(
-    path: String, status: ChangeStatus, linesAdded: UInt64? = nil, linesRemoved: UInt64? = nil,
-    modifiedAt: Date? = nil) {
-    self.init(path: path, status: status, size: nil,
-      modifiedAt: modifiedAt.map { Int64($0.timeIntervalSince1970) },
-      linesAdded: linesAdded, linesRemoved: linesRemoved)
+  public init(path: String, status: ChangeStatus, linesAdded: UInt64? = nil, linesRemoved: UInt64? = nil, modifiedAt: Date? = nil) {
+    self.init(path: path, status: status, size: nil, modifiedAt: modifiedAt.map { Int64($0.timeIntervalSince1970) }, linesAdded: linesAdded, linesRemoved: linesRemoved)
   }
 }
 nonisolated extension ChangeTotals {
   /// Creates totals with zero defaults for omitted counts.
-  public init(created: UInt64? = nil, modified: UInt64? = nil, deleted: UInt64? = nil,
-    linesAdded: UInt64? = nil, linesRemoved: UInt64? = nil) {
-    self.init(created: created ?? 0, modified: modified ?? 0, deleted: deleted ?? 0,
-      linesAdded: linesAdded ?? 0, linesRemoved: linesRemoved ?? 0)
+  public init(created: UInt64? = nil, modified: UInt64? = nil, deleted: UInt64? = nil, linesAdded: UInt64? = nil, linesRemoved: UInt64? = nil) {
+    self.init(created: created ?? 0, modified: modified ?? 0, deleted: deleted ?? 0, linesAdded: linesAdded ?? 0, linesRemoved: linesRemoved ?? 0)
   }
   /// Total number of changed files.
   public var files: UInt64 { created + modified + deleted }
 }
 nonisolated extension ChangesList {
   /// Creates a complete list with `hasMore: false`.
-  public init(files: [ChangedFile], totals: ChangeTotals) {
-    self.init(files: files, totals: totals, hasMore: false)
-  }
+  public init(files: [ChangedFile], totals: ChangeTotals) { self.init(files: files, totals: totals, hasMore: false) }
 }
 /// Path display helpers.
 nonisolated public enum WorkspacePaths {
@@ -298,20 +226,14 @@ nonisolated public enum WorkspacePaths {
     return sign
   }
   /// Last path component of `path`.
-  public static func name(of path: String) -> String {
-    path.split(separator: "/").last.map(String.init) ?? ""
-  }
+  public static func name(of path: String) -> String { path.split(separator: "/").last.map(String.init) ?? "" }
   /// Parent directory portion of `path`.
-  public static func directory(of path: String) -> String {
-    guard let slash = path.lastIndex(of: "/") else { return "" }
-    return slash == path.startIndex ? "/" : String(path[..<slash])
-  }
+  public static func directory(of path: String) -> String { path.lastIndex(of: "/").map { $0 == path.startIndex ? "/" : String(path[..<$0]) } ?? "" }
 }
 nonisolated struct MarkdownOutline: Equatable {
   struct Section: Equatable, Identifiable {
-    let id: Int
+    let id, level: Int
     let title: String?
-    let level: Int
     let text: String
   }
   struct Heading: Equatable {
@@ -322,9 +244,7 @@ nonisolated struct MarkdownOutline: Equatable {
   var headings: [Section] { sections.filter { $0.title != nil } }
   init(_ markdown: String) {
     let lines = markdown.components(separatedBy: "\n")
-    var fence: Substring?
-    var starts: [(line: Int, heading: Heading)] = []
-    var references: [String] = []
+    var (fence, starts, references) = (nil as Substring?, [(line: Int, heading: Heading)](), [String]())
     for (index, line) in lines.enumerated() {
       let trimmed = line.drop { $0 == " " }
       if let open = fence {
@@ -336,27 +256,17 @@ nonisolated struct MarkdownOutline: Equatable {
         continue
       }
       guard line.prefix(while: { $0 == " " }).count < 4 else { continue }
-      if let heading = Self.heading(trimmed) {
-        starts.append((index, heading))
-      } else if trimmed.range(of: #"^\[[^\]]+\]:\s*\S"#, options: .regularExpression) != nil {
-        references.append(line)
-      }
+      if let heading = Self.heading(trimmed) { starts.append((index, heading)) } else if trimmed.range(of: #"^\[[^\]]+\]:\s*\S"#, options: .regularExpression) != nil { references.append(line) }
     }
-    let suffix = references.isEmpty ? "" : "\n\n" + references.joined(separator: "\n")
-    var sections: [Section] = []
-    let bounds = starts.map(\.line) + [lines.count]
-    if let first = starts.first?.line, first > 0 {
-      sections.append(Section(
-          id: 0, title: nil, level: 0, text: lines[0..<first].joined(separator: "\n") + suffix))
-    } else if starts.isEmpty {
-      sections.append(Section(id: 0, title: nil, level: 0, text: markdown))
+    let (suffix, bounds) = (references.isEmpty ? "" : "\n\n" + references.joined(separator: "\n"), starts.map(\.line) + [lines.count])
+    var built: [Section] = []
+    if let first = starts.first?.line, first > 0 { built.append(Section(id: 0, level: 0, title: nil, text: lines[0..<first].joined(separator: "\n") + suffix)) } else if starts.isEmpty {
+      built.append(Section(id: 0, level: 0, title: nil, text: markdown))
     }
     for (offset, start) in starts.enumerated() {
-      sections.append(Section(
-          id: sections.count, title: start.heading.title, level: start.heading.level,
-          text: lines[start.line..<bounds[offset + 1]].joined(separator: "\n") + suffix))
+      built.append(Section(id: built.count, level: start.heading.level, title: start.heading.title, text: lines[start.line..<bounds[offset + 1]].joined(separator: "\n") + suffix))
     }
-    self.sections = sections
+    sections = built
   }
   static func heading(_ line: Substring) -> Heading? {
     let marks = line.prefix { $0 == "#" }.count
@@ -364,20 +274,14 @@ nonisolated struct MarkdownOutline: Equatable {
     let rest = line.dropFirst(marks)
     guard rest.isEmpty || rest.first == " " || rest.first == "\t" else { return nil }
     var title = rest.trimmingCharacters(in: .whitespaces)
-    if let closing = title.range(of: #"\s#+$"#, options: .regularExpression) {
-      title.removeSubrange(closing)
-    } else if title.allSatisfy({ $0 == "#" }) { title = "" }
+    if let closing = title.range(of: #"\s#+$"#, options: .regularExpression) { title.removeSubrange(closing) } else if title.allSatisfy({ $0 == "#" }) { title = "" }
     let plain = plainText(title)
     return plain.isEmpty ? nil : Heading(title: plain, level: marks)
   }
   static func plainText(_ text: String) -> String {
-    var plain = text.replacingOccurrences(
-      of: #"!?\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
-    plain = plain.replacingOccurrences(
-      of: #"\[([^\]]*)\]\[[^\]]*\]"#, with: "$1", options: .regularExpression)
-    for mark in ["**", "__", "`", "*", "~~"] {
-      plain = plain.replacingOccurrences(of: mark, with: "")
-    }
+    var plain = text.replacingOccurrences(of: #"!?\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+      .replacingOccurrences(of: #"\[([^\]]*)\]\[[^\]]*\]"#, with: "$1", options: .regularExpression)
+    for mark in ["**", "__", "`", "*", "~~"] { plain = plain.replacingOccurrences(of: mark, with: "") }
     return plain.trimmingCharacters(in: .whitespaces)
   }
 }
@@ -392,20 +296,13 @@ nonisolated public struct WorkspaceMarkdownPreview: Sendable {
     /// Markdown heading level, or zero for continuations.
     public let level: Int
     /// Creates a preview group.
-    public init(id: Int, title: String? = nil, level: Int = 0) {
-      (self.id, self.title, self.level) = (id, title, level)
-    }
+    public init(id: Int, title: String? = nil, level: Int = 0) { (self.id, self.title, self.level) = (id, title, level) }
   }
-  let groups: [Group]
-  let headings: [Group]
+  let groups, headings: [Group]
   /// Renders one visible group.
   public let render: @MainActor @Sendable (Group, NativeViewContext) -> NativeView
   /// Creates a preview from its groups and native renderer.
-  public init(
-    groups: [Group], render: @escaping @MainActor @Sendable (Group, NativeViewContext) -> NativeView
-  ) {
-    (self.groups, self.headings, self.render) = (groups, groups.filter { $0.title != nil }, render)
-  }
+  public init(groups: [Group], render: @escaping @MainActor @Sendable (Group, NativeViewContext) -> NativeView) { (self.groups, self.headings, self.render) = (groups, groups.filter { $0.title != nil }, render) }
 }
 /// Renders Markdown for file previews and rich editing using the host's Markdown view.
 public struct WorkspaceMarkdownRenderer: Equatable {
@@ -416,23 +313,14 @@ public struct WorkspaceMarkdownRenderer: Equatable {
   /// Renders Markdown source.
   public let render: @MainActor (String, NativeViewContext) -> NativeView
   /// Creates a Markdown renderer.
-  public init(
-    id: String, preparePreview: (@Sendable (String) async -> WorkspaceMarkdownPreview?)? = nil,
-    renderMatches: (@MainActor (String, String, NativeViewContext) -> NativeView)? = nil,
-    render: @escaping @MainActor (String, NativeViewContext) -> NativeView) {
-    (self.id, self.preparePreview, self.renderMatches, self.render) = (
-      id, preparePreview, renderMatches, render)
+  public init(id: String, preparePreview: (@Sendable (String) async -> WorkspaceMarkdownPreview?)? = nil, renderMatches: (@MainActor (String, String, NativeViewContext) -> NativeView)? = nil, render: @escaping @MainActor (String, NativeViewContext) -> NativeView) {
+    (self.id, self.preparePreview, self.renderMatches, self.render) = (id, preparePreview, renderMatches, render)
   }
   /// Compares renderers by identity.
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 }
-private enum MarkdownRendererKey: NativeContextKey {
-  static var defaultValue: WorkspaceMarkdownRenderer? { nil }
-}
+private enum MarkdownRendererKey: NativeContextKey { static var defaultValue: WorkspaceMarkdownRenderer? { nil } }
 extension NativeViewContext {
   /// Optional native renderer for Markdown blocks and file previews.
-  public var workspaceMarkdownRenderer: WorkspaceMarkdownRenderer? {
-    get { self[MarkdownRendererKey.self] }
-    set { self[MarkdownRendererKey.self] = newValue }
-  }
+  public var workspaceMarkdownRenderer: WorkspaceMarkdownRenderer? { get { self[MarkdownRendererKey.self] } set { self[MarkdownRendererKey.self] = newValue } }
 }

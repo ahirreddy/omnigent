@@ -101,15 +101,11 @@
     }
     private static func advance(past event: NSEvent) {
       let momentum = event.momentumPhase
-      if momentum.contains(.ended) || momentum.contains(.cancelled) {
-        end()
-      } else if !momentum.isEmpty {
-        stage = .coasting
-      } else if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+      if momentum.contains(.ended) || momentum.contains(.cancelled) { end() }
+      else if !momentum.isEmpty { stage = .coasting }
+      else if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
         stage = .lifted(event.timestamp)
-      } else {
-        stage = .touching
-      }
+      } else { stage = .touching }
     }
     private static func end() { (stage, owner) = (.idle, nil) }
   }
@@ -130,22 +126,16 @@
     /// Yields vertically at edges and claims horizontal gestures when content overflows.
     open func accepts(_ event: NSEvent) -> Bool {
       let (across, down) = (event.scrollingDeltaX, event.scrollingDeltaY)
-      if abs(down) >= abs(across) { return hasRoom(vertically: down) }
       guard let document = documentView else { return false }
-      guard event.phase.isEmpty else {
-        return document.frame.width > contentView.bounds.width + 0.5
+      let (visible, content) = (contentView.bounds, document.frame)
+      if abs(down) >= abs(across) {
+        guard down != 0 else { return false }
+        return ((down > 0) == contentView.isFlipped)
+          ? visible.minY > content.minY + 0.5 : visible.maxY < content.maxY - 0.5
       }
+      if !event.phase.isEmpty { return content.width > visible.width + 0.5 }
       guard across != 0 else { return false }
-      let (visible, content) = (contentView.bounds, document.frame)
-      return across > 0
-        ? visible.minX > content.minX + 0.5 : visible.maxX < content.maxX - 0.5
-    }
-    private func hasRoom(vertically delta: CGFloat) -> Bool {
-      guard let document = documentView, delta != 0 else { return false }
-      let (visible, content) = (contentView.bounds, document.frame)
-      let towardSmallerY = (delta > 0) == contentView.isFlipped
-      return towardSmallerY
-        ? visible.minY > content.minY + 0.5 : visible.maxY < content.maxY - 0.5
+      return across > 0 ? visible.minX > content.minX + 0.5 : visible.maxX < content.maxX - 0.5
     }
   }
 #endif

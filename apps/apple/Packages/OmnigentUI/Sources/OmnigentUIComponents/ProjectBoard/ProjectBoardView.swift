@@ -6,7 +6,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Project board grouping sessions into five live status lanes with drag-and-drop and quick view.
 public struct ProjectBoardView {
   let state: ProjectBoardViewState
@@ -54,16 +53,13 @@ public struct ProjectBoardView {
 final class ProjectBoardPane: NativeLayoutView {
   private(set) var model: ProjectBoardView
   private(set) var context: NativeViewContext
-  let prompts = SessionDialogState()
-  let dragging = NativeValue<String?>.local(nil)
-  let targeted = NativeValue<ProjectBoardLane?>.local(nil)
-  let lanes = ProjectBoardLanes()
+  let (prompts, dragging) = (SessionDialogState(), NativeValue<String?>.local(nil))
+  let (targeted, lanes) = (NativeValue<ProjectBoardLane?>.local(nil), ProjectBoardLanes())
   private let backdrop = ThemeBackdrop(.canvas, in: .init())
   private let (header, overlay) = (ProjectBoardHeader(), NativeSlot())
   private let (panel, status) = (ProjectBoardQuickView(), NativeSlot())
   private let more = ContentAction("Load More Sessions", in: .init()) {}
   private var (panelID, focusedID): (String?, String?) = (nil, nil)
-  private var width = ProjectBoardQuickView.storedWidth()
   var state: ProjectBoardViewState { model.state }
   var actions: ProjectBoardActions { model.actions }
   init(_ source: ProjectBoardView, in environment: NativeViewContext) {
@@ -82,18 +78,12 @@ final class ProjectBoardPane: NativeLayoutView {
         in: self.context, rowInfo: self.model.rowInfo, sessions: self.actions.sessions,
         projects: self.model.projectActions)
     }
-    panel.resize = { [weak self] delta in
-      guard let self else { return }
-      self.width = ProjectBoardQuickView.resizeWidth(
-        self.width, delta: delta, rtl: self.context.isRightToLeft,
-        containerWidth: self.bounds.width)
-      self.requestLayout()
-    }
-    installTraitObserver()
+    panel.bindResize(in: self) { [weak self] in self?.context.isRightToLeft == true }
+    #if os(iOS)
+      onHorizontalSizeClassChange { [weak self] in self?.updateContent() }
+    #endif
     show(source, in: environment)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   func show(_ source: ProjectBoardView, in environment: NativeViewContext) {
     if model.state.project.id != source.state.project.id {
       (overlay.content, panelID, focusedID) = (nil, nil, nil)
@@ -170,10 +160,7 @@ final class ProjectBoardPane: NativeLayoutView {
     header.place(in: heading)
     status.place(in: body)
     guard !lanes.isHidden else { return }
-    let (peek, board) = body.divided(
-      atDistance: panel.isHidden ? 0 : min(width, max(0, body.width - 120)),
-      from: context.isRightToLeft ? .minXEdge : .maxXEdge)
-    if !panel.isHidden { panel.place(in: peek) }
+    let board = panel.placeSplit(in: body, rtl: context.isRightToLeft)
     let size = more.contentSizeThatFits()
     let (footer, main) = board.divided(
       atDistance: more.isHidden ? 0 : size.height + Theme.Spacing.large, from: .maxYEdge)
@@ -188,8 +175,8 @@ final class ProjectBoardPane: NativeLayoutView {
     let panelWidth = min(available.width, NewSessionPage.composerWidth)
     let panelHeight = min(available.height, overlay.contentSizeThatFits(width: panelWidth).height)
     overlay.place(
-      x: available.midX - panelWidth / 2, y: available.maxY - panelHeight,
-      width: panelWidth, height: panelHeight)
+      x: available.midX - panelWidth / 2, y: available.maxY - panelHeight, width: panelWidth,
+      height: panelHeight)
   }
   func target(_ lane: ProjectBoardLane) -> ProjectBoardLaneDrop {
     ProjectBoardLaneDrop(
@@ -243,7 +230,6 @@ final class ProjectBoardPane: NativeLayoutView {
   }
   #if os(macOS)
     var isPaged: Bool { false }
-    private func installTraitObserver() {}
     override var acceptsFirstResponder: Bool { true }
     override func keyDown(with event: NSEvent) {
       if let character = event.charactersIgnoringModifiers?.first, perform(ShortcutKey(character)) {
@@ -255,12 +241,7 @@ final class ProjectBoardPane: NativeLayoutView {
       if !perform(.escape) { super.cancelOperation(sender) }
     }
   #else
-    var isPaged: Bool { traitCollection.horizontalSizeClass == .compact }
-    private func installTraitObserver() {
-      registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (view: Self, _) in
-        view.updateContent()
-      }
-    }
+    var isPaged: Bool { isCompactHorizontalSizeClass }
     override var canBecomeFirstResponder: Bool { true }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
       if let code = presses.first?.key?.keyCode {
@@ -276,8 +257,7 @@ final class ProjectBoardPane: NativeLayoutView {
   #endif
 }
 private final class ProjectBoardHeader: NativeLayoutView {
-  private let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-  private let icon = NativeSlot()
+  private let (row, icon) = (NativeStack(.horizontal, spacing: Theme.Spacing.small), NativeSlot())
   private let title = contentLabel("", font: NativeViewContext().font(.headline), lines: 1)
   private let settings = ContentAction(
     "Project settings", symbol: "slider.horizontal.3", iconOnly: true, in: .init()
@@ -387,25 +367,40 @@ final class ProjectBoardQuickView: NativeLayoutView {
   static let widthKey = "omnigent:project-session-panel-width"
   static let minimum: CGFloat = 360
   var resize: (CGFloat) -> Void = { _ in }
+  var panelWidth = ProjectBoardQuickView.storedWidth()
   let content = NativeSlot()
   private let title = contentLabel("", font: NativeViewContext().font(.headline), lines: 1)
   private let open = ContentAction(
     "Open full session", symbol: "arrow.up.left.and.arrow.down.right", iconOnly: true, in: .init()
   ) {}
   private let close = ContentAction("Close", symbol: "xmark", iconOnly: true, in: .init()) {}
-  private let main = NativeStack()
-  private let grip = NativeLayoutView(frame: .zero)
+  private let (main, grip) = (NativeStack(), NativeLayoutView(frame: .zero))
   private let divider = contentDivider(vertical: true)
   static func storedWidth() -> CGFloat {
     let saved = UserDefaults.standard.double(forKey: widthKey)
     return saved < minimum ? 460 : saved
   }
-  static func resizeWidth(
-    _ current: CGFloat, delta: CGFloat, rtl: Bool, containerWidth: CGFloat
-  ) -> CGFloat {
+  static func resizeWidth(_ current: CGFloat, delta: CGFloat, rtl: Bool, containerWidth: CGFloat)
+    -> CGFloat
+  {
     let next = max(minimum, min(current + (rtl ? delta : -delta), containerWidth - 120))
     UserDefaults.standard.set(next, forKey: widthKey)
     return next
+  }
+  func bindResize(in container: NativeView, rtl: @escaping @MainActor () -> Bool) {
+    resize = { [weak self, weak container] delta in
+      guard let self, let container else { return }
+      panelWidth = Self.resizeWidth(
+        panelWidth, delta: delta, rtl: rtl(), containerWidth: container.bounds.width)
+      container.requestLayout()
+    }
+  }
+  func placeSplit(in rect: CGRect, rtl: Bool) -> CGRect {
+    let (peek, remainder) = rect.divided(
+      atDistance: isHidden ? 0 : min(panelWidth, max(0, rect.width - 120)),
+      from: rtl ? .minXEdge : .maxXEdge)
+    if !isHidden { place(in: peek) }
+    return remainder
   }
   override init(frame frameRect: CGRect) {
     super.init(frame: frameRect)

@@ -7,13 +7,13 @@ use std::fmt;
 pub const MAX_PATH_BYTES: usize = 4096;
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum PathError => "Why a path cannot be sent." {
-        #[error("Use a path inside the workspace, not an absolute path.")] Absolute => "The path starts with `/`.",
-        #[error("Choose an absolute host path.")] HostExpected => "An owner-directed browse location was relative.",
-        #[error("Paths cannot contain `..`.")] Traversal => "The path has a `..` segment.",
-        #[error("The path contains a control character.")] ControlCharacter => "The path contains NUL or another control character.",
-        #[error("The path is too long.")] TooLong => "The path is longer than [`MAX_PATH_BYTES`].",
-        #[error("Choose a file inside the workspace.")] Root => "The root was given where a file or directory below it is required.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum PathError {
+        #[error("Use a path inside the workspace, not an absolute path.")] Absolute,
+        #[error("Choose an absolute host path.")] HostExpected,
+        #[error("Paths cannot contain `..`.")] Traversal,
+        #[error("The path contains a control character.")] ControlCharacter,
+        #[error("The path is too long.")] TooLong,
+        #[error("Choose a file inside the workspace.")] Root,
     }
 }
 
@@ -219,53 +219,31 @@ pub fn absolute_location(root: &str, path: &WorkspacePath) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{eqs, for_cases};
 
     #[test]
     fn normalization_security_and_navigation() {
         use PathError as E;
         let wp = |s: &str| WorkspacePath::parse(s).unwrap();
-        for (raw, exp) in [
-            ("./", ""),
-            ("./src//main.rs", "src/main.rs"),
-            ("src/./util/mod.rs", "src/util/mod.rs"),
-            ("a\\b", "a\\b"),
-            (".gitignore", ".gitignore"),
-            ("....", "...."),
-        ] {
+        for_cases! { (raw, exp) in { ("./", ""); ("./src//main.rs", "src/main.rs"); ("src/./util/mod.rs", "src/util/mod.rs"); ("a\\b", "a\\b"); (".gitignore", ".gitignore"); ("....", "...."); } {
             assert_eq!(wp(raw).as_str(), exp);
-        }
+        }}
         let long = "a".repeat(MAX_PATH_BYTES + 1);
-        for (raw, err) in [
-            ("..", E::Traversal),
-            ("a/../b", E::Traversal),
-            ("/etc/passwd", E::Absolute),
-            ("//share", E::Absolute),
-            ("a\0b", E::ControlCharacter),
-            ("\u{7f}", E::ControlCharacter),
-            (&long, E::TooLong),
-        ] {
+        for_cases! { (raw, err) in { ("..", E::Traversal); ("a/../b", E::Traversal); ("/etc/passwd", E::Absolute); ("//share", E::Absolute); ("a\0b", E::ControlCharacter); ("\u{7f}", E::ControlCharacter); (&long, E::TooLong); } {
             assert_eq!(WorkspacePath::parse(raw), Err(err), "{raw:?}");
-        }
-        assert_eq!(WorkspacePath::parse_file("./"), Err(E::Root));
-        let path = wp("src/util/mod.rs");
-        assert_eq!(
-            (path.name(), path.extension(), path.depth()),
-            ("mod.rs", Some("rs"), 3)
-        );
-        assert_eq!(path.parent().unwrap().as_str(), "src/util");
+        }}
+        let (path, src, sib) = (wp("src/util/mod.rs"), wp("src"), wp("srcx/a"));
         let ancestors = path.ancestors();
-        let anc: Vec<_> = ancestors.iter().map(WorkspacePath::as_str).collect();
-        assert_eq!(anc, ["", "src", "src/util"]);
-        assert_eq!(wp(".gitignore").extension(), None);
-        assert_eq!(wp("a.tar.gz").extension(), Some("gz"));
-        let (src, sib) = (wp("src"), wp("srcx/a"));
-        assert_eq!(src.join("lib.rs").unwrap().as_str(), "src/lib.rs");
-        assert_eq!(src.join("../x"), Err(E::Traversal));
-        assert!(path.is_within(&src) && !sib.is_within(&src));
-        assert_eq!(path.strip_ancestor(&src), Some("util/mod.rs"));
-        assert_eq!(path.strip_ancestor(&path), Some(""));
-        assert_eq!(sib.strip_ancestor(&src), None);
-        assert_eq!(absolute_location("/ws/", &path), "/ws/src/util/mod.rs");
-        assert_eq!(absolute_location("/", &WorkspacePath::root()), "/");
+        eqs! {
+            WorkspacePath::parse_file("./") => Err(E::Root);
+            (path.name(), path.extension(), path.depth()) => ("mod.rs", Some("rs"), 3);
+            path.parent().unwrap().as_str() => "src/util";
+            ancestors.iter().map(WorkspacePath::as_str).collect::<Vec<_>>() => ["", "src", "src/util"];
+            (wp(".gitignore").extension(), wp("a.tar.gz").extension()) => (None, Some("gz"));
+            src.join("lib.rs").unwrap().as_str() => "src/lib.rs"; src.join("../x") => Err(E::Traversal);
+            (path.is_within(&src), sib.is_within(&src)) => (true, false);
+            (path.strip_ancestor(&src), path.strip_ancestor(&path), sib.strip_ancestor(&src)) => (Some("util/mod.rs"), Some(""), None);
+            (absolute_location("/ws/", &path).as_str(), absolute_location("/", &WorkspacePath::root()).as_str()) => ("/ws/src/util/mod.rs", "/");
+        }
     }
 }

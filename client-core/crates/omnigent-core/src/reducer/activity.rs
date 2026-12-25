@@ -24,15 +24,15 @@ use super::reasoning_preview::reasoning_preview;
 use super::state::{
     Activity, ActivityKind, Attachment, AttachmentKind, DetailSection, Row, RowRole,
 };
-use crate::macros::pub_enums;
+use crate::macros::{pub_enums, table};
 
 const MESSAGE_DETAIL_CHARS: usize = 16_000;
 const REFERENCE_CHARS: usize = 2_000;
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ProjectionError => "A persisted item that cannot be shown without inventing meaning." {
-        #[error("message `{item_id}` has unknown role `{role}`")] UnknownRole { item_id: String => "The item.", role: String => "The role as sent.", } => "A message whose role this client does not know.",
-        #[error("session `{session_id}` has unknown status `{status}`")] UnknownStatus { session_id: String => "The session.", status: String => "The status as sent.", } => "A session whose status this client does not know.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum ProjectionError {
+        #[error("message `{item_id}` has unknown role `{role}`")] UnknownRole { item_id: String, role: String },
+        #[error("session `{session_id}` has unknown status `{status}`")] UnknownStatus { session_id: String, status: String },
     }
 }
 
@@ -338,23 +338,13 @@ impl Projector<'_> {
             &headline,
             &error.message,
             Some(status),
-            sections(&[
+            sections(&table! {
                 ("message", "Error", &message, false),
-                (
-                    "cause",
-                    "Cause",
-                    error.cause.as_deref().unwrap_or(""),
-                    false,
-                ),
-                (
-                    "remediation",
-                    "Next step",
-                    error.remediation.as_deref().unwrap_or(""),
-                    true,
-                ),
+                ("cause", "Cause", error.cause.as_deref().unwrap_or(""), false),
+                ("remediation", "Next step", error.remediation.as_deref().unwrap_or(""), true),
                 ("code", "Code", &error.code, true),
                 ("source", "Source", source, false),
-            ]),
+            }),
             Some(format!("Error ({}): {}", error.code, error.message)),
         )
     }
@@ -402,22 +392,12 @@ impl Projector<'_> {
             "Conversation compacted",
             shown,
             None,
-            sections(&[
+            sections(&table! {
                 ("summary", "Summary", &summary, false),
-                (
-                    "model",
-                    "Model",
-                    compaction.model.as_deref().unwrap_or_default(),
-                    false,
-                ),
+                ("model", "Model", compaction.model.as_deref().unwrap_or_default(), false),
                 ("tokens", "Summary tokens", &tokens, false),
-                (
-                    "through",
-                    "Through item",
-                    compaction.last_item_id.as_deref().unwrap_or_default(),
-                    true,
-                ),
-            ]),
+                ("through", "Through item", compaction.last_item_id.as_deref().unwrap_or_default(), true),
+            }),
             None,
         )
     }
@@ -499,15 +479,10 @@ impl Projector<'_> {
             &title,
             &rationale,
             None,
-            sections(&[
+            sections(&table! {
                 ("rationale", "Rationale", &rationale, false),
-                (
-                    "agent",
-                    "Agent",
-                    routing.agent.as_deref().unwrap_or_default(),
-                    false,
-                ),
-            ]),
+                ("agent", "Agent", routing.agent.as_deref().unwrap_or_default(), false),
+            }),
             None,
         )
     }
@@ -556,18 +531,16 @@ impl Projector<'_> {
     fn native_tool(&self, native: &NativeToolItem) -> Row {
         let (title, fallback) = match &native.kind {
             NativeToolKind::WebSearchCall => {
-                let opens_page = native
+                let opens = native
                     .fields
                     .get("action")
                     .and_then(|action| action.get("type"))
                     .and_then(Value::as_str)
                     == Some("open_page");
-                let title = if opens_page {
-                    "Open web page"
-                } else {
-                    "Web search"
-                };
-                (title.to_owned(), "Provider web activity")
+                (
+                    if opens { "Open web page" } else { "Web search" }.to_owned(),
+                    "Provider web activity",
+                )
             }
             NativeToolKind::FileSearchCall => ("File search".to_owned(), "Search session files"),
             NativeToolKind::CodeInterpreterCall => {

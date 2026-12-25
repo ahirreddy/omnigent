@@ -1,17 +1,13 @@
-use super::create::{CreatedSession, FirstMessage, Refusals};
-use super::requests::validate_identifier;
+use super::create::{CreatedSession, FirstMessage, Refusals, validate_project_and_title};
+use super::requests::{validate_identifier, validate_ids};
 use super::sessions::SessionSummary;
 use super::{ClientCore, SessionError, lock};
-use crate::creation::{
-    CreationError, CreationReceipt, CreationSelection, MAX_TITLE_CHARS, SandboxTarget,
-};
+use crate::creation::{CreationError, CreationReceipt, CreationSelection, SandboxTarget};
 use crate::http::HttpTransport;
 use crate::nested_creation::{NestedRequest, nested_creation_body, nested_sandbox_creation_body};
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The source of an Add nested agent composer, read fresh (`GET /v1/sessions/{id}`) for its title, host, folder and branch.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request, [`SessionError::SessionNotFound`] for its `404`, and the read errors.
     pub async fn nested_source(&self, session_id: &str) -> Result<SessionSummary, SessionError> {
         dispatched!(self, {
             let (decoded, epoch) = self.fetch_snapshot(session_id).await?;
@@ -24,8 +20,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Creates a nested agent beside `request.source_id` on `selection`'s host (the source's own sandbox host included), re-validating the capability, the destination policy, readiness and the model against a fresh catalog first.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`]; [`SessionError::Creation`] with [`CreationError::Unavailable`] (nothing sent), [`CreationError::Rejected`] (the server's `400`, `403`, `409`, `415` or `422`) or [`CreationError::Uncertain`]; [`SessionError::Unauthorized`]; the catalog read errors.
     pub async fn create_nested_session(
         &self,
         selection: &CreationSelection,
@@ -33,16 +27,14 @@ impl<T: HttpTransport> ClientCore<T> {
         title: &str,
         first_message: Option<&str>,
     ) -> Result<CreationReceipt, SessionError> {
-        let result = self
-            .create_nested(selection, request, title, first_message)
-            .await;
-        self.dispatch();
-        result
+        dispatch!(
+            self,
+            self.create_nested(selection, request, title, first_message)
+                .await
+        )
     }
 
     /// Creates a nested agent as [`Self::create_nested_session`], then sends `text` to it.
-    /// # Errors
-    /// As [`Self::create_nested_session`].
     pub async fn create_nested_session_and_send(
         &self,
         selection: &CreationSelection,
@@ -66,8 +58,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Creates a nested agent beside `request.source_id` on a new sandbox, as `target` describes, after checking the capability and the destination policy.
-    /// # Errors
-    /// As [`Self::create_nested_session`]; [`CreationError::Unavailable`] for a sandbox the server does not offer.
     pub async fn create_nested_sandbox_session(
         &self,
         selection: &CreationSelection,
@@ -107,8 +97,7 @@ impl<T: HttpTransport> ClientCore<T> {
         title: &str,
         first_message: Option<&str>,
     ) -> Result<CreationReceipt, SessionError> {
-        validate_identifier(&selection.host_id)?;
-        validate_identifier(&selection.agent_id)?;
+        validate_ids(&[&selection.host_id, &selection.agent_id])?;
         let name = checked_title(title, request)?;
         let catalog = self.catalog().await?;
         let source_host = request.source_host_id.as_deref();
@@ -165,19 +154,8 @@ impl<T: HttpTransport> ClientCore<T> {
 }
 
 fn checked_title<'a>(title: &'a str, request: &NestedRequest) -> Result<&'a str, SessionError> {
-    validate_identifier(&request.source_id)?;
-    validate_identifier(&request.client_token)?;
-    if let Some(host) = &request.source_host_id {
-        validate_identifier(host)?;
-    }
-    let name = title.trim();
-    if name.chars().count() > MAX_TITLE_CHARS {
-        return Err(CreationError::Unavailable(
-            "Use a session name of 120 characters or fewer.".into(),
-        )
-        .into());
-    }
-    Ok(name)
+    validate_ids(&[&request.source_id, &request.client_token])?;
+    validate_project_and_title(request.source_host_id.as_deref(), title)
 }
 
 #[cfg(test)]

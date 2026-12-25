@@ -14,10 +14,7 @@ pub const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
 pub const MAX_GRID_DIMENSION: u16 = 2_000;
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct GridSize => "A grid size in character cells." {
-        pub cols: u16 => "Columns.",
-        pub rows: u16 => "Rows.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct GridSize { pub cols: u16, pub rows: u16 }
 }
 
 impl GridSize {
@@ -33,9 +30,15 @@ impl GridSize {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ClientFrame => "One client → server frame." {
-        Input(Vec<u8>) => "Raw input bytes.",
-        Resize(GridSize) => "A grid resize.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ClientFrame { Input(Vec<u8>), Resize(GridSize) }
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum FrameError {
+        #[error("terminal control frame is not JSON: {message}")] NotJson { message: String },
+        #[error("terminal control frame is not an object with a string type")] MissingType,
+        #[error("{frame_type} frame is invalid: {message}")] Invalid { frame_type: &'static str, message: String },
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ServerFrame {
+        Output(Vec<u8>), TmuxReplies { queries: Vec<String> }, ClipboardWrite { data: Vec<u8> },
+        Unknown { frame_type: String, raw: Map<String, Value> },
     }
 }
 
@@ -50,20 +53,6 @@ impl ClientFrame {
                 size.cols, size.rows
             )),
         }
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum FrameError => "Why a server text frame could not be decoded." {
-        #[error("terminal control frame is not JSON: {message}")] NotJson { message: String => "The decoder's message." } => "Not JSON.",
-        #[error("terminal control frame is not an object with a string type")] MissingType => "Not an object with a string `type`.",
-        #[error("{frame_type} frame is invalid: {message}")] Invalid { frame_type: &'static str => "The frame type.", message: String => "What is wrong.", } => "A known frame with a bad payload.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ServerFrame => "One decoded server → client frame." {
-        Output(Vec<u8>) => "Pane output bytes, not necessarily valid UTF-8 or split on character boundaries.",
-        TmuxReplies { queries: Vec<String> => "Query identifiers, for example `da1` or `dsr:6`." } => "The queries tmux answers itself. A renderer that also answers them would reply twice.",
-        ClipboardWrite { data: Vec<u8> => "The decoded clipboard bytes." } => "tmux copied a selection: write these bytes (UTF-8 text) to the local clipboard, subject to the user's consent and recent input on this attach.",
-        Unknown { frame_type: String => "Its `type`.", raw: Map<String, Value> => "The whole frame.", } => "A control frame this client does not know.",
     }
 }
 
@@ -149,71 +138,47 @@ fn decode_clipboard(raw: &Map<String, Value>) -> Result<ServerFrame, FrameError>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{asserts, chk, eqs, for_cases};
     use serde_json::json;
 
     #[test]
     fn grid_client_encode_server_decode_and_rejections() {
         let dec = |v: &Value| ServerFrame::decode(SocketMessage::Text(v.to_string()));
-        assert!(GridSize::new(0, 24).is_none() && GridSize::new(80, 0).is_none());
-        assert!(GridSize::new(MAX_GRID_DIMENSION + 1, 24).is_none());
-        assert!(GridSize::new(MAX_GRID_DIMENSION, MAX_GRID_DIMENSION).is_some());
-        assert_eq!(
-            ClientFrame::Input(b"ls\r".to_vec()).encode(),
-            SocketMessage::Binary(b"ls\r".to_vec())
-        );
         let SocketMessage::Text(rsz) =
             ClientFrame::Resize(GridSize::new(120, 40).unwrap()).encode()
         else {
             panic!("text")
         };
-        assert_eq!(
-            serde_json::from_str::<Value>(&rsz).unwrap(),
-            json!({"type": "resize", "cols": 120, "rows": 40})
-        );
-        assert_eq!(
-            ServerFrame::decode(SocketMessage::Binary(vec![0x1b, b'[', b'H', 0xff])),
-            Ok(ServerFrame::Output(vec![0x1b, b'[', b'H', 0xff]))
-        );
-        assert_eq!(
-            dec(&json!({"type": "tmux-replies", "queries": ["da1", "dsr:6"]})),
-            Ok(ServerFrame::TmuxReplies {
-                queries: vec!["da1".into(), "dsr:6".into()]
-            })
-        );
-        assert_eq!(
-            dec(&json!({"type": "clipboard-write", "encoding": "base64", "data": "aGVsbG8="})),
-            Ok(ServerFrame::ClipboardWrite {
-                data: b"hello".to_vec()
-            })
-        );
-        assert!(
-            matches!(dec(&json!({"type": "future-thing", "x": 1})).unwrap(), ServerFrame::Unknown { ref frame_type, .. } if frame_type == "future-thing")
-        );
         let oversized = "A".repeat(MAX_CLIPBOARD_BYTES.div_ceil(3) * 4 + 4);
-        for v in [
-            json!({"type": "tmux-replies"}),
-            json!({"type": "tmux-replies", "queries": [1]}),
-            json!({"type": "clipboard-write", "encoding": "hex", "data": "00"}),
-            json!({"type": "clipboard-write", "encoding": "base64", "data": 5}),
-            json!({"type": "clipboard-write", "encoding": "base64", "data": "===="}),
-            json!({"type": "clipboard-write", "encoding": "base64", "data": ""}),
-            json!({"type": "clipboard-write", "encoding": "base64", "data": "!!!!"}),
-            json!({"type": "clipboard-write", "encoding": "base64", "data": "/w=="}),
-            json!({"type": "clipboard-write", "encoding": "base64", "data": oversized}),
-            json!({"no": "type"}),
-            json!([1, 2]),
-        ] {
-            assert!(dec(&v).is_err(), "{v}");
-        }
-        assert!(matches!(
-            ServerFrame::decode(SocketMessage::Text("not json".into())),
-            Err(FrameError::NotJson { .. })
-        ));
         let past_limit = STANDARD.encode(vec![b'a'; MAX_CLIPBOARD_BYTES + 1]);
-        assert!(past_limit.len() <= MAX_CLIPBOARD_BYTES.div_ceil(3) * 4);
-        assert!(matches!(
-            dec(&json!({"type": "clipboard-write", "encoding": "base64", "data": past_limit})),
-            Err(FrameError::Invalid { .. })
-        ));
+        asserts! {
+            GridSize::new(0, 24).is_none(); GridSize::new(80, 0).is_none();
+            GridSize::new(MAX_GRID_DIMENSION + 1, 24).is_none();
+            GridSize::new(MAX_GRID_DIMENSION, MAX_GRID_DIMENSION).is_some();
+            past_limit.len() <= MAX_CLIPBOARD_BYTES.div_ceil(3) * 4;
+        }
+        eqs! {
+            ClientFrame::Input(b"ls\r".to_vec()).encode() => SocketMessage::Binary(b"ls\r".to_vec());
+            serde_json::from_str::<Value>(&rsz).unwrap() => json!({"type": "resize", "cols": 120, "rows": 40});
+            ServerFrame::decode(SocketMessage::Binary(vec![0x1b, b'[', b'H', 0xff])) => Ok(ServerFrame::Output(vec![0x1b, b'[', b'H', 0xff]));
+            dec(&json!({"type": "tmux-replies", "queries": ["da1", "dsr:6"]})) => Ok(ServerFrame::TmuxReplies { queries: vec!["da1".into(), "dsr:6".into()] });
+            dec(&json!({"type": "clipboard-write", "encoding": "base64", "data": "aGVsbG8="})) => Ok(ServerFrame::ClipboardWrite { data: b"hello".to_vec() });
+        }
+        for_cases! { v in {
+            json!({"type": "tmux-replies"}); json!({"type": "tmux-replies", "queries": [1]});
+            json!({"type": "clipboard-write", "encoding": "hex", "data": "00"});
+            json!({"type": "clipboard-write", "encoding": "base64", "data": 5});
+            json!({"type": "clipboard-write", "encoding": "base64", "data": "===="});
+            json!({"type": "clipboard-write", "encoding": "base64", "data": ""});
+            json!({"type": "clipboard-write", "encoding": "base64", "data": "!!!!"});
+            json!({"type": "clipboard-write", "encoding": "base64", "data": "/w=="});
+            json!({"type": "clipboard-write", "encoding": "base64", "data": oversized});
+            json!({"no": "type"}); json!([1, 2]);
+        } { assert!(dec(&v).is_err(), "{v}"); }}
+        chk! {
+            dec(&json!({"type": "future-thing", "x": 1})).unwrap() => ServerFrame::Unknown { ref frame_type, .. } if frame_type == "future-thing";
+            ServerFrame::decode(SocketMessage::Text("not json".into())) => Err(FrameError::NotJson { .. });
+            dec(&json!({"type": "clipboard-write", "encoding": "base64", "data": past_limit})) => Err(FrameError::Invalid { .. });
+        }
     }
 }

@@ -13,25 +13,21 @@ nonisolated enum RichBlockKind: Hashable, Sendable {
   case math(display: Bool, size: Double)
   case mermaid(dark: Bool)
 }
-
 nonisolated struct RichBlockRequest: Hashable, Sendable {
   var kind: RichBlockKind
   var source: String
 }
-
 nonisolated struct RenderedRichBlock: Sendable {
   let image: CGImage
   let scale: CGFloat
   let size: CGSize
   let baseline: CGFloat
 }
-
 nonisolated enum RichBlockError: LocalizedError, Equatable {
   case unavailable(String)
   case invalidSource(String)
   case malformedResult
   case loadFailed(String)
-
   var errorDescription: String? {
     switch self {
     case .unavailable(let what): "The \(what) renderer is not part of this build."
@@ -41,13 +37,11 @@ nonisolated enum RichBlockError: LocalizedError, Equatable {
     }
   }
 }
-
 @MainActor
 final class RichBlockRenderer: NSObject, WKNavigationDelegate {
   static let shared = RichBlockRenderer()
   private static let pageWidth: CGFloat = 4096
   private static let maxHeight: CGFloat = 8192
-
   private let resources: Bundle
   private var page: Task<WKWebView, any Error>?
   private var pageLoad: CheckedContinuation<Void, any Error>?
@@ -55,14 +49,11 @@ final class RichBlockRenderer: NSObject, WKNavigationDelegate {
   private var queue: Task<Void, Never>?
   private var inFlight: [RichBlockRequest: Task<RenderedRichBlock, any Error>] = [:]
   private var cache = BoundedCache<RichBlockRequest, RenderedRichBlock>(limit: 160)
-
   init(resources: Bundle = .module) {
     self.resources = resources
     super.init()
   }
-
   func cached(_ request: RichBlockRequest) -> RenderedRichBlock? { cache.cached(request) }
-
   func render(_ request: RichBlockRequest) async throws -> RenderedRichBlock {
     if let hit = cache.cached(request) { return hit }
     if let running = inFlight[request] { return try await running.value }
@@ -76,7 +67,6 @@ final class RichBlockRenderer: NSObject, WKNavigationDelegate {
     let rendered = try await task.value
     return cache.value(for: request) { rendered }
   }
-
   private func draw(_ request: RichBlockRequest) async throws -> RenderedRichBlock {
     let view = try await loadedPage()
     view.frame = CGRect(x: 0, y: 0, width: Self.pageWidth, height: 1024)
@@ -85,7 +75,8 @@ final class RichBlockRenderer: NSObject, WKNavigationDelegate {
     case .math(let display, let size):
       result = try await view.callAsyncJavaScript(
         "return await omnigentRender.math(source, display, size)",
-        arguments: ["source": request.source, "display": display, "size": size], contentWorld: .page)
+        arguments: ["source": request.source, "display": display, "size": size], contentWorld: .page
+      )
     case .mermaid(let dark):
       try await loadMermaid(into: view)
       result = try await view.callAsyncJavaScript(
@@ -107,7 +98,6 @@ final class RichBlockRenderer: NSObject, WKNavigationDelegate {
       image: image, scale: scale, size: size, baseline: fields["baseline"] as? Double ?? size.height
     )
   }
-
   private func loadedPage() async throws -> WKWebView {
     if let page { return try await page.value }
     let task = Task { @MainActor in try await self.makePage() }
@@ -117,7 +107,6 @@ final class RichBlockRenderer: NSObject, WKNavigationDelegate {
       throw error
     }
   }
-
   private func makePage() async throws -> WKWebView {
     guard
       let url = resources.url(
@@ -144,7 +133,6 @@ final class RichBlockRenderer: NSObject, WKNavigationDelegate {
     }
     return view
   }
-
   private func loadMermaid(into view: WKWebView) async throws {
     if let mermaidLoad {
       try await mermaidLoad.value
@@ -166,7 +154,6 @@ final class RichBlockRenderer: NSObject, WKNavigationDelegate {
       throw error
     }
   }
-
   nonisolated static func unpackMermaid(_ packed: Data) throws -> String {
     // swiftlint:disable:next legacy_objc_type
     let script = try (packed as NSData).decompressed(using: .lzma) as Data
@@ -175,7 +162,6 @@ final class RichBlockRenderer: NSObject, WKNavigationDelegate {
     }
     return source
   }
-
   static func cgImage(_ snapshot: NativeImage, points: CGSize) throws -> (CGImage, CGFloat) {
     #if os(macOS)
       guard let image = unsafe snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil)
@@ -185,7 +171,6 @@ final class RichBlockRenderer: NSObject, WKNavigationDelegate {
     #endif
     return (image, CGFloat(image.width) / max(points.width, 1))
   }
-
   func webView(
     _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
     decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
@@ -193,34 +178,27 @@ final class RichBlockRenderer: NSObject, WKNavigationDelegate {
     decisionHandler(
       navigationAction.request.url?.isFileURL == true && pageLoad != nil ? .allow : .cancel)
   }
-
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
     pageLoad?.resume()
     pageLoad = nil
   }
-
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: any Error)
   { failLoad(error) }
-
   func webView(
     _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?,
     withError error: any Error
   ) { failLoad(error) }
-
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     failLoad(RichBlockError.loadFailed("the web content process ended"))
     (page, mermaidLoad) = (nil, nil)
   }
-
   private func failLoad(_ error: any Error) {
     pageLoad?.resume(throwing: RichBlockError.loadFailed(error.localizedDescription))
     pageLoad = nil
   }
 }
-
 struct MathBlockView {
   let tex: String
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let result = RichBlockContent(frame: .zero)
     result.show(
@@ -234,11 +212,9 @@ struct MathBlockView {
     return result
   }
 }
-
 final class RichBlockContent: NativeSlot {
   private var pending: Task<Void, Never>?
   isolated deinit { pending?.cancel() }
-
   func show(
     _ request: RichBlockRequest, in context: NativeViewContext,
     onRender: @escaping @MainActor () -> Void = {},
@@ -264,11 +240,9 @@ final class RichBlockContent: NativeSlot {
     }
   }
 }
-
 private final class EquationView: NativeLayoutView {
   private let equation: NativeView
   private let size: CGSize
-
   init(tex: String, image: RenderedRichBlock?, failure: String?, context: NativeViewContext) {
     if let image {
       #if os(macOS)
@@ -307,7 +281,6 @@ private final class EquationView: NativeLayoutView {
       ]
     #endif
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     CGSize(width: size.width, height: size.height + 2 * Theme.Spacing.small)
   }
@@ -315,7 +288,6 @@ private final class EquationView: NativeLayoutView {
     equation.place(in: rect.insetBy(dx: 0, dy: Theme.Spacing.small))
   }
 }
-
 struct MermaidBlockView {
   struct Presentation {
     let key: String
@@ -325,7 +297,6 @@ struct MermaidBlockView {
   }
   let source: String
   var presentation: Presentation?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let result = RichBlockContent(frame: .zero)
     result.show(
@@ -341,7 +312,6 @@ struct MermaidBlockView {
     return result
   }
 }
-
 private final class DiagramContent: NativeSlot {
   func show(
     _ block: MermaidBlockView, in context: NativeViewContext, diagram: RenderedRichBlock?,
@@ -356,7 +326,8 @@ private final class DiagramContent: NativeSlot {
         content = MacMermaidCard(diagram: diagram, source: block.source, showCode: toggle)
           .makeView(in: context)
       #else
-        content = makeMobileDiagramCard(diagram, source: block.source, context: context, toggle: toggle)
+        content = makeMobileDiagramCard(
+          diagram, source: block.source, context: context, toggle: toggle)
       #endif
       return
     }
@@ -377,13 +348,13 @@ private final class DiagramContent: NativeSlot {
       row.appendSpace()
       row.append(
         ContentAction(
-          "Show Diagram", symbol: "point.3.connected.trianglepath.dotted", in: context, action: toggle
+          "Show Diagram", symbol: "point.3.connected.trianglepath.dotted", in: context,
+          action: toggle
         ))
       stack.append(row)
     }
     content = stack
   }
-
   #if os(iOS)
     private func makeMobileDiagramCard(
       _ diagram: RenderedRichBlock, source: String, context: NativeViewContext,
@@ -427,7 +398,6 @@ private final class DiagramContent: NativeSlot {
     }
   #endif
 }
-
 #if os(macOS)
   struct MacMermaidCard: NativeControlConfiguration {
     typealias Control = Card
@@ -435,7 +405,6 @@ private final class DiagramContent: NativeSlot {
     let diagram: RenderedRichBlock
     let source: String
     let showCode: () -> Void
-
     static func request(for block: MarkdownBlock, style: TranscriptTableTextStyle)
       -> RichBlockRequest?
     {
@@ -445,7 +414,6 @@ private final class DiagramContent: NativeSlot {
       else { return nil }
       return RichBlockRequest(kind: .mermaid(dark: values.colorScheme == .dark), source: source)
     }
-
     static func cachedHeight(
       for block: MarkdownBlock, style: TranscriptTableTextStyle, width: CGFloat
     ) -> CGFloat? {
@@ -456,7 +424,6 @@ private final class DiagramContent: NativeSlot {
       return Card.size(for: diagram.size, width: width, scale: environment.displayScale).height
         .rounded(.up)
     }
-
     static func sourceKey(rowID: String, piece: Int) -> String { "mermaid-\(rowID)-\(piece)" }
     func makeControl(context: Context) -> Card { Card(frame: .zero) }
     func refresh(_ view: Card, context: Context) { view.show(self, in: context.environment) }
@@ -466,7 +433,6 @@ private final class DiagramContent: NativeSlot {
         for: diagram.size, width: proposal.width ?? diagram.size.width + 2 * Theme.Spacing.large,
         scale: context.environment.displayScale, proposedHeight: proposal.height)
     }
-
     final class Card: NativeLayoutView, TranscriptTableBlockSurface {
       var piece = -1
       var offeredWidth: CGFloat = 0
@@ -477,7 +443,6 @@ private final class DiagramContent: NativeSlot {
           Self.size(for: $0.diagram.size, width: offeredWidth, scale: scale).height.rounded(.up)
         } ?? 0
       }
-
       private let header = NativeView(frame: .zero)
       private let divider = NativeRule()
       private let label = NativeLabel(String(localized: "Diagram"), secondary: true, lines: 1)
@@ -491,7 +456,6 @@ private final class DiagramContent: NativeSlot {
       private var scale: CGFloat = 1
       private var rightToLeft = false
       private static let headerHeight = Theme.Control.target + 2 * Theme.Spacing.extraSmall
-
       override init(frame: CGRect) {
         super.init(frame: frame)
         wantsLayer = true
@@ -535,7 +499,6 @@ private final class DiagramContent: NativeSlot {
           addSubview(view)
         }
       }
-
       func show(_ value: MacMermaidCard, in environment: NativeViewContext) {
         if card?.diagram.image !== value.diagram.image {
           closePreview()
@@ -558,7 +521,6 @@ private final class DiagramContent: NativeSlot {
         header.setSurface(background: ThemeColor.hover.resolve(in: environment))
         requestLayout()
       }
-
       static func size(
         for natural: CGSize, width: CGFloat, scale: CGFloat, proposedHeight: CGFloat? = nil
       ) -> CGSize {
@@ -570,7 +532,6 @@ private final class DiagramContent: NativeSlot {
           width: width,
           height: chrome + (proposedHeight.map { min(cap, max(0, $0 - chrome)) } ?? ideal.height))
       }
-
       override func arrange(in rect: CGRect) {
         let (fullWidth, height, border) = (rect.width, Self.headerHeight, 1 / scale)
         header.place(x: 0, y: 0, width: fullWidth, height: height)
@@ -595,27 +556,20 @@ private final class DiagramContent: NativeSlot {
           x: rightToLeft ? fullWidth - edge : pad, y: (height - labelHeight) / 2,
           width: max(0, edge - pad), height: labelHeight)
         preview.place(
-          x: 0, y: height + border, width: fullWidth,
-          height: max(0, rect.height - height - border))
+          x: 0, y: height + border, width: fullWidth, height: max(0, rect.height - height - border))
         picture.place(in: preview.frame.insetBy(dx: Theme.Spacing.large, dy: Theme.Spacing.large))
       }
-
       @objc private func showSource() { card?.showCode() }
       @objc private func showPreview() {
-        guard let image = picture.image, let parent = unsafe window, parent.attachedSheet == nil
-        else { return }
-        let panel = MacChatImagePanel(
+        guard let image = picture.image else { return }
+        sheet = MacChatImagePanel.present(
           image: image, natural: image.size, title: String(localized: "Diagram"), document: nil,
-          owner: parent)
-        sheet = panel
-        parent.beginSheet(panel)
+          from: self)
       }
-
       override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil { closePreview() }
       }
-
       func closePreview() {
         if let sheet { sheet.sheetParent?.endSheet(sheet) }
         sheet = nil

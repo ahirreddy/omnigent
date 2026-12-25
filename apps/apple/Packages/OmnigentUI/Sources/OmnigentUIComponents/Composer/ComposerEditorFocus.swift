@@ -8,11 +8,9 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 enum ComposerEditorCommand: Equatable {
   case dictate(listening: Bool)
   case expand(expanded: Bool)
-
   private var spec:
     (
       id: String, title: String.LocalizationValue, symbol: String, hint: String.LocalizationValue,
@@ -22,9 +20,8 @@ enum ComposerEditorCommand: Equatable {
     switch self {
     case .dictate(let listening):
       (
-        "composer-mic", listening ? "Stop Dictation" : "Dictate",
-        listening ? "mic.fill" : "mic", "Types what you say into the message",
-        "Dictate (Option-Command-V)", AppShortcuts.dictate
+        "composer-mic", listening ? "Stop Dictation" : "Dictate", listening ? "mic.fill" : "mic",
+        "Types what you say into the message", "Dictate (Option-Command-V)", AppShortcuts.dictate
       )
     case .expand(let expanded):
       (
@@ -36,7 +33,6 @@ enum ComposerEditorCommand: Equatable {
       )
     }
   }
-
   var identifier: String { spec.id }
   var title: String.LocalizationValue { spec.title }
   var symbol: String { spec.symbol }
@@ -44,11 +40,9 @@ enum ComposerEditorCommand: Equatable {
   var help: String.LocalizationValue { spec.help }
   var shortcut: AppShortcut { spec.shortcut }
 }
-
 enum SystemDictation {
   @MainActor static func start() -> Bool { ComposerPlatform.startSystemDictation() }
 }
-
 struct ComposerEditorActions {
   enum SendChord {
     case enter, commandEnter
@@ -62,13 +56,11 @@ struct ComposerEditorActions {
   var beforeSend = false
   var spacing = Theme.Spacing.extraSmall
 }
-
 final class ComposerEditorActionViews {
   private let dictate = ComposerEditorButtonView(frame: .zero)
   private let expand = ComposerEditorButtonView(frame: .zero)
   private let chord = NativeLabel(
     "", font: .preferredFont(forTextStyle: .callout), secondary: true, lines: 1)
-
   struct Metrics: Equatable {
     var chord = CGSize.zero
     var dictate = CGSize.zero
@@ -81,17 +73,14 @@ final class ComposerEditorActionViews {
     var height: CGFloat { max(chord.height, dictate.height, expand.height) }
   }
   private(set) var metrics = Metrics()
-
   init(in parent: NativeView) {
     for control in [chord, dictate, expand] as [NativeView] { parent.addSubview(control) }
     chord.configureAccessibility(id: "composer-send-chord", isElement: false)
     chord.hideControlCellAccessibility()
   }
-
   func remove() {
     for control in [chord, dictate, expand] as [NativeView] { control.removeFromSuperview() }
   }
-
   func update(_ controls: ComposerEditorActions, environment: NativeViewContext) {
     if let command = controls.dictate {
       dictate.update(
@@ -115,24 +104,20 @@ final class ComposerEditorActionViews {
       expand: expand.isHidden ? .zero : expand.intrinsicContentSize,
       beforeSend: controls.beforeSend, spacing: controls.spacing)
   }
-
   func placeChord(_ frame: (CGSize, CGFloat) -> CGRect) {
     if metrics.chord.width > 0 { chord.frame = frame(metrics.chord, metrics.spacing) }
   }
-
   func placeButtons(_ frame: (CGSize, CGFloat) -> CGRect) {
     for (button, size) in [(dictate, metrics.dictate), (expand, metrics.expand)] {
       button.frame = size.width == 0 ? .zero : frame(size, metrics.spacing)
     }
   }
 }
-
 struct NativeComposerEditorButton {
   let command: ComposerEditorCommand
   var shortcutOnly = false
   let action: @MainActor () -> Void
 }
-
 final class ComposerEditorButtonView: ContentButton {
   private struct Face: Equatable {
     let command: ComposerEditorCommand
@@ -143,7 +128,6 @@ final class ComposerEditorButtonView: ContentButton {
   }
   private var face: Face?
   private var perform: (@MainActor () -> Void)?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     #if os(macOS)
@@ -157,13 +141,11 @@ final class ComposerEditorButtonView: ContentButton {
     #endif
   }
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
   override var intrinsicContentSize: CGSize {
     if face?.shortcutOnly == true { return .zero }
     let side = max(Theme.Control.target, ceil(face?.fontSize ?? 0) + 2 * Theme.Spacing.extraSmall)
     return CGSize(width: side, height: side)
   }
-
   func update(_ button: NativeComposerEditorButton, environment: NativeViewContext) {
     perform = button.action
     if isEnabled != environment.isEnabled { isEnabled = environment.isEnabled }
@@ -183,7 +165,9 @@ final class ComposerEditorButtonView: ContentButton {
       image =
         next.shortcutOnly
         ? nil : NativeImage.symbol(command.symbol, pointSize: next.fontSize, weight: .medium)
-      (contentTintColor, keyEquivalent) = (.secondaryLabelColor, String(command.shortcut.key.character))
+      (contentTintColor, keyEquivalent) = (
+        .secondaryLabelColor, String(command.shortcut.key.character)
+      )
       var modifiers = NSEvent.ModifierFlags.command
       if command.shortcut.modifiers.contains(.option) { modifiers.insert(.option) }
       if command.shortcut.modifiers.contains(.shift) { modifiers.insert(.shift) }
@@ -209,18 +193,13 @@ final class ComposerEditorButtonView: ContentButton {
     #endif
     if oldSize != intrinsicContentSize { invalidateIntrinsicContentSize() }
   }
-
   @objc private func press() { if isEnabled, !isHidden { perform?() } }
 }
-
 final class ComposerEditorFocus {
   let binding = NativeValue.local(false)
   private var request: Int?
-  private var isShowing = false
-  private var owesFocus = false
-  private var canEdit = false
+  private var (isShowing, owesFocus, canEdit) = (false, false, false)
   private var scheduled: Task<Void, Never>?
-
   private var keyboardIsFree: Bool {
     #if os(macOS)
       OwedFocus.isFree(firstResponder: NSApp.keyWindow?.firstResponder)
@@ -228,7 +207,6 @@ final class ComposerEditorFocus {
       true
     #endif
   }
-
   func update(attached: Bool, editable: Bool, focusRequest: Int, in context: NativeViewContext) {
     canEdit = editable
     let explicit = request != nil && request != focusRequest
@@ -270,7 +248,6 @@ final class ComposerEditorFocus {
     #endif
   }
 }
-
 struct ComposerKeyboard {
   let state: ComposerViewState
   let actions: ComposerActions
@@ -283,18 +260,17 @@ struct ComposerKeyboard {
   @NativeValue var recall: PromptRecall
   @NativeValue var modeHUD: ApprovalModeOption?
   let perform: (ComposerSendIntent) -> Void
-
   func apply(_ item: ComposerCompletions.Item) {
     if item.isFolder { draft = completions.applying(item) } else { attach(item) }
   }
-
   func attach(_ item: ComposerCompletions.Item) {
     if let path = item.mentionPath, let attach = actions.extras.attachMention {
       draft = completions.removingToken()
       attach(path)
-    } else { draft = completions.applying(item) }
+    } else {
+      draft = completions.applying(item)
+    }
   }
-
   func handleReturn(_ modifiers: ShortcutModifiers) -> ShortcutResult {
     if !modifiers.contains(.command), let item = completions.item(at: highlighted) {
       apply(item)
@@ -307,18 +283,21 @@ struct ComposerKeyboard {
         perform(alternative)
       } else if state.isRunning, rules.intent == .queue {
         perform(.queue)
-      } else { return .ignored }
+      } else {
+        return .ignored
+      }
       return .handled
     }
     if modifiers == (state.submitWithCommandReturn ? [.command, .shift] : .command),
       state.isRunning, rules.intent != .send
-    { return alternateWhileRunning() }
+    {
+      return alternateWhileRunning()
+    }
     if modifiers.contains(.shift) || modifiers.contains(.option) { return .ignored }
     if state.submitWithCommandReturn, !modifiers.contains(.command) { return .ignored }
     perform(rules.intent)
     return .handled
   }
-
   private func alternateWhileRunning() -> ShortcutResult {
     let hasDraft = rules.hasContent
     if hasDraft, state.prefersSteer || !state.canSteer {
@@ -339,7 +318,6 @@ struct ComposerKeyboard {
     }
     return .handled
   }
-
   func handleTab(_ modifiers: ShortcutModifiers) -> ShortcutResult {
     if modifiers == .shift {
       guard let modes = state.approvalModes, let next = modes.next,
@@ -358,7 +336,6 @@ struct ComposerKeyboard {
     }
     return .ignored
   }
-
   var claimsEscape: Bool {
     (state.quickAnswer != nil && actions.extras.dismissQuickAnswer != nil)
       || (state.mcpPanel != nil && McpServersPanelState.isRequested(by: draft))
@@ -366,7 +343,6 @@ struct ComposerKeyboard {
       || (state.commandNotice != nil && actions.extras.dismissCommandNotice != nil)
       || (state.isRunning && actions.interrupt != nil && !state.isStopping)
   }
-
   func handleEscape() -> ShortcutResult {
     if state.quickAnswer != nil, let dismiss = actions.extras.dismissQuickAnswer {
       dismiss()
@@ -383,7 +359,6 @@ struct ComposerKeyboard {
     }
     return .handled
   }
-
   func handleArrow(
     _ key: ShortcutKey, modifiers: ShortcutModifiers, atBoundary: Bool,
     editor: ComposerPasteReferences
@@ -393,19 +368,23 @@ struct ComposerKeyboard {
     }
     let isUp = key == .upArrow
     if !completions.items.isEmpty {
-      highlighted = (highlighted + (isUp ? completions.items.count - 1 : 1)) % completions.items.count
+      highlighted =
+        (highlighted + (isUp ? completions.items.count - 1 : 1)) % completions.items.count
       return .handled
     }
-    guard atBoundary, !modifiers.contains(.shift),
-      state.quotes.isEmpty || recall.isBrowsing(draft)
+    guard atBoundary, !modifiers.contains(.shift), state.quotes.isEmpty || recall.isBrowsing(draft)
     else { return .ignored }
     let next: String? =
       if isUp {
         if !rules.hasContent, !recall.isBrowsing(draft),
           let queued = actions.extras.history.takeLastQueued?()
-        { queued } else if let prompts = actions.extras.history.prompts?() {
+        {
+          queued
+        } else if let prompts = actions.extras.history.prompts?() {
           recall.older(draft: draft, prompts: prompts)
-        } else { draft.isEmpty ? actions.extras.recallPrevious?() : nil }
+        } else {
+          draft.isEmpty ? actions.extras.recallPrevious?() : nil
+        }
       } else if let prompts = actions.extras.history.prompts?() {
         recall.newer(draft: draft, prompts: prompts)
       } else { nil }

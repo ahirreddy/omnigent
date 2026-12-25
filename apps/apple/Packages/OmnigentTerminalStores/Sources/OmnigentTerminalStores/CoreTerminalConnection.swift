@@ -22,13 +22,11 @@ public final class CoreTerminalConnection: TerminalConnection {
   public var sessionID: String { attach.sessionID }
   /// The terminal identifier.
   public var terminalID: String { attach.terminalID }
-
   @ObservationIgnored private let attach: TerminalAttach
   @ObservationIgnored private let outputContinuation: AsyncStream<TerminalOutput>.Continuation
   @ObservationIgnored private let stateContinuation:
     AsyncStream<TerminalConnectionState>.Continuation
   @ObservationIgnored private var pump: Task<Void, Never>?
-
   /// Creates a connection consuming `attach`.
   public init(attach: TerminalAttach) {
     self.attach = attach
@@ -43,19 +41,16 @@ public final class CoreTerminalConnection: TerminalConnection {
       }
     }
   }
-
   isolated deinit {
     pump?.cancel()
     outputContinuation.finish()
     stateContinuation.finish()
   }
-
   /// Sends encoded input bytes as one binary frame.
   public func send(_ bytes: [UInt8]) {
     if !bytes.isEmpty { lastInput = .now }
     attach.send(bytes)
   }
-
   /// Reports the renderer's grid size to the server.
   public func resize(_ size: TerminalGridSize) {
     do {
@@ -63,7 +58,6 @@ public final class CoreTerminalConnection: TerminalConnection {
         columns: UInt16(clamping: size.columns), rows: UInt16(clamping: size.rows))
     } catch { note("Could not resize the terminal to \(size): \(error.message)") }
   }
-
   /// Starts attaching to the terminal.
   public func start() { attach.start() }
   /// Detaches from the terminal.
@@ -72,7 +66,6 @@ public final class CoreTerminalConnection: TerminalConnection {
   public func foreground() { attach.foreground() }
   /// Clears accumulated ``notices``.
   public func dismissNotices() { notices = [] }
-
   private func handle(_ event: TerminalAttachEvent) {
     switch event {
     case .state(let core):
@@ -87,12 +80,10 @@ public final class CoreTerminalConnection: TerminalConnection {
     case .notice(let message): note(message)
     }
   }
-
   private func note(_ message: String) {
     notices.append(message)
     if notices.count > 50 { notices.removeFirst(notices.count - 50) }
   }
-
   /// Maps a core attach state into the view's connection state.
   nonisolated public static func state(_ state: TerminalAttachState) -> TerminalConnectionState {
     switch state {

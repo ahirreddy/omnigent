@@ -21,29 +21,21 @@ nonisolated struct MessageTextBuilder {
   var lastBlockIsOpen = false
   var codeIsPlain = false
   var tailStart = 0
-
-  static let codeHeaderHeight = MessageTextMetrics.codeHeaderHeight
-  static let codePadding = MessageTextMetrics.codePadding
   static let codeHeaderControlsWidth =
     MessageTextMetrics.medium + 4.5 * MessageTextMetrics.controlTarget
     + 3 * MessageTextMetrics.small
-  static let quoteBarWidth = MessageTextMetrics.quoteBarWidth
-
   var ramp: TypeRamp { palette.style.ramp }
   init(palette: MessageTextPalette) { self.palette = palette }
-
   struct Context {
     var indent: CGFloat = 0
     var quotes: [MessageQuoteBar] = []
     var color: PlatformColor
   }
-
   struct Marker {
     var text: NSAttributedString
     var start: CGFloat
     var end: CGFloat
   }
-
   struct Paragraph {
     var content: NSAttributedString
     var lineHeight: CGFloat
@@ -60,14 +52,12 @@ nonisolated struct MessageTextBuilder {
     var isPlaceholder = false
     var fitsMath = false
   }
-
   mutating func append(_ blocks: [MarkdownBlock], in context: Context) {
     for (index, block) in blocks.enumerated() {
       pendingGap += ramp.spacing(above: block, after: index > 0 ? blocks[index - 1] : nil)
       append(block, in: context)
     }
   }
-
   mutating func append(_ block: MarkdownBlock, in context: Context) {
     switch block {
     case .paragraph(let text): prose(text, level: nil, in: context)
@@ -77,7 +67,7 @@ nonisolated struct MessageTextBuilder {
       var quoted = context
       lastBlock += 1
       quoted.quotes.append(MessageQuoteBar(id: lastBlock, leading: context.indent))
-      quoted.indent += Self.quoteBarWidth + MessageTextMetrics.medium
+      quoted.indent += MessageTextMetrics.quoteBarWidth + MessageTextMetrics.medium
       quoted.color = palette.secondary
       append(inner, in: quoted)
     case .list(let ordered, let start, let items):
@@ -95,7 +85,6 @@ nonisolated struct MessageTextBuilder {
         in: context)
     }
   }
-
   private mutating func prose(_ text: AttributedString, level: Int?, in context: Context) {
     if level == nil, text.isQuestionReplyQuote {
       let size = ramp.questionQuote
@@ -126,7 +115,6 @@ nonisolated struct MessageTextBuilder {
         content: content, lineHeight: ramp.headingLineHeight(level),
         font: palette.font(size: size, weight: .semibold), indent: context.indent), in: context)
   }
-
   private mutating func rule(in context: Context) {
     lastBlock += 1
     let font = palette.font(size: ramp.body)
@@ -137,7 +125,6 @@ nonisolated struct MessageTextBuilder {
         mark: MessageBlockMark(block: lastBlock, role: .rule, indent: context.indent),
         spacesUnderGlyphs: false, isPlaceholder: true), in: context)
   }
-
   private mutating func lines(
     _ text: String, font: PlatformFont, color: PlatformColor, in context: Context
   ) {
@@ -150,11 +137,9 @@ nonisolated struct MessageTextBuilder {
         in: context)
     }
   }
-
   func space(_ font: PlatformFont) -> NSAttributedString {
     NSAttributedString(string: " ", attributes: [.font: font])
   }
-
   mutating func emit(_ paragraph: Paragraph, in context: Context) {
     let style = NSMutableParagraphStyle()
     let glyphs =
@@ -196,7 +181,6 @@ nonisolated struct MessageTextBuilder {
       output.addAttribute(.messageQuotes, value: MessageQuoteMarks(context.quotes), range: range)
     }
   }
-
   private mutating func takeMarker(
     into content: NSMutableAttributedString, style: NSMutableParagraphStyle,
     for paragraph: Paragraph
@@ -215,12 +199,10 @@ nonisolated struct MessageTextBuilder {
       ] + paragraph.tabs
     return content.length
   }
-
   static func glyphHeight(_ font: PlatformFont, lineHeight: CGFloat, scale: CGFloat) -> CGFloat {
     let scale = max(scale, 1)
     return min(lineHeight, (font.pointSize * scale).rounded() / scale + (-font.descender).rounded())
   }
-
   static func holdsMath(_ content: NSAttributedString) -> Bool {
     var found = false
     unsafe content.enumerateAttribute(
@@ -228,7 +210,6 @@ nonisolated struct MessageTextBuilder {
     ) { value, _, _ in if value != nil { found = true } }
     return found
   }
-
   func inline(
     _ linked: AttributedString, size: CGFloat, weight: PlatformFont.Weight = .regular,
     color: PlatformColor, setsMath: Bool = false
@@ -265,7 +246,6 @@ nonisolated struct MessageTextBuilder {
     }
     return result
   }
-
   private func math(
     _ typeset: RenderedRichBlock, unicode: String, color: PlatformColor,
     attributes: [NSAttributedString.Key: Any]
@@ -285,7 +265,6 @@ nonisolated struct MessageTextBuilder {
     piece.addAttributes(attributes, range: NSRange(location: 0, length: piece.length))
     return piece
   }
-
   mutating func list(ordered: Bool, start: Int, items: [MarkdownListItem], in context: Context) {
     let font = palette.font(size: ramp.body)
     for (index, item) in items.enumerated() {
@@ -306,7 +285,6 @@ nonisolated struct MessageTextBuilder {
       append(item.blocks, in: inner)
     }
   }
-
   private func marker(ordered: Bool, number: Int, task: MarkdownTask, font: PlatformFont)
     -> NSAttributedString
   {
@@ -329,7 +307,6 @@ nonisolated struct MessageTextBuilder {
         .messageAccessibility: MessageAccessibilityMark(ordered ? .number(text) : .bullet),
       ])
   }
-
   private func checkbox(checked: Bool, font: PlatformFont) -> NSAttributedString? {
     guard
       let image = MessageTextPlatform.symbol(
@@ -344,7 +321,6 @@ nonisolated struct MessageTextBuilder {
       width: image.size.width, height: image.size.height)
     return NSAttributedString(attachment: attachment)
   }
-
   mutating func codeBlock(_ code: String, language: String?, in context: Context) {
     lastBlock += 1
     let block = lastBlock
@@ -358,7 +334,8 @@ nonisolated struct MessageTextBuilder {
       Paragraph(
         content: label, lineHeight: glyphs, font: palette.sectionFont,
         indent: context.indent + MessageTextMetrics.medium,
-        tailIndent: -Self.codeHeaderControlsWidth, after: Self.codeHeaderHeight + 1 - glyphs,
+        tailIndent: -Self.codeHeaderControlsWidth,
+        after: MessageTextMetrics.codeHeaderHeight + 1 - glyphs,
         mark: MessageBlockMark(block: block, role: .codeHeader, indent: context.indent),
         lineBreak: .byTruncatingTail, spacesUnderGlyphs: false, isPlaceholder: true), in: context)
     let colored = palette.highlighted(code, language: language, plain: codeIsPlain)
@@ -368,15 +345,15 @@ nonisolated struct MessageTextBuilder {
       emit(
         Paragraph(
           content: colored.attributedSubstring(from: range), lineHeight: ramp.codeLineHeight,
-          font: palette.codeFont, indent: context.indent + Self.codePadding,
-          tailIndent: -Self.codePadding,
-          before: index == 0 ? Self.codePadding : 0, after: isLast ? Self.codePadding : 0,
+          font: palette.codeFont, indent: context.indent + MessageTextMetrics.codePadding,
+          tailIndent: -MessageTextMetrics.codePadding,
+          before: index == 0 ? MessageTextMetrics.codePadding : 0,
+          after: isLast ? MessageTextMetrics.codePadding : 0,
           mark: MessageBlockMark(
             block: block, role: .codeLine(isLast: isLast), indent: context.indent),
           keepsDefaultTabs: true), in: context)
     }
   }
-
   static func lineRanges(in text: String) -> [NSRange] {
     var ranges: [NSRange] = []
     var location = 0
@@ -387,7 +364,6 @@ nonisolated struct MessageTextBuilder {
     }
     return ranges
   }
-
   mutating func table(_ table: MarkdownTable, in context: Context) {
     lastBlock += 1
     let block = lastBlock
@@ -406,7 +382,8 @@ nonisolated struct MessageTextBuilder {
     let header = table.header.map {
       inline($0, size: ramp.body, weight: .semibold, color: context.color)
     }
-    let all = [header] + table.rows.map { $0.map { inline($0, size: ramp.body, color: context.color) } }
+    let all =
+      [header] + table.rows.map { $0.map { inline($0, size: ramp.body, color: context.color) } }
     let columns = MessageTableColumns(
       widths: MessageTableColumns.widths(of: all), alignments: table.alignments,
       indent: context.indent + cellInset)
@@ -431,7 +408,6 @@ nonisolated struct MessageTextBuilder {
           lineBreak: .byClipping), in: context)
     }
   }
-
   mutating func document(_ blocks: [MarkdownBlock]) -> MessageTextDocument {
     for (index, block) in blocks.enumerated() {
       appendTopLevel(
@@ -439,7 +415,6 @@ nonisolated struct MessageTextBuilder {
     }
     return finish()
   }
-
   fileprivate mutating func appendTopLevel(
     _ block: MarkdownBlock, after previous: MarkdownBlock?, isLast: Bool
   ) {
@@ -447,16 +422,16 @@ nonisolated struct MessageTextBuilder {
     if isLast { (tailStart, codeIsPlain) = (output.length, lastBlockIsOpen) }
     append(block, in: Context(color: palette.text))
   }
-
   fileprivate func openDocument(
     _ tail: MarkdownBlock?, after previous: MarkdownBlock?, origin: MessageTextClosedPrefix.Origin
   ) -> MessageTextDocument {
     var draft = self
-    (draft.output, draft.lastBlockIsOpen) = (NSMutableAttributedString(attributedString: output), true)
+    (draft.output, draft.lastBlockIsOpen) = (
+      NSMutableAttributedString(attributedString: output), true
+    )
     if let tail { draft.appendTopLevel(tail, after: previous, isLast: true) }
     return draft.finish(origin: origin)
   }
-
   private func finish(origin: MessageTextClosedPrefix.Origin? = nil) -> MessageTextDocument {
     var preserved = tailStart
     if output.string.hasSuffix("\n") {
@@ -474,14 +449,12 @@ nonisolated struct MessageTextBuilder {
       endsOpen: lastBlockIsOpen, prefixOrigin: origin)
   }
 }
-
 nonisolated extension MessageTextPalette {
   var codeHeaderBaseline: CGFloat {
     let scale = max(style.scale, 1)
     let top = (MessageTextMetrics.codeHeaderHeight - style.ramp.bodyLineHeight) / 2
     return ((top + sectionFont.pointSize) * scale).rounded() / scale
   }
-
   func highlighted(_ code: String, language: String?, plain: Bool) -> NSMutableAttributedString {
     let colored = NSMutableAttributedString(
       string: code, attributes: [.font: codeFont, .foregroundColor: text])
@@ -495,21 +468,18 @@ nonisolated extension MessageTextPalette {
     return colored
   }
 }
-
 nonisolated struct MessageTableColumns {
   static let minimum: CGFloat = 40
   static let maximum: CGFloat = 360
   static let cellInset = MessageTextMetrics.small + MessageTextMetrics.large
   static let spacing = 2 * MessageTextMetrics.large
   static let widest: CGFloat = 600
-
   let tabs: [NSTextTab]
   let leadsWithTab: Bool
   let width: CGFloat
   private let widths: [CGFloat]
   private let alignments: [MarkdownAlignment]
   private let indent: CGFloat
-
   init(widths: [CGFloat], alignments: [MarkdownAlignment], indent: CGFloat) {
     (self.widths, self.alignments, self.indent) = (widths, alignments, indent)
     var tabs: [NSTextTab] = []
@@ -526,7 +496,6 @@ nonisolated struct MessageTableColumns {
     if !leadsWithTab, !tabs.isEmpty { tabs.removeFirst() }
     (self.tabs, width) = (tabs, Self.totalWidth(for: widths))
   }
-
   func tabs(filling lineWidth: CGFloat) -> [NSTextTab] {
     let available = lineWidth - indent - Self.cellInset
     guard available > width else { return tabs }
@@ -534,7 +503,6 @@ nonisolated struct MessageTableColumns {
       widths: Self.fittedWidths(widths, filling: available), alignments: alignments, indent: indent
     ).tabs
   }
-
   static func fittedWidths(_ widths: [CGFloat], filling available: CGFloat) -> [CGFloat] {
     guard !widths.isEmpty, available > totalWidth(for: widths) else { return widths }
     var (remaining, count) = (available - CGFloat(widths.count - 1) * spacing, widths.count)
@@ -545,15 +513,12 @@ nonisolated struct MessageTableColumns {
     }
     return widths.map { max($0, share) }
   }
-
   static func totalWidth(for widths: [CGFloat]) -> CGFloat {
     widths.reduce(0, +) + CGFloat(max(0, widths.count - 1)) * spacing
   }
-
   static func widths(of rows: [[NSAttributedString]]) -> [CGFloat] {
     naturalWidths(of: rows).map { min($0, maximum) }
   }
-
   private static func naturalWidths(of rows: [[NSAttributedString]]) -> [CGFloat] {
     var widths: [CGFloat] = []
     for row in rows {
@@ -568,7 +533,6 @@ nonisolated struct MessageTableColumns {
     }
     return widths
   }
-
   static func fits(
     _ table: MarkdownTable, ramp: TypeRamp, reportWidth: (CGFloat) -> Void = { _ in }
   ) -> Bool {
@@ -586,14 +550,11 @@ nonisolated struct MessageTableColumns {
     return true
   }
 }
-
 nonisolated final class MessageTextStreamBuilder {
   private var prefix: MessageTextBuilder
   private var closed: [MarkdownBlock] = []
   private var origin = MessageTextClosedPrefix.Origin()
-
   init(palette: MessageTextPalette) { prefix = MessageTextBuilder(palette: palette) }
-
   func document(_ blocks: [MarkdownBlock]) -> MessageTextDocument {
     let completed = blocks.dropLast()
     if !completed.starts(with: closed) {
@@ -608,12 +569,10 @@ nonisolated final class MessageTextStreamBuilder {
     return prefix.openDocument(blocks.last, after: closed.last, origin: origin)
   }
 }
-
 nonisolated struct MessageTextClosedPrefix {
   final class Origin: Sendable {}
   let length: Int
   let origin: Origin?
-
   func unchangedLength(
     from oldText: NSAttributedString, to nextText: NSAttributedString, with next: Self,
     upTo storageLength: Int
@@ -638,7 +597,6 @@ nonisolated struct MessageTextClosedPrefix {
     return start
   }
 }
-
 nonisolated extension MessageTextDocument {
   static func unchangedPrefix(
     of old: MessageTextDocument, and next: MessageTextDocument, upTo length: Int

@@ -6,11 +6,9 @@
 nonisolated public enum InputTranslator {
   /// Points scrolled per non-precise wheel tick.
   public static let lineScrollPoints = 40.0
-
   /// Whether a UTF-16 unit from a keyDown inserts text (excluding function/control keys except Return).
   public static func insertsText(_ unit: UInt16) -> Bool {
-    if (0xF700...0xF8FF).contains(unit) { return false }
-    return unit == 0x0D || (unit >= 0x20 && unit != 0x7F)
+    !(0xF700...0xF8FF).contains(unit) && (unit == 0x0D || (unit >= 0x20 && unit != 0x7F))
   }
 }
 
@@ -26,12 +24,10 @@ nonisolated public enum InputTranslator {
         (.option, .alt), (.command, .command), (.numericPad, .isKeyPad),
       ]
       for (flag, bit) in pairs where flags.contains(flag) { result.insert(bit) }
-      if pressedButtons & 1 != 0 { result.insert(.leftMouse) }
-      if pressedButtons & 2 != 0 { result.insert(.rightMouse) }
-      if pressedButtons & 4 != 0 { result.insert(.middleMouse) }
+      for (mask, bit) in [(1, InputModifiers.leftMouse), (2, .rightMouse), (4, .middleMouse)]
+      where pressedButtons & mask != 0 { result.insert(bit) }
       return result
     }
-
     /// Translates `keyDown`, `keyUp`, and `flagsChanged` events into ``NativeKeyInput`` values.
     public static func keyInputs(for event: NSEvent) -> [NativeKeyInput] {
       var flags = modifiers(event.modifierFlags)
@@ -47,11 +43,10 @@ nonisolated public enum InputTranslator {
             character: characters.first ?? 0, unmodifiedCharacter: unmodified.first ?? 0)
         ]
         if isDown, !event.modifierFlags.contains(.command) {
-          for unit in characters where insertsText(unit) {
-            inputs.append(
-              NativeKeyInput(
-                kind: .char, nativeKeyCode: event.keyCode, modifiers: flags, character: unit,
-                unmodifiedCharacter: unmodified.first ?? unit))
+          inputs += characters.filter(insertsText).map {
+            NativeKeyInput(
+              kind: .char, nativeKeyCode: event.keyCode, modifiers: flags, character: $0,
+              unmodifiedCharacter: unmodified.first ?? $0)
           }
         }
         return inputs
@@ -62,11 +57,9 @@ nonisolated public enum InputTranslator {
             kind: event.modifierFlags.contains(flag) ? .rawKeyDown : .keyUp,
             nativeKeyCode: event.keyCode, modifiers: flags)
         ]
-      default:
-        return []
+      default: return []
       }
     }
-
     /// Returns the modifier flag toggled by `keyCode`, if any.
     public static func modifierFlag(forKeyCode keyCode: UInt16) -> NSEvent.ModifierFlags? {
       switch keyCode {
@@ -78,7 +71,6 @@ nonisolated public enum InputTranslator {
       default: nil
       }
     }
-
     /// Translates a mouse or scroll event at `location` into a ``PointerInput``.
     public static func pointerInput(for event: NSEvent, location: CGPoint) -> PointerInput? {
       let flags = modifiers(
@@ -87,8 +79,7 @@ nonisolated public enum InputTranslator {
       switch event.type {
       case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .mouseEntered:
         input.kind = .move
-      case .mouseExited:
-        input.kind = .leave
+      case .mouseExited: input.kind = .leave
       case .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseUp, .rightMouseUp,
         .otherMouseUp:
         input.kind =
@@ -102,16 +93,14 @@ nonisolated public enum InputTranslator {
           }
         input.clickCount = max(1, event.clickCount)
       case .scrollWheel:
-        input.kind = .wheel
         let factor = event.hasPreciseScrollingDeltas ? 1 : lineScrollPoints
-        input.deltaX = event.scrollingDeltaX * factor
-        input.deltaY = event.scrollingDeltaY * factor
-      default:
-        return nil
+        (input.kind, input.deltaX, input.deltaY) = (
+          .wheel, event.scrollingDeltaX * factor, event.scrollingDeltaY * factor
+        )
+      default: return nil
       }
       return input
     }
-
     /// Returns the `pressedMouseButtons` bit implied by a mouse down or drag event.
     public static func impliedButtons(_ event: NSEvent) -> Int {
       switch event.type {

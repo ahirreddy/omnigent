@@ -96,7 +96,41 @@ enum PullRequestPanelSlots {
     extras.commentTools = {
       PublishedCommentControl.view(panel, canEdit: canEdit, thread: nil, id: $0, in: env)
     }
-    if canEdit, panel.offersEnableAutoMerge { extras.autoMerge = autoMergeView(panel, in: env) }
+    if canEdit, panel.offersEnableAutoMerge {
+      let row = NativeSlot(content: nil)
+      if let options = panel.mergeOptions.value, let selected = options.defaultMethod,
+        options.methods.contains(selected), let pullRequest = panel.detail.value?.pullRequest
+      {
+        let rowEnv = env.setting(\.presentationAnchor, row)
+        row.content = contentMenu(
+          "Enable auto-merge…", symbol: nil, iconOnly: false,
+          in: rowEnv.enabled(pullRequest.headSha != nil && !panel.isPullRequestBusy)
+        ) {
+          mergeMethods(options).map { choice in
+            .item(choice.title) {
+              guard let head = pullRequest.headSha, let method = mergeMethod(choice.id) else {
+                return
+              }
+              rowEnv.confirm(
+                "Turn on auto-merge for #\(pullRequest.number)?",
+                message:
+                  "GitHub will merge this revision automatically after the branch’s requirements are met.",
+                accept: choice.title,
+                action: asyncAction {
+                  await panel.enableAutoMerge(method, on: pullRequest.url, head: head)
+                })
+            }
+          }
+        }
+      } else if panel.mergeOptions == .idle {
+        row.attachmentDidChange = asyncAction { [weak row] attached in
+          guard attached else { return }
+          row?.attachmentDidChange = nil
+          await panel.loadMergeOptions()
+        }
+      }
+      extras.autoMerge = row
+    }
     if panel.offersPendingReview || !panel.immediateReviewEvents.isEmpty {
       extras.pendingReview = PendingReviewMenu(panel: panel, canEdit: canEdit).makeView(in: env)
     }
@@ -178,30 +212,22 @@ enum PullRequestPanelSlots {
       options.defaultMethod.map { method in [method] + options.methods.filter { $0 != method } }
       ?? options.methods
     return ordered.map {
-      switch $0 {
-      case .squash: PullRequestChip(id: "squash", title: "Squash and Merge")
-      case .merge: PullRequestChip(id: "merge", title: "Create a Merge Commit")
-      case .rebase: PullRequestChip(id: "rebase", title: "Rebase and Merge")
-      }
+      $0 == .squash
+        ? PullRequestChip(id: "squash", title: "Squash and Merge")
+        : $0 == .merge
+          ? PullRequestChip(id: "merge", title: "Create a Merge Commit")
+          : PullRequestChip(id: "rebase", title: "Rebase and Merge")
     }
   }
   static func mergeMethod(_ id: String) -> MergeMethod? {
-    switch id {
-    case "squash": .squash
-    case "merge": .merge
-    case "rebase": .rebase
-    default: nil
-    }
+    id == "squash" ? .squash : id == "merge" ? .merge : id == "rebase" ? .rebase : nil
   }
   private static func choices<Value>(
     _ load: CreationLoad<Value>, _ map: (Value) -> [PullRequestChip]
   ) -> PullRequestChoices {
-    switch load {
-    case .idle: .idle
-    case .loading: .loading
-    case .failed(let error): .failed(error.message)
-    case .loaded(let value): .loaded(map(value))
-    }
+    if case .idle = load { return .idle }
+    return load.project(
+      loading: .loading, failed: { .failed($0.message) }, loaded: { .loaded(map($0)) })
   }
   private static func discoveryView(
     _ panel: SessionPanelStore, open: @escaping @MainActor (String) -> Void,
@@ -364,10 +390,9 @@ enum PullRequestPanelSlots {
       return line
     }
     if panel.providerHandlesStackMerge, let url = panel.openPullRequest.flatMap(URL.init(string:)) {
-      switch panel.pullRequestStack {
-      case .idle, .loading: return loading("Checking how it merges…")
-      default: return ContentAction("Merge on GitHub", in: context) { context.openURL(url) }
-      }
+      return panel.pullRequestStack.isPending
+        ? loading("Checking how it merges…")
+        : ContentAction("Merge on GitHub", in: context) { context.openURL(url) }
     }
     let env = context.enabled(!panel.isPullRequestBusy)
     switch panel.mergeQueue {
@@ -410,43 +435,6 @@ enum PullRequestPanelSlots {
       }
       return retry("The host couldn’t confirm merge queue membership.", in: env)
     }
-  }
-  private static func autoMergeView(_ panel: SessionPanelStore, in context: NativeViewContext)
-    -> NativeView
-  {
-    let row = NativeSlot(content: nil)
-    guard let options = panel.mergeOptions.value, let selected = options.defaultMethod,
-      options.methods.contains(selected), let pullRequest = panel.detail.value?.pullRequest
-    else {
-      if panel.mergeOptions == .idle {
-        row.attachmentDidChange = asyncAction { [weak row] attached in
-          guard attached else { return }
-          row?.attachmentDidChange = nil
-          await panel.loadMergeOptions()
-        }
-      }
-      return row
-    }
-    let env = context.setting(\.presentationAnchor, row)
-    row.content = contentMenu(
-      "Enable auto-merge…", symbol: nil, iconOnly: false,
-      in: env.enabled(pullRequest.headSha != nil && !panel.isPullRequestBusy)
-    ) {
-      mergeMethods(options).map { choice in
-        .item(choice.title) {
-          guard let head = pullRequest.headSha, let method = mergeMethod(choice.id) else { return }
-          env.confirm(
-            "Turn on auto-merge for #\(pullRequest.number)?",
-            message:
-              "GitHub will merge this revision automatically after the branch’s requirements are met.",
-            accept: choice.title,
-            action: asyncAction {
-              await panel.enableAutoMerge(method, on: pullRequest.url, head: head)
-            })
-        }
-      }
-    }
-    return row
   }
 }
 private final class PullRequestLookup {
@@ -554,11 +542,10 @@ struct PullRequestTabCommands: Equatable {
   ) -> Self {
     let entries = PullRequestStackDiffChoice.allCases.filter { $0 != selected }.map { choice in
       let label =
-        switch choice {
-        case .automatic: "Choose the pull request diff automatically"
-        case .previous: "Show only this pull request’s changes"
-        case .all: "Show all of the pull request’s changes"
-        }
+        choice == .automatic
+        ? "Choose the pull request diff automatically"
+        : choice == .previous
+          ? "Show only this pull request’s changes" : "Show all of the pull request’s changes"
       return PaletteEntry(
         id: "pr-stack-diff-" + choice.rawValue, title: label,
         detail: "Stack · #\(basis.parentNumber)", symbol: "square.stack.3d.up",
@@ -598,10 +585,10 @@ struct PullRequestTabCommands: Equatable {
       guard scope == panel.branchChoiceScope, let menu = Self.branch(panel),
         menu.entries.contains(where: { $0.target == .pullRequestCommand(id) })
       else { return }
-      switch id {
-      case "none": panel.chooseBranchPullRequest(nil)
-      case "again": panel.forgetBranchChoice()
-      default: panel.chooseBranchPullRequest(id)
+      if id == "again" {
+        panel.forgetBranchChoice()
+      } else {
+        panel.chooseBranchPullRequest(id == "none" ? nil : id)
       }
     }
   }

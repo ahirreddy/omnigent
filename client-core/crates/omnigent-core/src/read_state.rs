@@ -7,40 +7,26 @@ use crate::client::sessions::{SessionSummary, SummaryStatus};
 use crate::macros::{pub_enums, pub_structs};
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum SeenReason => "Why a session is being marked seen." {
-        Opened => "The user opened it: reading it clears an explicit unread.",
-        Viewing => "It stays open and focused while it changes, or focus returned to it: an explicit unread stays.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum SeenReason { Opened, Viewing }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)] enum Delivery { Local, Pending, Written, Observed }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ReadMark => "The `PUT /v1/sessions/{id}/read-state` body for one session." {
-        pub session_id: String => "The session.",
-        pub last_seen: i64 => "The new baseline, Unix seconds.",
-        pub unread: bool => "The explicit unread flag to store.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ReadMark { pub session_id: String, pub last_seen: i64, pub unread: bool }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)] struct Pending { last_seen: i64, unread: bool, delivery: Delivery }
+    /// The device's last deliberate change, with its seen baseline and delivery status.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)] pub struct DeviceReadMark { baseline: Option<i64>, pending: Pending }
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)] struct Mute { session: bool, project: bool }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] struct Entry {
+        updated_at: i64, running: bool, server_last_seen: Option<i64>, server_unread: bool,
+        local_mark: Option<i64>, pending: Option<Pending>, first_sight: Option<i64>, mute: Mute,
+        owner: Option<String>, project_id: Option<String>, project_label: Option<String>,
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-enum Delivery {
-    Local,
-    Pending,
-    Written,
-    Observed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct Pending {
-    last_seen: i64,
-    unread: bool,
-    delivery: Delivery,
-}
-
-/// The device's last deliberate change, with its seen baseline and delivery status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct DeviceReadMark {
-    baseline: Option<i64>,
-    pending: Pending,
+    /// The read state of every known session on one connection.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ReadState {
+        sessions: BTreeMap<String, Entry>, restored: BTreeMap<String, DeviceReadMark>,
+        server_tracks_reads: bool, muted_projects: Vec<ProjectSummary>, viewer_id: Option<String>,
+    }
 }
 
 impl DeviceReadMark {
@@ -61,27 +47,6 @@ impl DeviceReadMark {
             }
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Mute {
-    session: bool,
-    project: bool,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Entry {
-    updated_at: i64,
-    running: bool,
-    server_last_seen: Option<i64>,
-    server_unread: bool,
-    local_mark: Option<i64>,
-    pending: Option<Pending>,
-    first_sight: Option<i64>,
-    mute: Mute,
-    owner: Option<String>,
-    project_id: Option<String>,
-    project_label: Option<String>,
 }
 
 impl Entry {
@@ -132,16 +97,6 @@ pub fn reported_unseen(summary: &SessionSummary) -> bool {
             read.last_seen,
         )
     })
-}
-
-/// The read state of every known session on one connection.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ReadState {
-    sessions: BTreeMap<String, Entry>,
-    restored: BTreeMap<String, DeviceReadMark>,
-    server_tracks_reads: bool,
-    muted_projects: Vec<ProjectSummary>,
-    viewer_id: Option<String>,
 }
 
 impl ReadState {

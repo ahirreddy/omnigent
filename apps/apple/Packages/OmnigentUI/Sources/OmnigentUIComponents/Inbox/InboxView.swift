@@ -9,7 +9,6 @@ import OmnigentWorkspaceUI
 #else
   public import UIKit
 #endif
-
 enum InboxNavigationKey { case next, previous, search, primary, open }
 struct InboxFeed: NativeControlConfiguration {
   let groups: [InboxTriage.Group]
@@ -22,8 +21,8 @@ struct InboxFeed: NativeControlConfiguration {
   var focusRequest = 0
   let commandReturnSends: Bool
   var navigate: ((InboxNavigationKey) -> Void)?
-  typealias Coordinator = Void
   typealias Control = InboxFeedList
+  typealias Coordinator = Void
   func makeControl(context: Context) -> InboxFeedList { InboxFeedList(frame: .zero) }
   func refresh(_ view: InboxFeedList, context: Context) {
     view.show(self, environment: context.environment)
@@ -56,20 +55,15 @@ enum InboxItemAction {
     case .approve: if let card = item.decision { actions.respond?(card, .approve) }
     }
   }
-  var symbol: String {
+  private var spec: (symbol: String, swipe: String) {
     switch self {
-    case .approve: "checkmark"
-    case .open: "arrow.up.forward.app"
-    case .markRead: "envelope.open"
+    case .approve: ("checkmark", String(localized: "Approve"))
+    case .open: ("arrow.up.forward.app", String(localized: "Open"))
+    case .markRead: ("envelope.open", String(localized: "Mark read"))
     }
   }
-  var swipeTitle: String {
-    switch self {
-    case .approve: String(localized: "Approve")
-    case .open: String(localized: "Open")
-    case .markRead: String(localized: "Mark read")
-    }
-  }
+  var symbol: String { spec.symbol }
+  var swipeTitle: String { spec.swipe }
   func isAvailable(for item: InboxItem, enabled: Bool) -> Bool {
     enabled && (self != .open || item.reply != .sending)
   }
@@ -206,8 +200,7 @@ nonisolated enum InboxTriage {
 }
 private final class InboxPane: NativeLayoutView {
   private let controller: InboxController
-  private let observation = NativeObservation()
-  private let background = ThemeBackdrop(.canvas, in: .init())
+  private let (observation, background) = (NativeObservation(), ThemeBackdrop(.canvas, in: .init()))
   private let column = NativeStack()
   private let heading = NativeStack(
     spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
@@ -252,8 +245,6 @@ private final class InboxPane: NativeLayoutView {
     needs.identify("inbox-needs-you-count")
     show(source, in: env)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   func show(_ source: InboxView, in env: NativeViewContext) {
     ctx = env.setting(\.presentationAnchor, self)
     background.configure(.canvas, in: ctx)
@@ -390,8 +381,7 @@ public struct InboxView {
     (view as? InboxPane)?.show(self, in: context)
   }
 }
-@Observable
-private final class InboxController {
+@Observable private final class InboxController {
   @ObservationIgnored private(set) var model: InboxView
   @ObservationIgnored private var groups: [InboxTriage.Group] = []
   @ObservationIgnored private(set) var filtered: [InboxItem] = []
@@ -422,9 +412,7 @@ private final class InboxController {
   var shownFilter: InboxFilter { InboxFilter.effective(filter, advisorTab: state.advisorTab) }
   var offered: [InboxFilter] { InboxFilter.offered(advisorTab: state.advisorTab, chosen: filter) }
   func value<Value>(_ path: ReferenceWritableKeyPath<InboxController, Value>) -> NativeValue<Value>
-  {
-    NativeValue({ self[keyPath: path] }, { self[keyPath: path] = $0 })
-  }
+  { NativeValue({ self[keyPath: path] }, { self[keyPath: path] = $0 }) }
   func apply(_ next: InboxView) {
     model = next
     filterGroups()
@@ -448,9 +436,8 @@ private final class InboxController {
     return InboxFeed(
       groups: groups, selection: selection, expanded: expanded, now: state.now, actions: actions,
       paging: InboxFeedPaging(
-        state: state, actions: actions, filter: shownFilter, hasItems: !groups.isEmpty),
-      row: row, focusRequest: listFocusRequest, commandReturnSends: commandReturn.value,
-      navigate: navigate)
+        state: state, actions: actions, filter: shownFilter, hasItems: !groups.isEmpty), row: row,
+      focusRequest: listFocusRequest, commandReturnSends: commandReturn.value, navigate: navigate)
   }
   func navigate(_ key: InboxNavigationKey) {
     let selected = filtered.first { $0.id == selection }
@@ -503,7 +490,7 @@ private final class InboxController {
       },
       isExpanded: NativeValue(
         { [self] in expanded.contains(item.id) },
-        { [self] in if $0 { expanded.insert(item.id) } else { expanded.remove(item.id) } }),
+        { [self] in expanded.setMember(item.id, present: $0) }),
       reply: NativeValue(
         { [self] in replies[item.id, default: ""] }, { [self] in replies[item.id] = $0 }),
       requestedReply: value(\.requestedReply))
@@ -622,12 +609,9 @@ final class InboxFeedList: NativeLayoutView {
   private let list: NativeListView<InboxFeedSection, InboxFeedRow>
   private var feed: InboxFeed?
   private var environment = NativeViewContext()
-  private var items: [String: InboxItem] = [:]
-  private var approvals: [String: DecisionSummary] = [:]
-  private var reviewed: [String: String] = [:]
-  private var style: InboxSummaryStyle?
-  private var colors: [NativeColor] = []
-  private var clock: Timer?
+  private var (items, approvals): ([String: InboxItem], [String: DecisionSummary]) = ([:], [:])
+  private var (reviewed, style): ([String: String], InboxSummaryStyle?) = ([:], nil)
+  private var (colors, clock): ([NativeColor], Timer?) = ([], nil)
   private var pendingFocus = false
   #if os(iOS)
     private var pendingUpdate: (InboxFeed, NativeViewContext)?
@@ -792,8 +776,7 @@ final class InboxFeedList: NativeLayoutView {
       (view as? InboxPagingCell)?.show(feed.paging, environment: environment, width: width)
     }
   }
-  @discardableResult
-  private func performAction(_ option: InboxItemAction, on id: String) -> Bool {
+  @discardableResult private func performAction(_ option: InboxItemAction, on id: String) -> Bool {
     guard let actions = feed?.actions, let item = items[id],
       InboxItemAction.options(for: item, actions: actions).contains(option),
       option.isAvailable(for: item, enabled: true)
@@ -801,9 +784,9 @@ final class InboxFeedList: NativeLayoutView {
     option.perform(on: item, actions: actions)
     return true
   }
-  private func listActions(
-    for row: InboxFeedRow, swipe: Bool, include: (InboxItemAction) -> Bool
-  ) -> [NativeListAction] {
+  private func listActions(for row: InboxFeedRow, swipe: Bool, include: (InboxItemAction) -> Bool)
+    -> [NativeListAction]
+  {
     guard let id = row.itemID, let item = items[id], let actions = feed?.actions else { return [] }
     return InboxItemAction.options(for: item, actions: actions).filter(include).map { option in
       NativeListAction(

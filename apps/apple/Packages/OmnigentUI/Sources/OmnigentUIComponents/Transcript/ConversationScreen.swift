@@ -29,7 +29,6 @@ public struct ConversationScreen {
   fileprivate let terminal: @MainActor (NativeViewContext) -> NativeView
   fileprivate let updateTerminal: @MainActor (NativeView, NativeViewContext) -> Void
   let externalInspectorTab: NativeValue<InspectorTab>?
-
   /// Creates the conversation screen.
   public init(
     state: ConversationViewState, composer: ComposerViewState, draft: ComposerDraft,
@@ -48,18 +47,15 @@ public struct ConversationScreen {
     )
     (self.liveRows, self.terminal, self.updateTerminal) = (liveRows, terminal, updateTerminal)
   }
-
   /// Builds the retained conversation view.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     ConversationBody(self, in: context)
   }
-
   /// Applies the current session to its mounted conversation view.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? ConversationBody)?.apply(self, in: context)
   }
 }
-
 private final class ConversationViewport: NativeSlot {
   var measureWidth: ((CGFloat) -> Void)?
   override func arrange(in rect: CGRect) {
@@ -67,7 +63,6 @@ private final class ConversationViewport: NativeSlot {
     measureWidth?(rect.width)
   }
 }
-
 private final class ConversationBody: NativeSlot {
   private let observation = NativeObservation()
   private var screen: ConversationScreen
@@ -121,12 +116,10 @@ private final class ConversationBody: NativeSlot {
     self.context.presentationAnchor = self
     self.context.applyCLIPalette()
     if context.hostsSessionChrome {
-      chrome = nil
-      content = viewport
+      (chrome, content) = (nil, viewport)
     } else if chrome == nil {
       let host = SessionChromeView(content: viewport, ownsSession: true)
-      chrome = host
-      content = host
+      (chrome, content) = (host, host)
     }
     refresh()
   }
@@ -231,7 +224,6 @@ private final class ConversationBody: NativeSlot {
       composer.content = nil
     }
   }
-
   #if os(macOS)
     private func appendInputViews() {
       column.append(dock)
@@ -263,7 +255,6 @@ private final class ConversationBody: NativeSlot {
       if inputArea.inline { dockValues.layoutWidth = .compact }
     }
   #endif
-
   private func showTerminal(_ showing: Bool, in context: NativeViewContext) {
     terminal.isHidden = !showing
     guard showing && !context.isTabContentHidden else {
@@ -329,7 +320,6 @@ public struct ConversationExtras {
   public var showTasks: (@MainActor () -> Void)?
   /// Split actions for the Terminal view, or `nil` to hide split controls.
   public var terminalSplit: TerminalSplitControls?
-
   /// Creates conversation extras.
   public init(
     sessionActions: SessionListActions = SessionListActions(),
@@ -362,7 +352,6 @@ nonisolated public struct SessionMenuContext: Hashable, Sendable {
   public var parent: CreatingSession?
   /// The session's worktree branch, which Delete offers to remove too.
   public var branch: String?
-
   /// Creates a session menu context.
   public init(
     projects: [SessionProject] = [], projectID: String? = nil, isShared: Bool = false,
@@ -371,7 +360,6 @@ nonisolated public struct SessionMenuContext: Hashable, Sendable {
     (self.projects, self.projectID, self.isShared) = (projects, projectID, isShared)
     (self.createdBy, self.parent, self.branch) = (createdBy, parent, branch)
   }
-
   /// The project the session is filed in.
   public var project: SessionProject? { projects.first { $0.id == projectID } }
 }
@@ -382,11 +370,9 @@ nonisolated public struct CreatingSession: Hashable, Sendable {
   public var id: String
   /// Its title; `nil` when the viewer's list does not have it.
   public var title: String?
-
   /// Creates a creating-session reference.
   public init(id: String, title: String?) { (self.id, self.title) = (id, title) }
 }
-
 extension ConversationScreen {
   /// Creates the conversation screen backed by a draft value binding.
   public init(
@@ -415,7 +401,6 @@ extension ConversationScreen {
     }
   }
 }
-
 extension ConversationScreen {
   /// Creates the screen without a terminal mode.
   public init(
@@ -429,7 +414,6 @@ extension ConversationScreen {
     ) { _ in NativeView(frame: .zero) }
   }
 }
-
 extension ConversationViewState {
   var parentSessionID: String? {
     header.settings?.parentId.flatMap { $0.isEmpty || $0 == header.id ? nil : $0 }
@@ -438,7 +422,6 @@ extension ConversationViewState {
     header.settings?.sideChatSourceId.flatMap { $0.isEmpty || $0 == header.id ? nil : $0 }
   }
 }
-
 extension SessionChrome {
   /// Action to add a nested agent on an unarchived top-level session, or `nil` when disabled.
   public var addNestedAgentCommand: (@MainActor () -> Void)? {
@@ -449,12 +432,10 @@ extension SessionChrome {
     return { add(summary) }
   }
 }
-
 extension SessionViewMode {
   var title: String { self == .chat ? "Chat" : "Terminal" }
   var systemImage: String { self == .chat ? "bubble.left.and.text.bubble.right" : "apple.terminal" }
 }
-
 final class ConversationMemory {
   let draftPresence = DraftPresence()
   let drafts = DecisionDrafts()
@@ -475,7 +456,6 @@ final class ConversationMemory {
     )
   }
 }
-
 struct ConversationRender {
   let screen: ConversationScreen
   let memory: ConversationMemory
@@ -572,8 +552,7 @@ struct ConversationRender {
     }
     if let summary = state.summary, summary.canRename, extras.sessionActions.rename != nil {
       actions.rename = {
-        memory.renameText = summary.title
-        memory.renaming = summary
+        (memory.renameText, memory.renaming) = (summary.title, summary)
         context.sessionRenamePrompt(
           memory.$renaming, text: memory.$renameText, rename: extras.sessionActions.rename)
       }
@@ -616,19 +595,16 @@ struct ConversationRender {
     }
   }
 }
-
 extension NativeViewContext {
   var isShownTabPane: Bool { isActiveTabPane && !isTabContentHidden }
   var publishConversationToolbar: (@MainActor (ConversationToolbarItems?) -> Void)? {
     get { self[ToolbarPublication.self] }
     set { self[ToolbarPublication.self] = newValue }
   }
-
   private enum ToolbarPublication: NativeContextKey {
     static let defaultValue: (@MainActor (ConversationToolbarItems?) -> Void)? = nil
   }
 }
-
 #if os(iOS)
   extension ConversationRender {
     fileprivate func configurePlatformChrome(_ chrome: inout SessionChrome) {
@@ -637,7 +613,6 @@ extension NativeViewContext {
       }
     }
   }
-
   extension NativeViewContext {
     mutating func setComposerLayout(for items: ConversationToolbarItems?) {
       usesPhonePortraitComposer =
@@ -649,7 +624,6 @@ extension NativeViewContext {
       showsApprovalsInSessionToolbar = isActiveTabPane && items?.harnessMenus?.approval != nil
     }
   }
-
   final class MobileConversationInput: NativeLayoutView {
     private let dock: NativeSlot
     private let composer: NativeSlot
@@ -685,7 +659,6 @@ extension NativeViewContext {
   extension ConversationRender {
     fileprivate func configurePlatformChrome(_ chrome: inout SessionChrome) {}
   }
-
   extension NativeViewContext {
     mutating func setComposerLayout(for items: ConversationToolbarItems?) {}
   }

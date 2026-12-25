@@ -7,7 +7,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 struct PermissionChoice: Hashable {
   let response: DecisionResponse
   let label: String
@@ -66,8 +65,8 @@ struct PermissionChoice: Hashable {
     switch mode {
     case .auto:
       Self(
-        response: .approvePlanMode(mode: mode),
-        label: "Approve and use auto mode for this session", systemImage: "bolt")
+        response: .approvePlanMode(mode: mode), label: "Approve and use auto mode for this session",
+        systemImage: "bolt")
     case .acceptEdits:
       Self(
         response: .approvePlanMode(mode: mode),
@@ -370,8 +369,8 @@ func decisionRequesterLine(_ card: DecisionCard, in context: NativeViewContext) 
   guard card.isMirrored else { return NativeSlot() }
   let label = decisionRequesterLabel(for: card)
   if let open = context.conversationActions.openChild ?? context.conversationActions.openSession {
-    return ContentAction(label, in: context) { open(card.targetSessionId) }
-      .named("\(context.decisionIDPrefix)decision-requester-\(card.id)")
+    return ContentAction(label, in: context) { open(card.targetSessionId) }.named(
+      "\(context.decisionIDPrefix)decision-requester-\(card.id)")
   }
   return contentLabel(label, font: context.font(.caption1), color: .secondaryText)
 }
@@ -388,16 +387,16 @@ func decisionBrowserHandoff(
   let (row, idPrefix) = (FlowLayout(spacing: Theme.Spacing.small), context.decisionIDPrefix)
   if let open = context.openDecisionBrowser {
     row.addSubview(
-      ContentAction("Open Browser", in: context) { open.open(card.id) }
-        .named("\(idPrefix)handoff-open-\(card.id)"))
+      ContentAction("Open Browser", in: context) { open.open(card.id) }.named(
+        "\(idPrefix)handoff-open-\(card.id)"))
   }
   let enabled = context.setting(\.isEnabled, context.isEnabled && canRespond)
   row.addSubview(
-    ContentAction("Done", in: enabled) { act(.approve) }
-      .named("\(idPrefix)approval-approve-\(card.id)"))
+    ContentAction("Done", in: enabled) { act(.approve) }.named(
+      "\(idPrefix)approval-approve-\(card.id)"))
   row.addSubview(
-    ContentAction("I Can’t", in: enabled) { act(.decline) }
-      .named("\(idPrefix)approval-decline-\(card.id)"))
+    ContentAction("I Can’t", in: enabled) { act(.decline) }.named(
+      "\(idPrefix)approval-decline-\(card.id)"))
   return row
 }
 /// Lifecycle state for a standalone approval link sheet.
@@ -432,8 +431,8 @@ public struct ApprovalLinkView {
     let row = hRow(Theme.Spacing.small, alignment: .fill, [])
     if let openSession {
       row.append(
-        ContentAction("Open Session", in: ctx, action: openSession)
-          .named("approval-link-open-session"))
+        ContentAction("Open Session", in: ctx, action: openSession).named(
+          "approval-link-open-session"))
     }
     row.appendSpace()
     let close = ContentAction("Done", in: ctx, action: done).named("approval-link-done")
@@ -453,8 +452,8 @@ public struct ApprovalLinkView {
     case .loading: return LoadingCaptionView(title: "Loading elicitation…")
     case .pending(let card, let phase):
       return NativeScrollPane(
-        content: DecisionCardView(card: card, phase: phase, respond: { respond($0) })
-          .makeView(in: ctx))
+        content: DecisionCardView(card: card, phase: phase, respond: { respond($0) }).makeView(
+          in: ctx))
     case .resolved:
       return vCol(
         Theme.Spacing.small,
@@ -483,8 +482,8 @@ public struct ApprovalLinkView {
 struct DecisionFileRows: NativeControlConfiguration {
   let files: [DecisionFileChange]
   let code: MessageCodeFont
-  typealias Coordinator = Void
   typealias Control = DecisionFilesView
+  typealias Coordinator = Void
   func makeControl(context: Context) -> Control { Control(frame: .zero) }
   func refresh(_ view: Control, context: Context) {
     view.update(files, style: DecisionFileStyle(context.environment, code: code))
@@ -515,8 +514,8 @@ struct DecisionFileStyle: Equatable {
       NativeColor.primaryText.resolved(in: environment),
       NativeColor.secondaryText.resolved(in: environment),
       ThemeColor.diffAdded.resolve(in: environment),
-      ThemeColor.diffRemoved.resolve(in: environment),
-      environment.layoutDirection == .rightToLeft, 1 / max(1, environment.displayScale)
+      ThemeColor.diffRemoved.resolve(in: environment), environment.layoutDirection == .rightToLeft,
+      1 / max(1, environment.displayScale)
     )
   }
   func text(_ value: String, font: PlatformFont, color: PlatformColor, truncation: NSLineBreakMode)
@@ -534,21 +533,16 @@ struct DecisionFileStyle: Equatable {
   }
 }
 extension Optional where Wrapped == DecisionFileChange.Kind {
-  var fileSymbol: String {
+  private var spec: (symbol: String, label: String?) {
     switch self {
-    case .create: "doc.badge.plus"
-    case .delete: "trash"
-    case .modify, .write, nil: "doc.text"
+    case .create: ("doc.badge.plus", "new file")
+    case .delete: ("trash", "deleted")
+    case .write: ("doc.text", "rewritten")
+    case .modify, nil: ("doc.text", nil)
     }
   }
-  var fileLabel: String? {
-    switch self {
-    case .create: "new file"
-    case .delete: "deleted"
-    case .write: "rewritten"
-    case .modify, nil: nil
-    }
-  }
+  var fileSymbol: String { spec.symbol }
+  var fileLabel: String? { spec.label }
 }
 final class DecisionFilesView: NativeLayoutView {
   private var (rows, files): ([DecisionFileRow], [DecisionFileChange]) = ([], [])
@@ -645,8 +639,7 @@ final class DecisionFileRow: NativeLayoutView {
     init(width: CGFloat, content: Content, divides: Bool) {
       self.width = width
       let (inset, gap) = (Theme.Spacing.medium, Theme.Spacing.small)
-      let top = gap + (divides ? content.style.pixel : 0)
-      let trailing = max(inset, width - inset)
+      let (top, trailing) = (gap + (divides ? content.style.pixel : 0), max(inset, width - inset))
       let leading = min(trailing, inset + content.symbolSize + gap)
       func frame(_ offset: CGFloat, _ top: CGFloat, _ size: CGSize) -> CGRect {
         CGRect(
@@ -793,8 +786,9 @@ nonisolated enum ToolInputPreview {
       body = body[body.index(after: open)...]
       if body.last == ")" { body = body.dropLast() }
     }
-    guard body.first == "{" || body.first == "[", let data = String(body).data(using: .utf8)
-    else { return nil }
+    guard body.first == "{" || body.first == "[", let data = String(body).data(using: .utf8) else {
+      return nil
+    }
     return try? JSONSerialization.jsonObject(with: data)
   }
   private static func diffTexts(in value: Any, path: String?) -> [String] {
@@ -837,9 +831,7 @@ nonisolated enum ToolInputPreview {
 func decisionPreviewBlock(_ text: String, in ctx: NativeViewContext) -> NativeView {
   let (width, layout) = (ctx.layoutWidth, ctx.decisionCodeLayout)
   let foldedLines = width == .compact ? DecisionPayloadSize.compactLines : 12
-  let wraps = layout.wraps(width)
-  let code = DecisionCode.font(width)
-  let host = NativeSlot()
+  let (wraps, code, host) = (layout.wraps(width), DecisionCode.font(width), NativeSlot())
   if let diff = ToolInputPreview.diff(in: text) {
     let expanded = DiffView(diff: diff, codeFont: code, wrapsLines: wraps)
     if layout.isFullScreen { return expanded.makeView(in: ctx) }
@@ -913,11 +905,11 @@ extension DecisionResponse {
     }
   }
 }
-func decisionSubmittedReceipt(
-  card: DecisionCard, phase: DecisionPhase, in ctx: NativeViewContext
-) -> NativeView? {
-  guard case .answered(_, let values) = phase, !values.isEmpty,
-    case .form(let fields) = card.kind, DecisionQuestionTitle.asksQuestions(card)
+func decisionSubmittedReceipt(card: DecisionCard, phase: DecisionPhase, in ctx: NativeViewContext)
+  -> NativeView?
+{
+  guard case .answered(_, let values) = phase, !values.isEmpty, case .form(let fields) = card.kind,
+    DecisionQuestionTitle.asksQuestions(card)
   else { return nil }
   let stack = vCol(
     Theme.Spacing.small, insets: .init(Theme.Spacing.medium),
@@ -967,13 +959,12 @@ struct SubmittedAnswerText {
     return flow
   }
 }
-func decisionAnsweredLine(
-  card: DecisionCard, phase: DecisionPhase, in ctx: NativeViewContext
-) -> NativeView {
+func decisionAnsweredLine(card: DecisionCard, phase: DecisionPhase, in ctx: NativeViewContext)
+  -> NativeView
+{
   let stack = vCol(
     Theme.Spacing.small,
-    insets: .init(horizontal: Theme.Spacing.card, vertical: Theme.Spacing.medium),
-    [])
+    insets: .init(horizontal: Theme.Spacing.card, vertical: Theme.Spacing.medium), [])
   stack.backdrop = ThemeBackdrop(.card(), in: ctx, radius: Theme.Radius.large)
   let row = hRow(
     Theme.Spacing.small, alignment: .center,

@@ -29,18 +29,9 @@ pub fn build_extension_document(
     let bootstrap = format!(
         "(()=>{{const d=(s)=>new TextDecoder().decode(Uint8Array.from(atob(s),c=>c.charCodeAt(0)));globalThis.__OMNIGENT_EXTENSION__={serialized};const style=document.createElement('style');style.textContent=d('{encoded_styles}');document.head.append(style);const script=document.createElement('script');script.nonce='{nonce}';script.textContent=d('{encoded_script}');document.body.append(script)}})();"
     );
-    let csp = [
-        "default-src 'none'".to_owned(),
-        format!("script-src 'nonce-{nonce}'"),
-        "style-src 'unsafe-inline'".to_owned(),
-        "connect-src 'none'".to_owned(),
-        "img-src data: blob:".to_owned(),
-        "font-src data:".to_owned(),
-        "form-action 'none'".to_owned(),
-        "base-uri 'none'".to_owned(),
-        "webrtc 'none'".to_owned(),
-    ]
-    .join("; ");
+    let csp = format!(
+        "default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'none'; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'; webrtc 'none'"
+    );
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head><body><div id=\"root\"></div><script nonce=\"{nonce}\">{bootstrap}</script></body></html>"
     )
@@ -58,13 +49,8 @@ pub fn build_host_page(document: &str, title: &str, nonce: &str) -> String {
 }
 
 fn escape_attribute(text: &str) -> String {
-    text.chars()
-        .map(|character| match character {
-            '&' => "&amp;".to_owned(),
-            '"' => "&quot;".to_owned(),
-            '<' => "&lt;".to_owned(),
-            '>' => "&gt;".to_owned(),
-            other => other.to_string(),
-        })
-        .collect()
+    text.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }

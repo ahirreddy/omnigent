@@ -1,5 +1,5 @@
 //! Read immutable comparison listings and their file sides from the authorized session host.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use serde_json::{Value, json};
@@ -13,27 +13,18 @@ use crate::workspace::{
 };
 
 pub_structs! {
-    #[derive(Clone, Debug, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceComparisonCapabilities"))] pub struct ComparisonCapabilities => "Which comparisons and suggestions the session host serves." {
-        pub branch_point: bool => "The host can list and read comparisons.",
-        pub revisions: bool => "The host understands explicit base and head revisions.",
-        pub suggestions: RevisionSources => "Sources offered by the host's revision picker.",
+    #[derive(Clone, Debug, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceComparisonCapabilities"))] pub struct ComparisonCapabilities => "Comparison and suggestion capabilities served by the host." {
+        pub branch_point: bool, pub revisions: bool, pub suggestions: RevisionSources,
     }
-    #[derive(Clone, Debug, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceRevisionSources"))] pub struct RevisionSources => "Optional sources of Git revision names." {
-        pub refs: bool => "Suggestions can include branches and tags.",
-        pub commits: bool => "Suggestions can include individual commits.",
+    #[derive(Clone, Debug, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceRevisionSources"))] pub struct RevisionSources => "Sources of Git revision suggestions." {
+        pub refs: bool, pub commits: bool,
     }
-    #[derive(Clone, Debug, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceRevisionSuggestion"))] pub struct RevisionSuggestion => "A branch, tag or commit offered to the native revision picker." {
-        pub revision: String => "Text to send to the host when selected.",
-        pub subject: String => "Commit subject; empty for a ref.",
+    #[derive(Clone, Debug, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceRevisionSuggestion"))] pub struct RevisionSuggestion => "Branch, tag, or commit suggestion." {
+        pub revision: String, pub subject: String,
     }
     #[derive(Debug)] pub struct ComparisonSnapshot => "The host's immutable listing." {
-        epoch: u64,
-        session: String,
-        base: String,
-        head: String,
-        pub title: String => "Human-readable base and head, as resolved by the host.",
-        pub working_copy: bool => "Whether deleted files are gone from the current working copy.",
-        pub changes: ChangesList => "File list and counts in the ordinary workspace presentation.",
+        epoch: u64, session: String, base: String, head: String,
+        pub title: String, pub working_copy: bool, pub changes: ChangesList,
         files: BTreeMap<String, ComparedFile>,
     }
 }
@@ -238,8 +229,6 @@ impl ComparisonSnapshot {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Methods this user's session is authorized to use.
-    /// # Errors
-    /// Returns the host, access, connection or decoding error.
     pub async fn comparison_capabilities(
         &self,
         session: &str,
@@ -255,22 +244,7 @@ impl<T: HttpTransport> ClientCore<T> {
         {
             return Ok(ComparisonCapabilities::default());
         }
-        let value = match self
-            .workspace_unary_read(session, "GetCapabilities", &json!({}))
-            .await
-        {
-            Err(SessionError::HttpStatus { status: 404 | 501 }) => {
-                return Ok(ComparisonCapabilities::default());
-            }
-            other => other?,
-        };
-        let names: BTreeSet<String> = serde_json::from_value(
-            value
-                .get("capabilities")
-                .cloned()
-                .unwrap_or_else(|| json!([])),
-        )
-        .map_err(|e| malformed(e.to_string()))?;
+        let names = self.workspace_capabilities(session, None).await?;
         let branch_point = ["ListWorkingCopyChanges", "ReadBaseFile", "ReadFile"]
             .iter()
             .all(|n| names.contains(*n));
@@ -288,8 +262,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// A comparison at the default branch point, or an explicitly chosen base and head.
-    /// # Errors
-    /// Returns a validation error, the host's reason it cannot compare, or a transport error.
     pub async fn workspace_comparison(
         &self,
         session: &str,
@@ -321,8 +293,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Branches, tags and optionally commits available from this session's host.
-    /// # Errors
-    /// Returns the host, connection or response error.
     pub async fn comparison_suggestions(
         &self,
         session: &str,
@@ -363,8 +333,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The before/after text from the exact snapshot, never from an unrelated session diff.
-    /// # Errors
-    /// Returns the file's refusal or a connection, decoding or host error.
     pub async fn comparison_file(
         &self,
         session: &str,
@@ -384,31 +352,22 @@ impl<T: HttpTransport> ClientCore<T> {
         if let Some(message) = &f.refusal {
             return Err(refused(message));
         }
-        let blob =
-            |commit: &str, object: &str| json!({"path":raw_path, "commit":commit, "object":object});
+        let read_base = |commit: &str, object: &str| {
+            let body = json!({"path": raw_path, "commit": commit, "object": object});
+            async move {
+                self.workspace_text_stream(session, "ReadBaseFile", &body)
+                    .await
+            }
+        };
         let before = if f.base_object.is_empty() {
             None
         } else {
-            Some(
-                self.workspace_text_stream(
-                    session,
-                    "ReadBaseFile",
-                    &blob(&snapshot.base, &f.base_object),
-                )
-                .await?,
-            )
+            Some(read_base(&snapshot.base, &f.base_object).await?)
         };
         let after = if f.deleted {
             None
         } else if !snapshot.working_copy {
-            Some(
-                self.workspace_text_stream(
-                    session,
-                    "ReadBaseFile",
-                    &blob(&snapshot.head, &f.head_object),
-                )
-                .await?,
-            )
+            Some(read_base(&snapshot.head, &f.head_object).await?)
         } else if f.symlink {
             let value = self
                 .workspace_unary_read(session, "ReadLinkText", &json!({"path":raw_path}))

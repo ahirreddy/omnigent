@@ -13,10 +13,8 @@ import OmnigentPlatform
 #else
   import UIKit
   typealias MobileToolDetailSection = TranscriptToolDetailSection
-  typealias MobileReasoningFold = TranscriptReasoningFold
   typealias ToolCodePanel = MobileBoundedCodeBlock.Panel
 #endif
-
 struct TranscriptToolDetailStyle {
   let values: NativeViewContext
   let wrap: NativeValue<Bool>
@@ -30,7 +28,6 @@ struct TranscriptToolDetailStyle {
     self.init(style.environment.values ?? NativeViewContext(), wrap: style.codeWrapBinding)
   }
 }
-
 final class TranscriptToolDetails: TranscriptFlippedView {
   fileprivate enum Key: Hashable {
     case patch
@@ -65,9 +62,8 @@ final class TranscriptToolDetails: TranscriptFlippedView {
     fileprivate var fileCards: (any TranscriptTableAccessorySurface)?
   #else
     fileprivate var files: [Attachment] = []
-    fileprivate var fileCards: TranscriptCollectionFileCards?
+    fileprivate var fileCards: TranscriptFileCards?
   #endif
-
   init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures) {
     (textStyle, self.disclosures) = (style, disclosures)
     super.init(frame: .zero)
@@ -149,11 +145,7 @@ final class TranscriptToolDetails: TranscriptFlippedView {
         visit: { key, item in
           section(for: .raw(result: key.result, id: key.id)).show(item, style: style)
         },
-        missing: {
-          add(
-            .missing, nil, .notice(String(localized: "No output recorded."), caption: true),
-            style: style)
-        })
+        missing: { section(for: .missing).showMissingNotice(style: style) })
     } else {
       add(.input, String(localized: "Input"), .grid(fields), style: style)
       if let output {
@@ -219,7 +211,6 @@ final class TranscriptToolDetails: TranscriptFlippedView {
     idealHeight = ceil(top + inset)
   }
 }
-
 final class TranscriptToolDetailSection: TranscriptFlippedView {
   nonisolated enum ID: Hashable {
     case part(String, occurrence: Int)
@@ -281,6 +272,11 @@ final class TranscriptToolDetailSection: TranscriptFlippedView {
         copy: nil, id: nil, style: style)
     }
   }
+  fileprivate func showMissingNotice(style: TranscriptToolDetailStyle) {
+    show(
+      title: nil, value: .notice(String(localized: "No output recorded."), caption: true),
+      copy: nil, id: nil, style: style)
+  }
   fileprivate func show(
     title: String?, value content: TranscriptToolDetailValue.Content, copy: String?, id: String?,
     style: TranscriptToolDetailStyle
@@ -328,7 +324,6 @@ final class TranscriptToolDetailSection: TranscriptFlippedView {
     return top + height
   }
 }
-
 final class TranscriptToolRawSections: TranscriptFlippedView {
   private enum Key: Hashable {
     case part(result: Bool, id: TranscriptToolDetailSection.ID)
@@ -365,11 +360,7 @@ final class TranscriptToolRawSections: TranscriptFlippedView {
     }
     build(
       { key, item in section(.part(result: key.result, id: key.id)).show(item, style: style) },
-      {
-        section(.missing).show(
-          title: nil, value: .notice(String(localized: "No output recorded."), caption: true),
-          copy: nil, id: nil, style: style)
-      })
+      { section(.missing).showMissingNotice(style: style) })
     let retained = Set(next)
     for key in order where !retained.contains(key) {
       sections.removeValue(forKey: key)?.removeFromSuperview()
@@ -388,7 +379,6 @@ final class TranscriptToolRawSections: TranscriptFlippedView {
     return top
   }
 }
-
 final class TranscriptToolDetailValue: TranscriptFlippedView {
   enum Content: Equatable {
     case text(String)
@@ -456,7 +446,6 @@ final class TranscriptToolDetailValue: TranscriptFlippedView {
     return height
   }
 }
-
 private final class TranscriptToolFieldGrid: TranscriptFlippedView {
   fileprivate struct Row {
     let key = NativeLabel("", secondary: true)
@@ -520,7 +509,6 @@ private final class TranscriptToolFieldGrid: TranscriptFlippedView {
     return top
   }
 }
-
 final class TranscriptReasoningFold: TranscriptFlippedView {
   fileprivate let style: TranscriptNativeTextStyle
   private let showsLeadingRule: Bool
@@ -546,7 +534,6 @@ final class TranscriptReasoningFold: TranscriptFlippedView {
   #if os(macOS)
     fileprivate var prose: MacWorkedProse?
   #endif
-
   init(
     style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures,
     showsLeadingRule: Bool = false
@@ -698,7 +685,6 @@ final class TranscriptReasoningFold: TranscriptFlippedView {
     return headerHeight
   }
 }
-
 #if os(macOS)
   extension TranscriptToolDetailStyle {
     func showCode(_ code: String, language: String?, maxLines: Int, in panel: ToolCodePanel) {
@@ -715,7 +701,6 @@ final class TranscriptReasoningFold: TranscriptFlippedView {
       )
     }
   }
-
   extension TranscriptToolDetails {
     fileprivate func configurePicker() { picker.controlSize = .small }
     fileprivate func syncAttachments(for next: ToolEntry) {
@@ -752,21 +737,18 @@ final class TranscriptReasoningFold: TranscriptFlippedView {
       return gap + cards.idealSize.height
     }
   }
-
   extension TranscriptToolDetailSection { fileprivate func updateSectionAccessibility() {} }
   extension TranscriptToolDetailValue {
     fileprivate static func assignText(_ value: String, to view: NativeSelectableText) {
       view.text = value
     }
   }
-
   extension TranscriptToolFieldGrid {
     fileprivate func updateGridAccessibility(_ fields: [ToolField]) {}
     fileprivate static func maxKeyWidth(for width: CGFloat, gap: CGFloat) -> CGFloat {
       max(0, (width - gap) / 2)
     }
   }
-
   extension TranscriptReasoningFold {
     fileprivate func renderDetail(
       open: Bool, source: String?, streaming: Bool, origin: CGPoint, width: CGFloat
@@ -817,7 +799,6 @@ final class TranscriptReasoningFold: TranscriptFlippedView {
           isOpen: values.markdownBlockIsOpen, codeFont: text.code), style: text)
     }
   }
-
   extension TranscriptNativeTextStyle {
     func showCode(
       _ source: String, language: String?, maxLines: Int, in panel: MobileBoundedCodeBlock.Panel
@@ -826,7 +807,6 @@ final class TranscriptReasoningFold: TranscriptFlippedView {
         source, language: language, maxLines: maxLines, in: panel)
     }
   }
-
   extension TranscriptToolDetails: UIContextMenuInteractionDelegate {
     fileprivate func configurePicker() {}
     fileprivate func syncAttachments(for next: ToolEntry) {
@@ -837,7 +817,7 @@ final class TranscriptReasoningFold: TranscriptFlippedView {
         detachView(&fileCards)
       } else {
         _ = mount(&fileCards) {
-          let cards = TranscriptCollectionFileCards()
+          let cards = TranscriptFileCards()
           cards.sizeChanged = { [weak self] in
             guard let self else { return }
             place(width: lastWidth)
@@ -874,7 +854,6 @@ final class TranscriptReasoningFold: TranscriptFlippedView {
       return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in menu }
     }
   }
-
   extension TranscriptToolDetailSection {
     func show(_ item: Item, style: TranscriptCollectionTextStyle) {
       show(item, style: TranscriptToolDetailStyle(style: style))
@@ -884,7 +863,6 @@ final class TranscriptReasoningFold: TranscriptFlippedView {
       { $0 }
     }
   }
-
   extension TranscriptToolDetailValue {
     fileprivate static func assignText(_ value: String, to view: NativeSelectableText) {
       guard view.textView.text != value else { return }
@@ -895,7 +873,6 @@ final class TranscriptReasoningFold: TranscriptFlippedView {
       }
     }
   }
-
   extension TranscriptToolFieldGrid {
     fileprivate func updateGridAccessibility(_ fields: [ToolField]) {
       accessibilityElements = fields.flatMap { field -> [UIView] in
@@ -906,7 +883,6 @@ final class TranscriptReasoningFold: TranscriptFlippedView {
       floor(max(1, width - gap) * 0.45)
     }
   }
-
   extension TranscriptReasoningFold {
     fileprivate func renderDetail(
       open: Bool, source: String?, streaming: Bool, origin: CGPoint, width: CGFloat

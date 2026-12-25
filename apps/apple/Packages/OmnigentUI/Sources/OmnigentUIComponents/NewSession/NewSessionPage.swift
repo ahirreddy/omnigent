@@ -7,7 +7,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// New-session start page pairing the mascot hero, composer, and launch options.
 public struct NewSessionPage {
   @NativeValue private var draft: String
@@ -27,10 +26,10 @@ public struct NewSessionPage {
   /// Creates the new-session start page with composer, workspace options, and optional workflow controls.
   public init(
     draft: NativeValue<String>, composer: ComposerViewState, actions: ComposerActions,
-    heading: String? = nil, subtitle: String? = nil,
-    importSessions: (@MainActor () -> Void)? = nil, showsContextDetails: Bool = false,
-    options: NewSessionOptions? = nil, optionActions: NewSessionOptionActions = .init(),
-    isFloating: Bool = false, workflow: NewSessionWorkflowControls? = nil
+    heading: String? = nil, subtitle: String? = nil, importSessions: (@MainActor () -> Void)? = nil,
+    showsContextDetails: Bool = false, options: NewSessionOptions? = nil,
+    optionActions: NewSessionOptionActions = .init(), isFloating: Bool = false,
+    workflow: NewSessionWorkflowControls? = nil
   ) {
     (_draft, self.composer, self.actions, self.heading, self.subtitle) = (
       draft, composer, actions, heading, subtitle
@@ -68,8 +67,7 @@ public struct NewSessionPage {
 }
 private final class StartPage: NativeSlot {
   private let composer: NativeView
-  private let options = NativeSlot()
-  private let hero = StarterHeading(frame: .zero)
+  private let (options, hero) = (NativeSlot(), StarterHeading(frame: .zero))
   private let column: ContentColumn
   private let optionColumn: ContentColumn
   private let editor = NativeStack(.vertical, spacing: Theme.Spacing.small)
@@ -90,8 +88,6 @@ private final class StartPage: NativeSlot {
     super.init(frame: .zero)
     refresh(model, in: context, initial: true)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   private func refreshOptions(_ model: NewSessionPage, in context: NativeViewContext) {
     if let value = model.options {
       let bar = NewSessionOptionsBar(
@@ -373,8 +369,7 @@ private final class SessionCreationDraft {
                 "Where",
                 views: [
                   ObservedContent({ [self] in state.catalog }, { self.destination($0, in: values) })
-                ]
-              ), workspace(in: values),
+                ]), workspace(in: values),
               values.formSection(
                 "Conversation",
                 views: [
@@ -432,8 +427,8 @@ private final class SessionCreationDraft {
         ])
       if actions.reload != nil {
         line.append(
-          ContentAction("Try Again", in: ctx) { self.actions.reload?() }
-            .named("creation-catalog-retry"))
+          ContentAction("Try Again", in: ctx) { self.actions.reload?() }.named(
+            "creation-catalog-retry"))
       }
       return line.named("creation-catalog-error")
     case .loaded(let catalog):
@@ -493,8 +488,7 @@ private final class SessionCreationDraft {
         menu.explain("Choose a folder the host knows")
         return menu
       })
-    let row = NativeStack.spread(
-      field.named("creation-workspace"), [pickerMenu], alignment: .fill)
+    let row = NativeStack.spread(field.named("creation-workspace"), [pickerMenu], alignment: .fill)
     return ctx.formSection(
       "Workspace and Model",
       views: [
@@ -542,8 +536,8 @@ private final class SessionCreationDraft {
       ])
       if let action = actions.acknowledgeUncertain {
         group.append(
-          ContentAction("I Checked Sessions, Allow Another", in: ctx, action: action)
-            .named("creation-acknowledge-uncertain"))
+          ContentAction("I Checked Sessions, Allow Another", in: ctx, action: action).named(
+            "creation-acknowledge-uncertain"))
       }
       return group
     }
@@ -629,9 +623,7 @@ func newSessionProjectMenu(
 }
 #if os(macOS)
   final class NewSessionSurface: NSView {
-    enum Part {
-      case workspace, prompt
-    }
+    enum Part { case workspace, prompt }
     private let part: Part
     private var contrast: ThemeContrast.Key?
     private var (focused, fill, stroke) = (false, NSColor.clear, NSColor.clear)
@@ -644,8 +636,7 @@ func newSessionProjectMenu(
       setAccessibilityElement(false)
       configure(in: context, focused: focused)
     }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     func configure(in context: NativeViewContext, focused: Bool = false) {

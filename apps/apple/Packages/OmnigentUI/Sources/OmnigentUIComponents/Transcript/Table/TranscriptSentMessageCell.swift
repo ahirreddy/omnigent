@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import Observation
 import OmnigentCoreFFI
 import OmnigentPlatform
 
@@ -23,7 +22,7 @@ final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroup
   private var message: OutboundSessionMessage?
   private var recipientName: String?
   private var canOpen = false
-  private var watch = 0
+  private let observer = TranscriptObservation()
   private var styleSerial = -1
   private(set) var memberExpanded = false
   var memberHeight: CGFloat { idealHeight }
@@ -34,7 +33,6 @@ final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroup
   #if os(macOS)
     private var bodyView: MacSentMessageBody?
   #endif
-
   init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures, grouped: Bool = false)
   {
     (self.style, self.disclosures, self.grouped) = (style, disclosures, grouped)
@@ -79,14 +77,12 @@ final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroup
   }
   private func observeDestination(redraw: Bool) {
     guard let message else { return }
-    watch += 1
-    let current = watch
-    let destination = withObservationTracking {
+    let destination = observer.retrack {
       let actions = style.environment.values?.conversationActions
       let name = SessionOrigin.name(actions?.sessionTitle?(message.recipient))
       return (name, name != nil && actions?.openSession != nil)
     } onChange: { [weak self] in
-      MainRunLoop.onMain { if let self, self.watch == current { self.observeDestination(redraw: true) } }
+      self?.observeDestination(redraw: true)
     }
     let changed = recipientName != destination.0 || canOpen != destination.1
     (recipientName, canOpen) = destination
@@ -177,7 +173,6 @@ final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroup
     notifyRowSizeChanged()
   }
 }
-
 private struct TranscriptSentDetails: TranscriptTablePieceContent {
   let id: String
   let message: OutboundSessionMessage
@@ -193,7 +188,6 @@ private struct TranscriptSentDetails: TranscriptTablePieceContent {
     return stack
   }
 }
-
 final class TranscriptSentHeader: TranscriptFlippedView {
   private(set) var duration: NativeLabel?
   private let verb = NativeLabel("", secondary: true, lines: 1)
@@ -308,7 +302,6 @@ final class TranscriptSentHeader: TranscriptFlippedView {
     return top + lineHeight
   }
 }
-
 #if os(macOS)
   extension TranscriptSentMessageCell {
     fileprivate func closeExpandedDetails() {
@@ -342,7 +335,6 @@ final class TranscriptSentHeader: TranscriptFlippedView {
       }
     }
   }
-
   extension TranscriptSentHeader {
     fileprivate static func makeRecipientButton() -> NSButton { makeBorderlessButton() }
     fileprivate static func makeToggleButton() -> NSButton { makeBorderlessButton() }
@@ -362,14 +354,12 @@ final class TranscriptSentHeader: TranscriptFlippedView {
       recipient.setToolTip(canOpen ? name.map { "Open \($0)" } : nil)
     }
   }
-
   extension TranscriptRespondingView: TranscriptTableAccessorySurface {
     var idealSize: CGSize { CGSize(width: offeredWidth, height: lineHeight) }
     func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat) {
       show(width: width, preparing: accessory == .preparing)
     }
   }
-
   final class MacSentMessageBody: TranscriptFlippedView {
     private var warning: NSTextField?
     private var runs: [TranscriptTableTextRun] = []
@@ -474,7 +464,6 @@ final class TranscriptSentHeader: TranscriptFlippedView {
       placeHostedDetails(at: origin, width: width)
     }
   }
-
   extension TranscriptSentHeader {
     fileprivate static func makeRecipientButton() -> UIButton {
       let button = UIButton(type: .system)
@@ -492,7 +481,6 @@ final class TranscriptSentHeader: TranscriptFlippedView {
     }
   }
 #endif
-
 struct TranscriptTurnStatusColumn {
   static let columnWidth: CGFloat = 26
   let glyphX: CGFloat
@@ -509,7 +497,6 @@ struct TranscriptTurnStatusColumn {
     captionWidth = width - column - gap
   }
 }
-
 class TranscriptTurnStatusView: TranscriptNativeCellView {
   enum Content: Equatable {
     case working(String)
@@ -525,7 +512,7 @@ class TranscriptTurnStatusView: TranscriptNativeCellView {
   private var originX: CGFloat = 0
   private var width: CGFloat = 0
   private var serial = -1
-  private var observing = false
+  private let observer = TranscriptObservation()
   init(style: TranscriptNativeTextStyle) {
     self.style = style
     super.init(frame: .zero)
@@ -552,20 +539,10 @@ class TranscriptTurnStatusView: TranscriptNativeCellView {
   }
   private func refreshAppearance() {
     guard let content else { return }
-    let values: NativeViewContext?
-    if isAttachedToWindow && !observing {
-      observing = true
-      values = withObservationTracking {
-        style.environment.values
-      } onChange: { [weak self] in
-        Task { @MainActor in
-          guard let self else { return }
-          self.observing = false
-          if self.isAttachedToWindow { self.refreshLineHeight() }
-        }
-      }
-    } else {
-      values = style.environment.values
+    let values = observer.track(when: isAttachedToWindow) {
+      style.environment.values
+    } onChange: { [weak self] in
+      if let self, isAttachedToWindow { refreshLineHeight() }
     }
     if let values { configure(content, in: values) }
   }
@@ -640,7 +617,6 @@ class TranscriptTurnStatusView: TranscriptNativeCellView {
   func lineHeightChanged() {}
   override func attachmentChanged() { if isAttachedToWindow { refreshLineHeight() } }
 }
-
 final class TranscriptRespondingView: TranscriptTurnStatusView {
   var sizeChanged: (() -> Void)?
   var onToggle: (@MainActor () -> Void)?
@@ -652,7 +628,6 @@ final class TranscriptRespondingView: TranscriptTurnStatusView {
   }
   override func lineHeightChanged() { sizeChanged?() }
 }
-
 final class TranscriptWorkedContent: TranscriptFlippedView {
   enum Step {
     case thought(Row)
@@ -792,7 +767,6 @@ final class TranscriptWorkedContent: TranscriptFlippedView {
   }
   private func childResized() { if !updating { changed?() } }
 }
-
 extension TranscriptTableEnvironment {
   static func styled(_ context: NativeViewContext, disclosures: TranscriptDisclosures)
     -> TranscriptNativeTextStyle
@@ -804,7 +778,6 @@ extension TranscriptTableEnvironment {
     return style
   }
 }
-
 final class TranscriptInlineStep: NativeSlot {
   private let renderer: TranscriptWorkedContent
   private let step: TranscriptWorkedContent.Step
@@ -834,7 +807,6 @@ final class TranscriptInlineStep: NativeSlot {
     super.arrange(in: rect)
   }
 }
-
 final class TranscriptWorkingFooterView: TranscriptTurnStatusView, TranscriptNativeRowProtocol {
   var kind: TranscriptTableCellKind? { .native(.footer) }
   private var working: TranscriptTableFooter.Working?

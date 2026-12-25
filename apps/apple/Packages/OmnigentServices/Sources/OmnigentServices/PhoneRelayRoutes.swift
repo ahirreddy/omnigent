@@ -22,11 +22,7 @@ public final class PhoneRelayRoutes: Sendable {
     var required: Set<String>
     var links: [String: Installation] = [:]
     var traffic: [Target: Traffic] = [:]
-    mutating func revoke(_ origin: String) {
-      for target in traffic.keys where target.matches(origin) {
-        traffic.removeValue(forKey: target)?.cancel()
-      }
-    }
+    mutating func revoke(_ origin: String) { for target in traffic.keys where target.matches(origin) { traffic.removeValue(forKey: target)?.cancel() } }
   }
   private struct Traffic {
     var http: [Bool: PooledSession] = [:]
@@ -49,9 +45,7 @@ public final class PhoneRelayRoutes: Sendable {
   }
   /// Select a route before the core starts discovery or sign-in.
   public func install(_ link: PhoneRelayLink) throws {
-    guard PhoneRelayLink.supportsUpstream(link.serverURL),
-      let origin = PhoneRelayLink.origin(for: link.serverURL)
-    else { throw PhoneRelayLink.LinkError.unsupportedServer }
+    guard PhoneRelayLink.supportsUpstream(link.serverURL), let origin = PhoneRelayLink.origin(for: link.serverURL) else { throw PhoneRelayLink.LinkError.unsupportedServer }
     state.withLock { state in
       if state.required.insert(origin).inserted { persist(state.required) }
       state.revoke(origin)
@@ -65,64 +59,39 @@ public final class PhoneRelayRoutes: Sendable {
   private func dropRoute(for serverURL: URL, forget: Bool) {
     guard let origin = PhoneRelayLink.origin(for: serverURL) else { return }
     state.withLock { state in
-      guard forget ? (state.required.remove(origin) != nil) : state.required.contains(origin)
-      else { return }
+      guard forget ? (state.required.remove(origin) != nil) : state.required.contains(origin) else { return }
       state.links.removeValue(forKey: origin)
       state.revoke(origin)
       if forget { persist(state.required) }
     }
   }
   /// All paired origins, including ones awaiting a scan.
-  public var pairedServerURLs: [URL] {
-    state.withLock { $0.required.sorted().compactMap(URL.init(string:)) }
-  }
+  public var pairedServerURLs: [URL] { state.withLock { $0.required.sorted().compactMap(URL.init(string:)) } }
   /// Whether the phone requires a Mac route for the server.
-  public func isPaired(serverURL: URL) -> Bool {
-    withOrigin(serverURL, default: false) { $0.required.contains($1) }
-  }
+  public func isPaired(serverURL: URL) -> Bool { withOrigin(serverURL, default: false) { $0.required.contains($1) } }
   /// Whether the phone must scan a fresh code before sending requests.
-  public func requiresPairing(serverURL: URL) -> Bool {
-    withOrigin(serverURL, default: false) { $0.required.contains($1) && $0.links[$1] == nil }
-  }
+  public func requiresPairing(serverURL: URL) -> Bool { withOrigin(serverURL, default: false) { $0.required.contains($1) && $0.links[$1] == nil } }
   private func withOrigin<T>(_ url: URL, default fallback: T, _ body: (State, String) -> T) -> T {
-    PhoneRelayLink.origin(for: url).map { origin in state.withLock { body($0, origin) } }
-      ?? fallback
+    PhoneRelayLink.origin(for: url).map { origin in state.withLock { body($0, origin) } } ?? fallback
   }
   /// Admits a paired workspace read or action under the same lock used by Disconnect and Forget.
-  public func workspaceRequest(_ request: PairedWorkspaceRequest, through link: PhoneRelayLink)
-    async throws -> PairedWorkspaceReply
-  {
-    guard let target = try Target(link.serverURL), link.sharesAccount else {
-      throw TransportError.Other(message: "Invalid Mac workspace.")
-    }
+  public func workspaceRequest(_ request: PairedWorkspaceRequest, through link: PhoneRelayLink) async throws -> PairedWorkspaceReply {
+    guard let target = try Target(link.serverURL), link.sharesAccount else { throw TransportError.Other(message: "Invalid Mac workspace.") }
     return try await admit(for: target) { state in
-      guard let installation = state.links[target.origin], installation.link == link else {
-        throw TransportError.Offline(message: Self.reconnectMessage)
-      }
-      return Task {
-        try await PairedWorkspaceChannel.exchange(
-          request, link: link, host: workspaceHost ?? .init(link.host), route: installation.route)
-      }
+      guard let inst = state.links[target.origin], inst.link == link else { throw TransportError.Offline(message: Self.reconnectMessage) }
+      return Task { try await PairedWorkspaceChannel.exchange(request, link: link, host: workspaceHost ?? .init(link.host), route: inst.route) }
     }
   }
-  private func persist(_ origins: Set<String>) {
-    defaults.value.set(origins.sorted(), forKey: Self.defaultsKey)
-  }
-  func isRequestActive(_ id: UUID, for target: Target) -> Bool {
-    state.withLock { $0.traffic[target]?.requests[id] != nil }
-  }
-  func removeRequest(_ id: UUID, for target: Target) {
-    state.withLock { $0.traffic[target]?.requests[id] = nil }
-  }
+  private func persist(_ origins: Set<String>) { defaults.value.set(origins.sorted(), forKey: Self.defaultsKey) }
+  func isRequestActive(_ id: UUID, for target: Target) -> Bool { state.withLock { $0.traffic[target]?.requests[id] != nil } }
+  func removeRequest(_ id: UUID, for target: Target) { state.withLock { $0.traffic[target]?.requests[id] = nil } }
   struct Target: Hashable {
     let origin: String
     private let isPlaintext: Bool
     private let defaultSecureOrigin: String?
     private let hasRootDot: Bool
     init?(_ url: URL?) throws(TransportError) {
-      guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-        throw .Other(message: "Missing request URL.")
-      }
+      guard let url, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw .Other(message: "Missing request URL.") }
       hasRootDot = parts.host?.hasSuffix(".") == true
       if hasRootDot, let host = parts.host { parts.host = String(host.dropLast()) }
       var defaultOrigin: String?
@@ -137,52 +106,33 @@ public final class PhoneRelayRoutes: Sendable {
         }
       default: return nil
       }
-      guard let normalized = parts.url, let origin = PhoneRelayLink.origin(for: normalized) else {
-        throw .Other(message: "Invalid server origin.")
-      }
+      guard let normalized = parts.url, let origin = PhoneRelayLink.origin(for: normalized) else { throw .Other(message: "Invalid server origin.") }
       (self.origin, defaultSecureOrigin) = (origin, defaultOrigin)
     }
-    func matches(_ selected: String) -> Bool {
-      origin == selected || defaultSecureOrigin == selected
-    }
+    func matches(_ selected: String) -> Bool { origin == selected || defaultSecureOrigin == selected }
     func validate(in required: Set<String>) throws(TransportError) {
-      guard required.contains(origin) || defaultSecureOrigin.map(required.contains) == true else {
-        return
-      }
+      guard required.contains(origin) || defaultSecureOrigin.map(required.contains) == true else { return }
       if hasRootDot { throw .Tls(message: "Use the server name from the Mac sharing code.") }
       if isPlaintext { throw .Tls(message: "This paired server requires a secure connection.") }
     }
   }
-  private static func configure(
-    _ configuration: URLSessionConfiguration, origin: String, state: State
-  ) throws(TransportError) {
+  private static func configure(_ config: URLSessionConfiguration, origin: String, state: State) throws(TransportError) {
     guard state.required.contains(origin) else { return }
-    guard let link = state.links[origin]?.link, let port = NWEndpoint.Port(rawValue: link.port)
-    else { throw .Offline(message: "Scan the Mac sharing code to reconnect to this server.") }
-    guard !link.sharesAccount else {
-      throw .Offline(message: "Open the paired Mac workspace to use its signed-in session.")
-    }
-    var proxy = ProxyConfiguration(
-      httpCONNECTProxy: .hostPort(host: .init(link.host), port: port), tlsOptions: link.tlsOptions()
-    )
+    guard let link = state.links[origin]?.link, let port = NWEndpoint.Port(rawValue: link.port) else { throw .Offline(message: "Scan the Mac sharing code to reconnect to this server.") }
+    guard !link.sharesAccount else { throw .Offline(message: "Open the paired Mac workspace to use its signed-in session.") }
+    var proxy = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: .init(link.host), port: port), tlsOptions: link.tlsOptions())
     if let host = link.serverURL.host() { proxy.matchDomains = [host.lowercased()] }
     proxy.allowFailover = false
-    configuration.proxyConfigurations = [proxy]
+    config.proxyConfigurations = [proxy]
   }
-  func perform(
-    to target: Target, held: Bool,
-    operation: @escaping @Sendable (URLSession) async throws -> (Data, URLResponse)
-  ) async throws -> (Data, URLResponse) {
+  func perform(to target: Target, held: Bool, operation: @escaping @Sendable (URLSession) async throws -> (Data, URLResponse)) async throws -> (Data, URLResponse) {
     try await admit(for: target) { state in
       try target.validate(in: state.required)
       let pool: PooledSession
-      if let cached = state.traffic[target]?.http[held] {
-        pool = cached
-      } else {
-        let timeout = held ? URLSessionHttpTransport.heldRequestTimeout : 30
-        let configuration = URLSessionHttpTransport.makeConfiguration(timeout: timeout)
-        try Self.configure(configuration, origin: target.origin, state: state)
-        pool = PooledSession(URLSession(configuration: configuration))
+      if let cached = state.traffic[target]?.http[held] { pool = cached } else {
+        let cfg = URLSessionHttpTransport.makeConfiguration(timeout: held ? URLSessionHttpTransport.heldRequestTimeout : 30)
+        try Self.configure(cfg, origin: target.origin, state: state)
+        pool = PooledSession(URLSession(configuration: cfg))
         state.traffic[target, default: Traffic()].http[held] = pool
       }
       return Task {
@@ -192,9 +142,7 @@ public final class PhoneRelayRoutes: Sendable {
       }
     }
   }
-  private func admit<Value: Sendable>(
-    for target: Target, makeTask: (inout State) throws -> Task<Value, any Error>
-  ) async throws -> Value {
+  private func admit<Value: Sendable>(for target: Target, makeTask: (inout State) throws -> Task<Value, any Error>) async throws -> Value {
     let id = UUID()
     let task = try state.withLock { state -> Task<Value, any Error> in
       let task = try makeTask(&state)
@@ -202,33 +150,23 @@ public final class PhoneRelayRoutes: Sendable {
       return task
     }
     defer { removeRequest(id, for: target) }
-    let value = try await withTaskCancellationHandler(
-      operation: { try await task.value }, onCancel: { task.cancel() })
-    // Rescanning even the same code retires requests admitted under its previous installation.
+    let value = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
     guard isRequestActive(id, for: target) else { throw CancellationError() }
     try Task.checkCancellation()
     return value
   }
-  static func openStreamingSession<Handle>(
-    routes: PhoneRelayRoutes?, request: HttpRequest, delegate: any URLSessionDelegate,
-    queue: OperationQueue, start: (URLSession, URLRequest) -> Handle
-  ) throws(TransportError) -> Handle {
-    let urlRequest = try URLSessionHttpTransport.makeURLRequest(request)
-    let configuration = makeStatelessSessionConfiguration(
-      requestTimeout: unlimitedSessionTimeout, resourceTimeout: unlimitedSessionTimeout)
-    let makeSession = {
-      URLSession(configuration: configuration, delegate: delegate, delegateQueue: queue)
-    }
-    guard let routes, let target = try Target(urlRequest.url) else {
-      return start(makeSession(), urlRequest)
-    }
+  static func openStreamingSession<Handle>(routes: PhoneRelayRoutes?, request: HttpRequest, delegate: any URLSessionDelegate, queue: OperationQueue, start: (URLSession, URLRequest) -> Handle) throws(TransportError) -> Handle {
+    let urlReq = try URLSessionHttpTransport.makeURLRequest(request)
+    let cfg = makeStatelessSessionConfiguration(requestTimeout: unlimitedSessionTimeout, resourceTimeout: unlimitedSessionTimeout)
+    let makeSession = { URLSession(configuration: cfg, delegate: delegate, delegateQueue: queue) }
+    guard let routes, let target = try Target(urlReq.url) else { return start(makeSession(), urlReq) }
     return try routes.state.withLock { (state: inout State) throws(TransportError) in
       try target.validate(in: state.required)
-      try configure(configuration, origin: target.origin, state: state)
+      try configure(cfg, origin: target.origin, state: state)
       let session = makeSession()
       state.traffic[target, default: Traffic()].streams.removeAll { $0.session == nil }
       state.traffic[target, default: Traffic()].streams.append(WeakSession(session: session))
-      return start(session, urlRequest)
+      return start(session, urlReq)
     }
   }
   struct Workspace: Sendable {
@@ -237,37 +175,22 @@ public final class PhoneRelayRoutes: Sendable {
     let installation: UUID?
     init(_ link: PhoneRelayLink, routes: PhoneRelayRoutes) {
       (self.link, self.routes) = (link, routes)
-      installation = routes.withOrigin(link.serverURL, default: nil) { state, origin in
-        let current = state.links[origin]
-        return current?.link == link ? current?.id : nil
-      }
+      installation = routes.withOrigin(link.serverURL, default: nil) { $0.links[$1]?.link == link ? $0.links[$1]?.id : nil }
     }
-    func open(_ request: HttpRequest, kind: PairedTransportRequest.Kind) throws(TransportError)
-      -> PhoneWorkspaceExchange
-    {
+    func open(_ request: HttpRequest, kind: PairedTransportRequest.Kind) throws(TransportError) -> PhoneWorkspaceExchange {
       let scoped: PairedTransportRequest
-      do {
-        scoped = try PairedTransportRequest(request: request, kind: kind, serverURL: link.serverURL)
-      } catch { throw TransportErrorMapping.map(error) }
+      do { scoped = try PairedTransportRequest(request: request, kind: kind, serverURL: link.serverURL) } catch { throw TransportErrorMapping.map(error) }
       return try open(.transport(scoped), body: request.body)
     }
-    func open(_ request: PairedWorkspaceRequest, body: Data? = nil) throws(TransportError)
-      -> PhoneWorkspaceExchange
-    {
+    func open(_ request: PairedWorkspaceRequest, body: Data? = nil) throws(TransportError) -> PhoneWorkspaceExchange {
       do {
-        guard link.sharesAccount, let installation, let target = try Target(link.serverURL) else {
-          throw TransportError.Offline(message: PhoneRelayRoutes.reconnectMessage)
-        }
+        guard link.sharesAccount, let installation, let target = try Target(link.serverURL) else { throw TransportError.Offline(message: PhoneRelayRoutes.reconnectMessage) }
         let id = UUID()
         return try routes.state.withLock { state in
-          guard let active = state.links[target.origin], active.id == installation else {
-            throw TransportError.Offline(message: PhoneRelayRoutes.reconnectMessage)
-          }
-          let channel = try PairedWorkspaceConnection(
-            link: link, host: routes.workspaceHost, route: active.route)
+          guard let active = state.links[target.origin], active.id == installation else { throw TransportError.Offline(message: PhoneRelayRoutes.reconnectMessage) }
+          let channel = try PairedWorkspaceConnection(link: link, host: routes.workspaceHost, route: active.route)
           state.traffic[target, default: Traffic()].requests[id] = { channel.cancel() }
-          return PhoneWorkspaceExchange(
-            request: request, body: body, channel: channel, routes: routes, target: target, id: id)
+          return PhoneWorkspaceExchange(request: request, body: body, channel: channel, routes: routes, target: target, id: id)
         }
       } catch { throw TransportErrorMapping.map(error) }
     }
@@ -281,12 +204,8 @@ final class PhoneWorkspaceExchange: Sendable {
   private let routes: PhoneRelayRoutes
   private let target: PhoneRelayRoutes.Target
   private let id: UUID
-  init(
-    request: PairedWorkspaceRequest, body: Data?, channel: PairedWorkspaceConnection,
-    routes: PhoneRelayRoutes, target: PhoneRelayRoutes.Target, id: UUID
-  ) {
-    (self.request, self.body, self.channel) = (request, body, channel)
-    (self.routes, self.target, self.id) = (routes, target, id)
+  init(request: PairedWorkspaceRequest, body: Data?, channel: PairedWorkspaceConnection, routes: PhoneRelayRoutes, target: PhoneRelayRoutes.Target, id: UUID) {
+    (self.request, self.body, self.channel, self.routes, self.target, self.id) = (request, body, channel, routes, target, id)
   }
   private var isActive: Bool { routes.isRequestActive(id, for: target) }
   func cancel() {
@@ -303,12 +222,10 @@ final class PhoneWorkspaceExchange: Sendable {
     try checkActive()
     try await Channel.write(request, to: connection, limit: Channel.transportLimit)
     guard let body, !body.isEmpty else { return }
-    var offset = body.startIndex
-    while offset < body.endIndex {
-      let next = min(offset + Channel.chunkLimit, body.endIndex)
-      try await write(.bytes(body.subdata(in: offset..<next)))
-      offset = next
-      progress?(Double(offset - body.startIndex) / Double(body.count))
+    for start in stride(from: body.startIndex, to: body.endIndex, by: Channel.chunkLimit) {
+      let end = min(start + Channel.chunkLimit, body.endIndex)
+      try await write(.bytes(body.subdata(in: start..<end)))
+      progress?(Double(end - body.startIndex) / Double(body.count))
     }
     try await write(.finished)
   }
@@ -316,14 +233,10 @@ final class PhoneWorkspaceExchange: Sendable {
     try checkActive()
     try await Channel.write(frame, to: channel.connection, limit: Channel.transportLimit)
   }
-  func read(limit: Int = PairedWorkspaceChannel.transportLimit) async throws -> PairedTransportFrame
-  {
+  func read(limit: Int = PairedWorkspaceChannel.transportLimit) async throws -> PairedTransportFrame {
     try checkActive()
     let frame: PairedTransportFrame
-    do {
-      frame = try await Channel.read(
-        PairedTransportFrame.self, from: channel.connection, limit: limit)
-    } catch {
+    do { frame = try await Channel.read(PairedTransportFrame.self, from: channel.connection, limit: limit) } catch {
       try checkActive()
       throw error
     }
@@ -331,62 +244,48 @@ final class PhoneWorkspaceExchange: Sendable {
     if case .failure(let message) = frame { throw TransportError.Other(message: message) }
     return frame
   }
-  static var unexpectedFrame: TransportError {
-    .Other(message: "The Mac sent an unexpected workspace transport frame.")
-  }
+  static var unexpectedFrame: TransportError { .Other(message: "The Mac sent an unexpected workspace transport frame.") }
   private func response() async throws -> (UInt16, [HttpHeader]) {
-    guard case .response(let status, let headers) = try await read(limit: Channel.requestLimit),
-      (100...599).contains(status)
-    else { throw Self.unexpectedFrame }
+    guard case .response(let status, let headers) = try await read(limit: Channel.requestLimit), (100...599).contains(status) else { throw Self.unexpectedFrame }
     return (status, headers.map(\.httpHeader))
   }
   private func readBody(_ receive: (Data) throws -> Void) async throws {
     while true {
       switch try await read(limit: Channel.requestLimit) {
-      case .bytes(let bytes) where (1...Channel.chunkLimit).contains(bytes.count):
-        try receive(bytes)
+      case .bytes(let bytes) where (1...Channel.chunkLimit).contains(bytes.count): try receive(bytes)
       case .finished: return
       default: throw Self.unexpectedFrame
       }
     }
   }
-  func http(held: Bool, progress: (@Sendable (Double) -> Void)?) async throws(TransportError)
-    -> HttpResponse
-  {
+  func http(held: Bool, progress: (@Sendable (Double) -> Void)?) async throws(TransportError) -> HttpResponse {
     let interval = Duration.seconds(held ? URLSessionHttpTransport.heldRequestTimeout : 30)
     let deadline = Mutex<ContinuousClock.Instant?>(.now + interval)
-    let activity: @Sendable () -> Void = {
-      deadline.withLock { if $0 != nil { $0 = .now + interval } }
-    }
+    let touch: @Sendable () -> Void = { deadline.withLock { if $0 != nil { $0 = .now + interval } } }
     let timeout = Task { await enforce(deadline) }
     defer {
       timeout.cancel()
       cancel()
     }
     do {
-      return try await withTaskCancellationHandler(
-        operation: {
-          try await start {
-            activity()
-            progress?($0)
-          }
-          let (status, headers) = try await response()
-          activity()
-          var body = Data()
-          try await readBody { bytes in
-            activity()
-            guard bytes.count <= Channel.httpBodyLimit - body.count else {
-              throw Channel.ChannelError.size
-            }
-            body.append(bytes)
-          }
-          try checkActive()
-          return HttpResponse(status: status, headers: headers, body: body)
-        }, onCancel: { self.cancel() })
+      return try await withTaskCancellationHandler(operation: {
+        try await start {
+          touch()
+          progress?($0)
+        }
+        let (status, headers) = try await response()
+        touch()
+        var data = Data()
+        try await readBody { bytes in
+          touch()
+          guard bytes.count <= Channel.httpBodyLimit - data.count else { throw Channel.ChannelError.size }
+          data.append(bytes)
+        }
+        try checkActive()
+        return HttpResponse(status: status, headers: headers, body: data)
+      }, onCancel: { self.cancel() })
     } catch {
-      if deadline.withLock({ $0 == nil }) {
-        throw .Timeout(message: "The Mac workspace request timed out.")
-      }
+      if deadline.withLock({ $0 == nil }) { throw .Timeout(message: "The Mac workspace request timed out.") }
       if Task.isCancelled || !isActive { throw .Cancelled }
       throw TransportErrorMapping.map(error)
     }
@@ -394,12 +293,11 @@ final class PhoneWorkspaceExchange: Sendable {
   private func enforce(_ deadline: borrowing Mutex<ContinuousClock.Instant?>) async {
     while let next = deadline.withLock({ $0 }) {
       guard (try? await Task.sleep(until: next, clock: .continuous)) != nil else { return }
-      let expired = deadline.withLock { deadline -> Bool in
-        guard let due = deadline, due <= .now else { return false }
-        deadline = nil
+      if deadline.withLock({ due -> Bool in
+        guard let target = due, target <= .now else { return false }
+        due = nil
         return true
-      }
-      if expired {
+      }) {
         channel.cancel()
         return
       }
@@ -437,18 +335,13 @@ final class PhoneWorkspaceStream: StreamHandle, Sendable {
 public final class PairedSandboxChrome: SandboxChromeTransport {
   private let workspace: PhoneRelayRoutes.Workspace
   /// Opens exchanges only through this pairing.
-  public init(link: PhoneRelayLink, routes: PhoneRelayRoutes = .shared) {
-    workspace = PhoneRelayRoutes.Workspace(link, routes: routes)
-  }
+  public init(link: PhoneRelayLink, routes: PhoneRelayRoutes = .shared) { workspace = PhoneRelayRoutes.Workspace(link, routes: routes) }
   /// The Mac resolves the account and host for this session.
-  public func openSandboxChrome(sessionId: String, accountId: String, sink: MessageSink)
-    throws(TransportError) -> any WebSocketHandle
-  { try start(sessionID: sessionId, sink: sink) }
-  func start(sessionID: String, sink: any MessageSinkReceiving) throws(TransportError)
-    -> any WebSocketHandle
-  {
-    PhoneWorkspaceSocket(
-      exchange: try workspace.open(.sandboxChrome(sessionID: sessionID)), sink: sink)
+  public func openSandboxChrome(sessionId: String, accountId: String, sink: MessageSink) throws(TransportError) -> any WebSocketHandle {
+    try start(sessionID: sessionId, sink: sink)
+  }
+  func start(sessionID: String, sink: any MessageSinkReceiving) throws(TransportError) -> any WebSocketHandle {
+    PhoneWorkspaceSocket(exchange: try workspace.open(.sandboxChrome(sessionID: sessionID)), sink: sink)
   }
 }
 final class PhoneWorkspaceSocket: WebSocketHandle, Sendable {
@@ -466,10 +359,7 @@ final class PhoneWorkspaceSocket: WebSocketHandle, Sendable {
       exchange.cancel()
     }
   }
-  private static func receive(
-    _ exchange: PhoneWorkspaceExchange, sink: any MessageSinkReceiving,
-    output: WorkspaceSocketOutput
-  ) async throws -> SocketEnd {
+  private static func receive(_ exchange: PhoneWorkspaceExchange, sink: any MessageSinkReceiving, output: WorkspaceSocketOutput) async throws -> SocketEnd {
     switch try await exchange.read() {
     case .closed(let code, let reason): return .closed(code: code, reason: reason)
     case .rejected(let status): return .handshakeRejected(status: status)
@@ -481,21 +371,15 @@ final class PhoneWorkspaceSocket: WebSocketHandle, Sendable {
     let maxSize = URLSessionWebSocketTransport.maximumMessageSize
     while true {
       switch try await exchange.read() {
-      case .text(let text) where text.value.utf8.count <= maxSize:
-        sink.message(message: .text(text: text.value))
-      case .binary(let bytes) where bytes.count <= maxSize:
-        sink.message(message: .binary(bytes: bytes))
+      case .text(let text) where text.value.utf8.count <= maxSize: sink.message(message: .text(text: text.value))
+      case .binary(let bytes) where bytes.count <= maxSize: sink.message(message: .binary(bytes: bytes))
       case .closed(let code, let reason): return .closed(code: code, reason: reason)
       default: throw PhoneWorkspaceExchange.unexpectedFrame
       }
     }
   }
-  func sendText(text: String) async throws(TransportError) {
-    try await output.send(.text(text), size: text.utf8.count)
-  }
-  func sendBinary(bytes: Data) async throws(TransportError) {
-    try await output.send(.binary(bytes), size: bytes.count)
-  }
+  func sendText(text: String) async throws(TransportError) { try await output.send(.text(text), size: text.utf8.count) }
+  func sendBinary(bytes: Data) async throws(TransportError) { try await output.send(.binary(bytes), size: bytes.count) }
   func close(code: UInt16, reason: String) { output.close(code: code, reason: reason) }
   deinit { output.close(code: 1001, reason: "") }
 }
@@ -522,65 +406,52 @@ private final class WorkspaceSocketOutput: Sendable {
     }
   }
   func send(_ frame: PairedTransportFrame, size: Int) async throws(TransportError) {
-    guard size <= URLSessionWebSocketTransport.maximumMessageSize else {
-      throw .Other(message: "The workspace socket message is too large.")
-    }
+    guard size <= URLSessionWebSocketTransport.maximumMessageSize else { throw .Other(message: "The workspace socket message is too large.") }
     do {
       let write = try state.withLock { state -> Task<Void, any Error> in
-        guard state.open, state.closed == nil else {
-          throw TransportError.Other(message: "The workspace socket is not open.")
-        }
-        let previous = state.lastWrite
-        let write = Task { [exchange] in
-          try await previous?.value
+        guard state.open, state.closed == nil else { throw TransportError.Other(message: "The workspace socket is not open.") }
+        let prev = state.lastWrite
+        let task = Task { [exchange] in
+          try await prev?.value
           try await exchange.write(frame)
         }
-        state.lastWrite = write
-        return write
+        state.lastWrite = task
+        return task
       }
-      try await withTaskCancellationHandler(
-        operation: { try await write.value }, onCancel: { self.exchange.cancel() })
+      try await withTaskCancellationHandler(operation: { try await write.value }, onCancel: { self.exchange.cancel() })
     } catch { throw TransportErrorMapping.map(error) }
   }
   func close(code: UInt16, reason: String) {
     state.withLock { state in
       guard state.closed == nil else { return }
       state.closed = .closed(code: code, reason: reason)
-      guard state.open else {
-        exchange.cancel()
-        return
-      }
-      let previous = state.lastWrite
+      guard state.open else { return exchange.cancel() }
+      let prev = state.lastWrite
       Task { [exchange] in
         let deadline = afterDelay(.seconds(2)) { exchange.cancel() }
         defer {
           deadline.cancel()
           exchange.cancel()
         }
-        do {
-          try await previous?.value
-          try await exchange.write(.closed(code: code, reason: reason))
-        } catch { return }
+        _ = try? await prev?.value
+        _ = try? await exchange.write(.closed(code: code, reason: reason))
       }
     }
   }
 }
 /// Operations on the Mac workspace that owns this pairing.
 public enum PairedWorkspaceRequest: Codable, Sendable {
-  case identity
+  case identity, sessions
   case transport(PairedTransportRequest)
   case sandboxChrome(sessionID: String)
-  case sessions
-  case
-    conversation(id: String)
+  case conversation(id: String)
   case send(id: String, text: String)
 }
 /// A snapshot or action result returned by the signed-in Mac.
 public enum PairedWorkspaceReply: Codable, Sendable, Equatable {
   case identity(PairedWorkspaceIdentity)
   case sessions([Session], loaded: Bool)
-  case
-    conversation([Message], loaded: Bool)
+  case conversation([Message], loaded: Bool)
   case sent
   case unavailable(String)
   /// A session visible to the account that enabled sharing.
@@ -592,9 +463,7 @@ public enum PairedWorkspaceReply: Codable, Sendable, Equatable {
     /// Whether the account can only read this session.
     public let readOnly: Bool
     /// Creates a session list entry.
-    public init(id: String, title: String, readOnly: Bool) {
-      (self.id, self.title, self.readOnly) = (id, title, readOnly)
-    }
+    public init(id: String, title: String, readOnly: Bool) { (self.id, self.title, self.readOnly) = (id, title, readOnly) }
   }
   /// A text entry in a shared conversation.
   public struct Message: Codable, Identifiable, Sendable, Equatable {
@@ -605,9 +474,7 @@ public enum PairedWorkspaceReply: Codable, Sendable, Equatable {
     /// Visible message text.
     public let text: String
     /// Creates a transcript entry.
-    public init(id: String, author: String, text: String) {
-      (self.id, self.author, self.text) = (id, author, text)
-    }
+    public init(id: String, author: String, text: String) { (self.id, self.author, self.text) = (id, author, text) }
   }
 }
 enum PairedWorkspaceChannel {
@@ -618,36 +485,26 @@ enum PairedWorkspaceChannel {
   static let httpBodyLimit = 64 * 1024 * 1024
   static let replyLimit = 8 * 1024 * 1024
   static let queue = DispatchQueue(label: "ai.omnigent.paired-workspace", qos: .userInitiated)
-  static func nearbyEndpoint(id: UUID, interface: NWInterface? = nil) -> NWEndpoint {
-    .service(name: id.uuidString, type: serviceType, domain: "local.", interface: interface)
-  }
-  static func exchange(
-    _ request: PairedWorkspaceRequest, link: PhoneRelayLink, host: NWEndpoint.Host,
-    route: PairedWorkspaceRoute = PairedWorkspaceRoute()
-  ) async throws -> PairedWorkspaceReply {
+  static func nearbyEndpoint(id: UUID, interface: NWInterface? = nil) -> NWEndpoint { .service(name: id.uuidString, type: serviceType, domain: "local.", interface: interface) }
+  static func exchange(_ request: PairedWorkspaceRequest, link: PhoneRelayLink, host: NWEndpoint.Host, route: PairedWorkspaceRoute = PairedWorkspaceRoute()) async throws -> PairedWorkspaceReply {
     let channel = try PairedWorkspaceConnection(link: link, host: host, route: route)
-    return try await withTaskCancellationHandler(
-      operation: {
-        defer { channel.cancel() }
-        let connection = try await channel.open()
-        let timeout: Duration = if case .identity = request { .seconds(8) } else { .seconds(30) }
-        let deadline = afterDelay(timeout) { connection.forceCancel() }
-        defer { deadline.cancel() }
-        try Task.checkCancellation()
-        try await write(request, to: connection, limit: requestLimit)
-        return try await read(PairedWorkspaceReply.self, from: connection, limit: replyLimit)
-      }, onCancel: { channel.cancel() })
+    return try await withTaskCancellationHandler(operation: {
+      defer { channel.cancel() }
+      let conn = try await channel.open()
+      let timeout: Duration = if case .identity = request { .seconds(8) } else { .seconds(30) }
+      let deadline = afterDelay(timeout) { conn.forceCancel() }
+      defer { deadline.cancel() }
+      try Task.checkCancellation()
+      try await write(request, to: conn, limit: requestLimit)
+      return try await read(PairedWorkspaceReply.self, from: conn, limit: replyLimit)
+    }, onCancel: { channel.cancel() })
   }
-  @concurrent static func read<Value: Decodable & Sendable>(
-    _ type: Value.Type, from connection: NWConnection, limit: Int
-  ) async throws -> Value {
+  @concurrent static func read<Value: Decodable & Sendable>(_ type: Value.Type, from connection: NWConnection, limit: Int) async throws -> Value {
     let length = readBigEndianUInt(try await bytes(4, from: connection))
     guard (1...limit).contains(length) else { throw ChannelError.size }
     return try JSONDecoder().decode(type, from: await bytes(length, from: connection))
   }
-  @concurrent static func write<Value: Encodable & Sendable>(
-    _ value: Value, to connection: NWConnection, limit: Int
-  ) async throws {
+  @concurrent static func write<Value: Encodable & Sendable>(_ value: Value, to connection: NWConnection, limit: Int) async throws {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.withoutEscapingSlashes]
     let data = try encoder.encode(value)
@@ -656,42 +513,31 @@ enum PairedWorkspaceChannel {
   }
   private static func bytes(_ count: Int, from connection: NWConnection) async throws -> Data {
     var result = Data()
-    while result.count < count {
-      result.append(
-        try await connection.receiveChunk(
-          maximumLength: min(64 * 1024, count - result.count), onEOF: ChannelError.closed))
-    }
+    while result.count < count { result.append(try await connection.receiveChunk(maximumLength: min(64 * 1024, count - result.count), onEOF: ChannelError.closed)) }
     return result
   }
-  enum ChannelError: LocalizedError, Equatable {
-    case closed, size, unreachable, pairing, localNetworkDenied, nearbyUnavailable, nearbyTimedOut,
-      localTimeout
+  enum ChannelError: LocalizedError, Hashable {
+    case closed, size, unreachable, pairing, localNetworkDenied, nearbyUnavailable, nearbyTimedOut, localTimeout
     var transportError: TransportError {
       switch self {
-      case .unreachable, .localNetworkDenied, .nearbyUnavailable, .nearbyTimedOut, .localTimeout:
-        .Offline(message: localizedDescription)
       case .pairing: .Tls(message: localizedDescription)
       case .closed, .size: .Other(message: localizedDescription)
+      default: .Offline(message: localizedDescription)
       }
     }
     var errorDescription: String? {
-      switch self {
-      case .closed: "The Mac sharing connection closed."
-      case .size: "The workspace response exceeds the sharing limit."
-      case .unreachable:
-        "Couldn’t reach your Mac. Keep it nearby with Wi-Fi and sharing on. Check Local Network access for Omnigent in Settings."
-      case .localNetworkDenied:
-        "Allow Omnigent in Settings → Privacy & Security → Local Network, then retry."
-      case .nearbyUnavailable:
-        "Couldn’t find this Mac nearby. Check Wi-Fi on both devices. If sharing restarted, scan the new code."
-      case .nearbyTimedOut:
-        "Found your Mac nearby, but couldn’t connect. Check that your network allows devices to communicate."
-      case .localTimeout:
-        "The connection to your Mac timed out. Use the same Wi-Fi network on both devices and check that it allows them to communicate. Then tap Retry."
-      case .pairing:
-        "Couldn’t verify the Mac. Disconnect and scan the current sharing code on your Mac."
-      }
+      Self.messages[self]
     }
+    private static let messages: [Self: String] = [
+      .closed: "The Mac sharing connection closed.",
+      .size: "The workspace response exceeds the sharing limit.",
+      .unreachable: "Couldn’t reach your Mac. Keep it nearby with Wi-Fi and sharing on. Check Local Network access for Omnigent in Settings.",
+      .localNetworkDenied: "Allow Omnigent in Settings → Privacy & Security → Local Network, then retry.",
+      .nearbyUnavailable: "Couldn’t find this Mac nearby. Check Wi-Fi on both devices. If sharing restarted, scan the new code.",
+      .nearbyTimedOut: "Found your Mac nearby, but couldn’t connect. Check that your network allows devices to communicate.",
+      .localTimeout: "The connection to your Mac timed out. Use the same Wi-Fi network on both devices and check that it allows them to communicate. Then tap Retry.",
+      .pairing: "Couldn’t verify the Mac. Disconnect and scan the current sharing code on your Mac.",
+    ]
   }
 }
 final class PairedWorkspaceRoute: Sendable {
@@ -700,11 +546,7 @@ final class PairedWorkspaceRoute: Sendable {
     guard let nearby else { return [lan] }
     let first = preferred.withLock { $0 }
     if first == nearby { return [nearby, lan] }
-    if let first, case .service(let name, let type, let domain, .some) = first,
-      NWEndpoint.service(name: name, type: type, domain: domain, interface: nil) == nearby
-    {
-      return [first, lan, nearby]
-    }
+    if let first, case .service(let name, let type, let domain, .some) = first, NWEndpoint.service(name: name, type: type, domain: domain, interface: nil) == nearby { return [first, lan, nearby] }
     return [lan, nearby]
   }
   func connected(to endpoint: NWEndpoint) { preferred.withLock { $0 = endpoint } }
@@ -721,27 +563,21 @@ final class PairedWorkspaceConnection: Sendable {
   private let endpoints: [NWEndpoint]
   private let state = Mutex(State())
   init(link: PhoneRelayLink, host: NWEndpoint.Host?, route: PairedWorkspaceRoute) throws {
-    guard link.sharesAccount, let port = NWEndpoint.Port(rawValue: link.port) else {
-      throw Channel.ChannelError.closed
-    }
+    guard link.sharesAccount, let port = NWEndpoint.Port(rawValue: link.port) else { throw Channel.ChannelError.closed }
     (self.link, self.route) = (link, route)
-    endpoints = route.endpoints(
-      lan: .hostPort(host: host ?? .init(link.host), port: port),
-      nearby: link.nearbyID.map { Channel.nearbyEndpoint(id: $0) })
+    endpoints = route.endpoints(lan: .hostPort(host: host ?? .init(link.host), port: port), nearby: link.nearbyID.map { Channel.nearbyEndpoint(id: $0) })
   }
   func cancel() {
-    let pending = state.withLock { state in
+    let (conn, browser) = state.withLock { state -> (NWConnection?, NWBrowser?) in
       state.cancelled = true
-      return (connection: state.current, browser: state.browser)
+      return (state.current, state.browser)
     }
-    pending.connection?.forceCancel()
-    pending.browser?.cancel()
+    conn?.forceCancel()
+    browser?.cancel()
   }
   var connection: NWConnection {
     get throws {
-      guard let current = state.withLock({ $0.cancelled ? nil : $0.current }) else {
-        throw CancellationError()
-      }
+      guard let current = state.withLock({ $0.cancelled ? nil : $0.current }) else { throw CancellationError() }
       return current
     }
   }
@@ -750,22 +586,14 @@ final class PairedWorkspaceConnection: Sendable {
     for target in endpoints {
       try Task.checkCancellation()
       let started = ContinuousClock.now
-      var (endpoint, timeout): (NWEndpoint, Duration) = (
-        target, endpoints.count == 1 ? .seconds(6) : .seconds(3)
-      )
+      var (endpoint, timeout): (NWEndpoint, Duration) = (target, endpoints.count == 1 ? .seconds(6) : .seconds(3))
       if case .service(let name, _, _, let interface) = target {
-        if target != endpoints.first, interface == nil, let id = link.nearbyID,
-          name == id.uuidString
-        {
+        if target != endpoints.first, interface == nil, let id = link.nearbyID, name == id.uuidString {
           if let match = try await discover(id, avoiding: lanInterface) {
             if match == endpoints.first { continue }
             (endpoint, failure) = (match, .nearbyTimedOut)
-          } else if failure != .localTimeout {
-            failure = .nearbyUnavailable
-          }
-        } else {
-          failure = .nearbyTimedOut
-        }
+          } else if failure != .localTimeout { failure = .nearbyUnavailable }
+        } else { failure = .nearbyTimedOut }
         timeout = .seconds(8) - (ContinuousClock.now - started)
       }
       let candidate = try makeCandidate(endpoint)
@@ -781,10 +609,7 @@ final class PairedWorkspaceConnection: Sendable {
         try checkForTerminalFailure(error, path: path)
         if case .hostPort = target {
           lanInterface = path?.availableInterfaces.first { $0.type == .wifi }
-          let timedOut =
-            error as? Channel.ChannelError == .unreachable
-            || error as? NWError == .posix(.ETIMEDOUT)
-          if path?.status == .satisfied, timedOut { failure = .localTimeout }
+          if path?.status == .satisfied, error as? Channel.ChannelError == .unreachable || error as? NWError == .posix(.ETIMEDOUT) { failure = .localTimeout }
         }
       }
     }
@@ -793,32 +618,24 @@ final class PairedWorkspaceConnection: Sendable {
   private func checkForTerminalFailure(_ error: any Error, path: NWPath?) throws {
     if Task.isCancelled || state.withLock({ $0.cancelled }) { throw CancellationError() }
     if case NWError.tls = error { throw Channel.ChannelError.pairing }
-    if path?.unsatisfiedReason == .localNetworkDenied {
-      throw Channel.ChannelError.localNetworkDenied
-    }
+    if path?.unsatisfiedReason == .localNetworkDenied { throw Channel.ChannelError.localNetworkDenied }
   }
   private func discover(_ id: UUID, avoiding lan: NWInterface?) async throws -> NWEndpoint? {
-    let parameters = NWParameters.tcp
-    (parameters.includePeerToPeer, parameters.requiredInterfaceType) = (true, .wifi)
-    let browser = NWBrowser(
-      for: .bonjour(type: Channel.serviceType, domain: "local."), using: parameters)
-    try state.withLock { state in
-      guard !state.cancelled else { throw CancellationError() }
-      state.browser = browser
+    let params = NWParameters.tcp
+    (params.includePeerToPeer, params.requiredInterfaceType) = (true, .wifi)
+    let browser = NWBrowser(for: .bonjour(type: Channel.serviceType, domain: "local."), using: params)
+    try state.withLock {
+      guard !$0.cancelled else { throw CancellationError() }
+      $0.browser = browser
     }
-    let (events, result) = AsyncStream<[NWInterface]>.makeStream(
-      bufferingPolicy: .bufferingNewest(1))
+    let (events, result) = AsyncStream<[NWInterface]>.makeStream(bufferingPolicy: .bufferingNewest(1))
     browser.browseResultsChangedHandler = { services, _ in
-      let interfaces = services.flatMap { service -> [NWInterface] in
-        guard case .service(let name, _, _, _) = service.endpoint, UUID(uuidString: name) == id
-        else { return [] }
+      result.yield(services.flatMap { service -> [NWInterface] in
+        guard case .service(let name, _, _, _) = service.endpoint, UUID(uuidString: name) == id else { return [] }
         return service.interfaces.filter { $0.type == .wifi }
-      }
-      result.yield(interfaces)
+      })
     }
-    browser.stateUpdateHandler = {
-      if case .cancelled = $0 { result.finish() } else if case .failed = $0 { result.finish() }
-    }
+    browser.stateUpdateHandler = { if case .cancelled = $0 { result.finish() } else if case .failed = $0 { result.finish() } }
     let deadline = afterDelay(.seconds(3)) { result.finish() }
     defer {
       deadline.cancel()
@@ -837,20 +654,16 @@ final class PairedWorkspaceConnection: Sendable {
     return fallback
   }
   private func makeCandidate(_ endpoint: NWEndpoint) throws -> NWConnection {
-    let parameters = NWParameters(tls: link.tlsOptions(), tcp: NWProtocolTCP.Options())
-    parameters.prohibitedInterfaceTypes = [.cellular]
+    let params = NWParameters(tls: link.tlsOptions(), tcp: NWProtocolTCP.Options())
+    params.prohibitedInterfaceTypes = [.cellular]
     if case .service(_, _, _, let interface) = endpoint {
-      parameters.includePeerToPeer = true
-      if let interface {
-        parameters.requiredInterface = interface
-      } else {
-        parameters.requiredInterfaceType = .wifi
-      }
+      params.includePeerToPeer = true
+      if let interface { params.requiredInterface = interface } else { params.requiredInterfaceType = .wifi }
     }
-    let candidate = NWConnection(to: endpoint, using: parameters)
-    try state.withLock { state in
-      guard !state.cancelled else { throw CancellationError() }
-      state.current = candidate
+    let candidate = NWConnection(to: endpoint, using: params)
+    try state.withLock {
+      guard !$0.cancelled else { throw CancellationError() }
+      $0.current = candidate
     }
     return candidate
   }
@@ -859,8 +672,8 @@ final class PairedWorkspaceConnection: Sendable {
     connection.stateUpdateHandler = { state in
       switch state {
       case .ready: result.finish()
-      case .failed(let error): result.finish(throwing: error)
-      case .waiting(let error): if case .tls = error { result.finish(throwing: error) }
+      case .failed(let err): result.finish(throwing: err)
+      case .waiting(let err): if case .tls = err { result.finish(throwing: err) }
       case .cancelled: result.finish(throwing: CancellationError())
       default: break
       }
@@ -883,36 +696,22 @@ public struct PairedWorkspaceIdentity: Codable, Sendable, Equatable {
   public let sandboxChromeProvider: String?
   /// Copies the display and account identity fields from the core.
   public init(server: ConnectedServer, sandboxChromeProvider: String? = nil) {
-    (self.sandboxChromeProvider, baseURL, name, userID, accountID) = (
-      sandboxChromeProvider, server.baseUrl, server.serverName, server.userId, server.accountId
-    )
-    (mode, unsupportedMode) =
-      switch server.mode {
-      case .localSingleUser: ("localSingleUser", nil)
-      case .accounts: ("accounts", nil)
-      case .oidc: ("oidc", nil)
-      case .proxy: ("proxy", nil)
-      case .unsupported(let value): ("unsupported", value)
-      }
+    (self.sandboxChromeProvider, baseURL, name, userID, accountID) = (sandboxChromeProvider, server.baseUrl, server.serverName, server.userId, server.accountId)
+    (mode, unsupportedMode) = switch server.mode {
+    case .localSingleUser: ("localSingleUser", nil)
+    case .accounts: ("accounts", nil)
+    case .oidc: ("oidc", nil)
+    case .proxy: ("proxy", nil)
+    case .unsupported(let value): ("unsupported", value)
+    }
   }
   /// The signed-in identity to use for this phone workspace.
   public var connectedServer: ConnectedServer {
-    let authentication: AuthenticationMode =
-      switch mode {
-      case "localSingleUser": .localSingleUser
-      case "accounts": .accounts
-      case "oidc": .oidc
-      case "proxy": .proxy
-      default: .unsupported(mode: unsupportedMode ?? mode)
-      }
-    return ConnectedServer(
-      baseUrl: baseURL, serverName: name, userId: userID, accountId: accountID, mode: authentication
-    )
+    let modes: [String: AuthenticationMode] = ["localSingleUser": .localSingleUser, "accounts": .accounts, "oidc": .oidc, "proxy": .proxy]
+    return ConnectedServer(baseUrl: baseURL, serverName: name, userId: userID, accountId: accountID, mode: modes[mode] ?? .unsupported(mode: unsupportedMode ?? mode))
   }
 }
-private func hasControlCharacters(_ text: String) -> Bool {
-  text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
-}
+private func hasControlCharacters(_ text: String) -> Bool { text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) }
 /// Origin-free request sent over one authenticated sharing connection.
 public struct PairedTransportRequest: Codable, Sendable {
   /// The upstream protocol selected by the phone's core.
@@ -929,56 +728,37 @@ public struct PairedTransportRequest: Codable, Sendable {
     guard let url = URL(string: request.url, encodingInvalidCharacters: false),
       PhoneRelayLink.origin(for: url) == PhoneRelayLink.origin(for: serverURL),
       url.scheme?.lowercased() == kind.scheme, url.fragment == nil,
-      let parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
-    else { throw PairedTransportError.invalidRequest }
+      let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw PairedTransportError.invalidRequest }
     (self.kind, method, bodyLength) = (kind, request.method, request.body?.count)
     route = parts.percentEncodedPath + (parts.percentEncodedQuery.map { "?" + $0 } ?? "")
-    headers = request.headers.filter {
-      PairedTransportHeader.requestNames.contains($0.name.lowercased())
-    }.map(PairedTransportHeader.init)
+    headers = request.headers.filter { PairedTransportHeader.requestNames.contains($0.name.lowercased()) }.map(PairedTransportHeader.init)
     _ = try unsignedRequest(serverURL: serverURL)
   }
   func unsignedRequest(serverURL: URL) throws -> HttpRequest {
     guard let base = URLComponents(url: serverURL, resolvingAgainstBaseURL: false),
-      var parts = URLComponents(string: route),
-      parts.scheme == nil, parts.host == nil, parts.fragment == nil, route.hasPrefix("/"),
-      !route.hasPrefix("//"), route.utf8.count <= 32 * 1024,
+      var parts = URLComponents(string: route), parts.scheme == nil, parts.host == nil, parts.fragment == nil,
+      route.hasPrefix("/"), !route.hasPrefix("//"), route.utf8.count <= 32 * 1024,
       validPath(parts.percentEncodedPath, mount: base.percentEncodedPath),
-      parts.queryItems?.contains(where: { Self.privateQueryNames.contains($0.name.lowercased()) })
-        != true, headers.count <= 32, headers.allSatisfy(\.isValidRequestHeader),
-      (0...PairedWorkspaceChannel.httpBodyLimit).contains(bodyLength ?? 0),
-      ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].contains(method),
-      kind == .http || (method == "GET" && bodyLength == nil)
+      parts.queryItems?.contains(where: { Self.privateQueryNames.contains($0.name.lowercased()) }) != true,
+      headers.count <= 32, headers.allSatisfy(\.isValidRequestHeader), (0...PairedWorkspaceChannel.httpBodyLimit).contains(bodyLength ?? 0),
+      ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"].contains(method), kind == .http || (method == "GET" && bodyLength == nil)
     else { throw PairedTransportError.invalidRequest }
     (parts.scheme, parts.host, parts.port) = (kind.scheme, base.host, base.port)
-    guard let url = parts.url,
-      PhoneRelayLink.origin(for: url) == PhoneRelayLink.origin(for: serverURL)
-    else { throw PairedTransportError.invalidRequest }
-    return HttpRequest(
-      method: method, url: url.absoluteString, headers: headers.map(\.httpHeader),
-      body: bodyLength == nil ? nil : Data())
+    guard let url = parts.url, PhoneRelayLink.origin(for: url) == PhoneRelayLink.origin(for: serverURL) else { throw PairedTransportError.invalidRequest }
+    return HttpRequest(method: method, url: url.absoluteString, headers: headers.map(\.httpHeader), body: bodyLength == nil ? nil : Data())
   }
   func readsWorkspaceFiles(on serverURL: URL) -> Bool {
-    guard kind == .http, method == "GET",
-      let path = URLComponents(string: route)?.percentEncodedPath
-    else { return false }
-    let mountCount = serverURL.pathComponents.filter { $0 != "/" }.count
-    let parts = Array(path.split(separator: "/").dropFirst(mountCount))
-    return parts.count >= 7 && parts[0] == "v1" && parts[1] == "sessions" && parts[3] == "resources"
-      && parts[4] == "environments" && parts[6] == "filesystem"
+    guard kind == .http, method == "GET", let path = URLComponents(string: route)?.percentEncodedPath else { return false }
+    let parts = Array(path.split(separator: "/").dropFirst(serverURL.pathComponents.filter { $0 != "/" }.count))
+    return parts.count >= 7 && parts[0] == "v1" && parts[1] == "sessions" && parts[3] == "resources" && parts[4] == "environments" && parts[6] == "filesystem"
   }
-  private static let privateQueryNames: Set<String> = [
-    "o", "authorization", "token", "access_token", "refresh_token", "id_token", "api_key",
-    "password",
-  ]
+  private static let privateQueryNames: Set<String> = ["o", "authorization", "token", "access_token", "refresh_token", "id_token", "api_key", "password"]
   private func validPath(_ path: String, mount: String) -> Bool {
     let prefix = mount.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     guard prefix.isEmpty || path.hasPrefix("/" + prefix + "/") else { return false }
     return path.dropFirst().split(separator: "/", omittingEmptySubsequences: false).allSatisfy {
       guard let value = $0.removingPercentEncoding else { return false }
-      return !value.isEmpty && value != "." && value != ".."
-        && !value.contains(where: { "/\\%?#".contains($0) || $0.isNewline })
-        && !hasControlCharacters(value)
+      return !value.isEmpty && value != "." && value != ".." && !value.contains(where: { "/\\%?#".contains($0) || $0.isNewline }) && !hasControlCharacters(value)
     }
   }
 }
@@ -988,32 +768,23 @@ struct PairedTransportHeader: Codable, Sendable {
   init(_ header: HttpHeader) { (name, value) = (header.name, header.value) }
   var httpHeader: HttpHeader { HttpHeader(name: name, value: value) }
   static let requestNames: Set<String> = [
-    "accept", "content-type", "connect-protocol-version", "if-match", "if-none-match", "range",
-    "last-event-id", "x-omnigent-timezone", "x-omnigent-background-session-titles",
-    "x-omnigent-codex-goal-read", "x-omnigent-hold-when-host-offline",
+    "accept", "content-type", "connect-protocol-version", "if-match", "if-none-match", "range", "last-event-id",
+    "x-omnigent-timezone", "x-omnigent-background-session-titles", "x-omnigent-codex-goal-read", "x-omnigent-hold-when-host-offline",
   ]
   private static let responseNames: Set<String> = [
-    "content-type", "content-length", "content-disposition", "content-range", "accept-ranges",
-    "etag", "last-modified", "retry-after", "x-omnigent-file-scope",
+    "content-type", "content-length", "content-disposition", "content-range", "accept-ranges", "etag", "last-modified", "retry-after", "x-omnigent-file-scope",
   ]
-  var isValidRequestHeader: Bool {
-    Self.requestNames.contains(name.lowercased()) && value.utf8.count <= 8192
-      && !hasControlCharacters(value)
-  }
-  static func response(_ headers: [HttpHeader]) -> [Self] {
-    headers.filter { responseNames.contains($0.name.lowercased()) }.map(Self.init)
-  }
+  var isValidRequestHeader: Bool { Self.requestNames.contains(name.lowercased()) && value.utf8.count <= 8192 && !hasControlCharacters(value) }
+  static func response(_ headers: [HttpHeader]) -> [Self] { headers.filter { responseNames.contains($0.name.lowercased()) }.map(Self.init) }
 }
 enum PairedTransportFrame: Codable, Sendable {
   case response(status: UInt16, headers: [PairedTransportHeader])
   case bytes(Data)
   case finished, opened
-  case
-    text(PairedSocketText)
+  case text(PairedSocketText)
   case binary(Data)
   case closed(code: UInt16, reason: String)
-  case
-    rejected(status: UInt16)
+  case rejected(status: UInt16)
   case failure(String)
   static func text(_ value: String) -> Self { .text(PairedSocketText(value)) }
 }
@@ -1022,9 +793,7 @@ struct PairedSocketText: Codable, Sendable {
   init(_ value: String) { self.value = value }
   init(from decoder: any Decoder) throws {
     let data = try decoder.singleValueContainer().decode(Data.self)
-    guard data.count <= URLSessionWebSocketTransport.maximumMessageSize,
-      let text = String(data: data, encoding: .utf8)
-    else { throw PairedTransportError.invalidFrame }
+    guard data.count <= URLSessionWebSocketTransport.maximumMessageSize, let text = String(data: data, encoding: .utf8) else { throw PairedTransportError.invalidFrame }
     value = text
   }
   func encode(to encoder: any Encoder) throws {
@@ -1035,9 +804,6 @@ struct PairedSocketText: Codable, Sendable {
 enum PairedTransportError: LocalizedError {
   case invalidRequest, invalidFrame
   var errorDescription: String? {
-    switch self {
-    case .invalidRequest: "The request is outside the shared workspace."
-    case .invalidFrame: "The paired device sent an unexpected transport frame."
-    }
+    self == .invalidRequest ? "The request is outside the shared workspace." : "The paired device sent an unexpected transport frame."
   }
 }

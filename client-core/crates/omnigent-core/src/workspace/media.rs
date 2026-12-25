@@ -1,45 +1,27 @@
 //! Which files play as video or show as a PDF, and a recording's chapters.
 
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{pub_enums, pub_structs, table};
 
-const VIDEO_TYPES: [&str; 5] = [
-    "video/mp4",
-    "video/webm",
-    "video/quicktime",
-    "video/ogg",
-    "video/x-m4v",
-];
-
-const VIDEO_TYPE_BY_EXTENSION: [(&str, &str); 5] = [
-    ("mp4", "video/mp4"),
-    ("m4v", "video/x-m4v"),
-    ("webm", "video/webm"),
-    ("mov", "video/quicktime"),
-    ("ogv", "video/ogg"),
-];
+const VIDEO_TYPES: [&str; 5] =
+    table! { "video/mp4", "video/webm", "video/quicktime", "video/ogg", "video/x-m4v" };
+const VIDEO_TYPE_BY_EXTENSION: [(&str, &str); 5] = table! {
+    ("mp4", "video/mp4"), ("m4v", "video/x-m4v"), ("webm", "video/webm"),
+    ("mov", "video/quicktime"), ("ogv", "video/ogg")
+};
 
 const OCTET_STREAM: &str = "application/octet-stream";
 const TRANSPORT_STREAM: &str = "video/mp2t";
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ModelFormat => "A 3D model format the viewer reads (web `ModelFormat`)." {
-        Stl => "Stereolithography, binary or text.",
-        ThreeMf => "3D Manufacturing Format.",
-        Obj => "Wavefront OBJ text.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ModelFormat { Stl, ThreeMf, Obj }
 }
 
-const MODEL_TYPES: [(&str, ModelFormat); 6] = [
-    ("model/stl", ModelFormat::Stl),
-    ("application/sla", ModelFormat::Stl),
-    ("application/vnd.ms-pki.stl", ModelFormat::Stl),
-    ("model/3mf", ModelFormat::ThreeMf),
-    (
-        "application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
-        ModelFormat::ThreeMf,
-    ),
-    ("model/obj", ModelFormat::Obj),
-];
+const MODEL_TYPES: [(&str, ModelFormat); 6] = table! {
+    ("model/stl", ModelFormat::Stl), ("application/sla", ModelFormat::Stl),
+    ("application/vnd.ms-pki.stl", ModelFormat::Stl), ("model/3mf", ModelFormat::ThreeMf),
+    ("application/vnd.ms-package.3dmanufacturing-3dmodel+xml", ModelFormat::ThreeMf),
+    ("model/obj", ModelFormat::Obj)
+};
 
 /// The 3D model format `path` previews as (web `getModelFormat`): a recognized type wins, else a `.stl`, `.3mf` or `.obj` name, since servers often send these as octet streams or text.
 #[must_use]
@@ -121,11 +103,7 @@ const MAX_CHAPTERS: usize = 200;
 const MAX_CHAPTER_TITLE: usize = 500;
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct VideoChapter => "One chapter of a recording: where it starts and ends, in seconds, and its title." {
-        pub time: f64 => "Start, in seconds.",
-        pub end: f64 => "End, in seconds.",
-        pub title: String => "The cue's text, trimmed.",
-    }
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct VideoChapter { pub time: f64, pub end: f64, pub title: String }
 }
 
 fn timestamp(text: &str) -> Option<f64> {
@@ -223,37 +201,29 @@ mod tests {
         ModelFormat as M, allowed_video_type, is_pdf_file, is_video_file, model_format,
         parse_video_chapters,
     };
+    use crate::testing::{asserts, for_cases};
 
     #[test]
     fn media_classification_and_webvtt_chapters() {
         let oct = Some("application/octet-stream");
-        for (p, ct, exp) in [
-            ("part.STL", None, Some(M::Stl)),
-            ("a/b.3mf", oct, Some(M::ThreeMf)),
-            ("mesh.txt", Some("model/obj"), Some(M::Obj)),
-            ("notes.md", None, None),
-        ] {
+        for_cases! { (p, ct, exp) in { ("part.STL", None, Some(M::Stl)); ("a/b.3mf", oct, Some(M::ThreeMf)); ("mesh.txt", Some("model/obj"), Some(M::Obj)); ("notes.md", None, None); } {
             assert_eq!(model_format(p, ct), exp);
-        }
-        assert!(is_video_file("clip.webm?raw#t=3", None));
-        assert!(is_video_file("rec", Some("video/mp4; codecs=avc1")));
-        assert!(!is_video_file("main.ts", Some("video/mp2t")));
-        assert!(!is_video_file("clip.mp4", Some("text/plain")));
-        for (ct, p, exp) in [
-            (Some("Video/QuickTime; x=1"), "x", Some("video/quicktime")),
-            (Some("video/x-matroska"), "a.mp4", None),
-            (oct, "a.ogv", Some("video/ogg")),
-            (None, "a.mp4?x", None),
-        ] {
+        }}
+        for_cases! { (ct, p, exp) in { (Some("Video/QuickTime; x=1"), "x", Some("video/quicktime")); (Some("video/x-matroska"), "a.mp4", None); (oct, "a.ogv", Some("video/ogg")); (None, "a.mp4?x", None); } {
             assert_eq!(allowed_video_type(ct, p), exp);
-        }
-        assert!(is_pdf_file("Report.PDF", None) && is_pdf_file("r", Some("application/pdf")));
-        assert!(!is_pdf_file("r.pdf", oct));
+        }}
         let vtt = "WEBVTT\r\n\r\nNOTE skip\r\n\r\n2\r\n00:05.250 --> 00:09.000 align:start\r\n  Open  \r\n\r\n1\r\n00:00.000 --> 00:05.250\r\nSign in\r\n\r\n01:00:00.000 --> 01:00:01.500\r\nLast\r\n\r\n00:00.000 --> 00:05.250\r\nSign in\r\n";
         let ch = parse_video_chapters(vtt);
-        let titles: Vec<_> = ch.iter().map(|c| c.title.as_str()).collect();
-        assert_eq!(titles, ["Sign in", "Open", "Last"]);
-        assert!((ch[1].time - 5.25).abs() < 1e-9 && (ch[2].time - 3600.0).abs() < 1e-9);
+        asserts! {
+            is_video_file("clip.webm?raw#t=3", None); is_video_file("rec", Some("video/mp4; codecs=avc1"));
+            !is_video_file("main.ts", Some("video/mp2t")); !is_video_file("clip.mp4", Some("text/plain"));
+            is_pdf_file("Report.PDF", None); is_pdf_file("r", Some("application/pdf")); !is_pdf_file("r.pdf", oct);
+            (ch[1].time - 5.25).abs() < 1e-9 && (ch[2].time - 3600.0).abs() < 1e-9;
+        }
+        assert_eq!(
+            ch.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(),
+            ["Sign in", "Open", "Last"]
+        );
         let mut many = String::from("WEBVTT");
         for i in 0..201 {
             std::fmt::Write::write_fmt(

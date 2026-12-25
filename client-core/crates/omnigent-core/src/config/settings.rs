@@ -23,9 +23,9 @@ pub mod keys {
 pub const MAX_RECENT_SERVERS: usize = 5;
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] #[error("{message}")] pub struct SettingsStorageError => "A host storage failure, with the platform's message." {
-        pub message: String => "Host-provided detail.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] #[error("{message}")] pub struct SettingsStorageError { pub message: String }
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct ElectronImportReport { pub imported_server_url: bool, pub imported_recent_servers: usize, pub skipped: Vec<SkippedSetting> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SkippedSetting { pub key: String, pub value: String, pub reason: SkipReason }
 }
 
 /// Host key-value persistence (`UserDefaults`, a JSON file, `localStorage`).
@@ -42,19 +42,17 @@ pub trait SettingsStorage {
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum SettingsError => "Why a settings operation failed." {
-        #[error("settings storage failed for {key}: {source}")] Storage { key: String => "The key being read or written.", #[source] source: SettingsStorageError => "The host's error.", } => "The host store failed for `key`.",
-        #[error("stored setting {key} is not {expected}")] UnexpectedValue { key: String => "The key.", expected: &'static str => "What was expected, for example `\"an array of strings\"`.", } => "The stored value under `key` has the wrong type.",
-        #[error("the settings to import are not a JSON object")] ImportNotAnObject => "The Electron settings to import are not a JSON object.",
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum SettingsError {
+        #[error("settings storage failed for {key}: {source}")] Storage { key: String, #[source] source: SettingsStorageError },
+        #[error("stored setting {key} is not {expected}")] UnexpectedValue { key: String, expected: &'static str },
+        #[error("the settings to import are not a JSON object")] ImportNotAnObject,
     }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum SkipReason { NotAString, NotAnArray, AlreadySet, RecentServersFull }
 }
 
-/// The user's server settings over a host store.
-#[derive(Debug)]
-pub struct SettingsStore<S> {
-    storage: S,
-    server_url: Option<String>,
-    recent_servers: Vec<String>,
+pub_structs! {
+    /// The user's server settings over a host store.
+    #[derive(Debug)] pub struct SettingsStore<S> { storage: S, server_url: Option<String>, recent_servers: Vec<String> }
 }
 
 impl<S: SettingsStorage> SettingsStore<S> {
@@ -341,28 +339,6 @@ impl<S: SettingsStorage> SettingsStore<S> {
     }
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct ElectronImportReport => "What [`SettingsStore::import_electron_settings`] did." {
-        pub imported_server_url: bool => "Whether `server_url` became the saved server.",
-        pub imported_recent_servers: usize => "How many recent servers were added.",
-        pub skipped: Vec<SkippedSetting> => "Values that were not imported, and why.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SkippedSetting => "One Electron setting that was not imported." {
-        pub key: String => "The Electron key, with an index for list entries (`recent_servers[2]`).",
-        pub value: String => "The value as JSON text.",
-        pub reason: SkipReason => "Why it was skipped.",
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum SkipReason => "Why an Electron setting was not imported." {
-        NotAString => "The value is not a string.",
-        NotAnArray => "The value is not an array.",
-        AlreadySet => "The native store already has a saved server.",
-        RecentServersFull => "The recent-server list is already at [`MAX_RECENT_SERVERS`].",
-    }
-}
-
 fn with_recent(url: &str, existing: &[String]) -> Vec<String> {
     std::iter::once(url)
         .chain(
@@ -449,6 +425,7 @@ fn read_string_list(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{asserts, chk, eqs};
     use serde_json::json;
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -486,38 +463,25 @@ mod tests {
             s.remember_recent_server(&format!("https://{h}.example.com"))
                 .unwrap();
         }
-        assert_eq!(s.recent_servers().len(), MAX_RECENT_SERVERS);
-        assert_eq!(s.recent_servers()[0], "https://c.example.com");
         let saved = "https://omnigent.example.com/omnigent";
         s.set_server_url(Some(saved.into())).unwrap();
-        assert_eq!(
-            s.known_server_url("https://omnigent.example.com"),
-            Some(saved)
-        );
         s.allow_protocol("VSCode", "https://one.example.com")
             .unwrap();
-        assert!(
-            s.is_protocol_allowed("vscode", "https://one.example.com")
-                .unwrap()
-        );
-        assert!(
-            !s.is_protocol_allowed("vscode", "https://two.example.com")
-                .unwrap()
-        );
-        assert!(
-            s.suppress_auto_opening_oidc_server("https://OMNIGENT.example.com/omnigent/")
-                .unwrap()
-        );
-        assert_eq!(s.auto_open_server_url().unwrap(), None);
+        eqs! {
+            (s.recent_servers().len(), s.recent_servers()[0].as_str()) => (MAX_RECENT_SERVERS, "https://c.example.com");
+            s.known_server_url("https://omnigent.example.com") => Some(saved);
+        }
+        asserts! {
+            s.is_protocol_allowed("vscode", "https://one.example.com").unwrap();
+            !s.is_protocol_allowed("vscode", "https://two.example.com").unwrap();
+            s.suppress_auto_opening_oidc_server("https://OMNIGENT.example.com/omnigent/").unwrap();
+            s.auto_open_server_url().unwrap().is_none();
+        }
         s.connection_succeeded().unwrap();
         assert_eq!(s.auto_open_server_url().unwrap(), Some(saved));
         assert!(s.stop_auto_opening_oidc_server(saved).unwrap());
-        assert_eq!(s.server_url(), None);
         *mem.fail_writes.borrow_mut() = true;
-        assert!(matches!(
-            s.set_server_url(Some("https://a.example.com".into())),
-            Err(SettingsError::Storage { .. })
-        ));
+        chk! { s.set_server_url(Some("https://a.example.com".into())) => Err(SettingsError::Storage { .. }); }
         assert_eq!(s.server_url(), None);
         let mut imp = SettingsStore::load(MemoryStorage::default()).unwrap();
         imp.remember_recent_server("https://native.example.com")
@@ -526,14 +490,10 @@ mod tests {
             "server_url": "http://localhost:8000/",
             "recent_servers": ["http://localhost:8000/", 7, "https://b.example.com", "https://c.example.com", "https://d.example.com", "https://e.example.com"]
         })).unwrap();
-        assert!(rep.imported_server_url && rep.imported_recent_servers == 4);
-        assert_eq!(
-            rep.skipped.iter().map(|x| x.reason).collect::<Vec<_>>(),
-            [SkipReason::NotAString, SkipReason::RecentServersFull]
-        );
-        assert_eq!(
-            imp.import_electron_settings(&json!([])),
-            Err(SettingsError::ImportNotAnObject)
-        );
+        eqs! {
+            (rep.imported_server_url, rep.imported_recent_servers) => (true, 4);
+            rep.skipped.iter().map(|x| x.reason).collect::<Vec<_>>() => [SkipReason::NotAString, SkipReason::RecentServersFull];
+            imp.import_electron_settings(&json!([])) => Err(SettingsError::ImportNotAnObject);
+        }
     }
 }

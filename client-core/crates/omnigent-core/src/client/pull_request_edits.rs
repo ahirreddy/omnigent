@@ -1,19 +1,17 @@
 //! Changes to a session's pull requests, which the server forwards to the session's host.
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::custom_agents::Part;
-use super::json::{
-    as_object, opt_array, opt_bool_or, opt_object, opt_str, opt_str_trimmed, put_opt, req_str,
-};
+use super::json::Obj;
 use super::pull_request_detail::{
     PullRequestComment, PullRequestInfo, PullRequestLabel, PullRequestReviewer, ReviewerKind,
-    decode_comment, decode_labels, decode_reviewers, github_resource, pr_query,
+    decode_comment, decode_labels, decode_reviewers, github_resource, pr_query, reviewer_kind,
 };
-use super::requests::{acknowledgement, invalid_input, malformed, uncertain};
+use super::requests::{acknowledgement, invalid_input, malformed, rejected, uncertain};
 use super::{ClientCore, SessionError, lock};
 use crate::http::HttpTransport;
-use crate::macros::{enum_table, pub_enums, pub_structs};
+use crate::macros::{enum_table, pub_structs};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
@@ -23,14 +21,11 @@ pub const MAX_IMAGE_ATTACHMENT_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_VIDEO_ATTACHMENT_BYTES: u64 = 70 * 1024 * 1024;
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestText => "The PR's title and description after an edit, as the provider stored them." {
-        pub title: String => "The title.",
-        pub body: Option<String> => "The Markdown description; `None` when empty.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestText => "Edited PR title and description." {
+        pub title: String, pub body: Option<String>,
     }
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct PullRequestAttachment => "An uploaded description attachment." {
-        pub url: String => "The address to embed.",
-        pub name: String => "The file name the provider stored.",
-        pub content_type: String => "Its media type.",
+        pub url: String, pub name: String, pub content_type: String,
     }
 }
 
@@ -79,11 +74,9 @@ pub fn attachment_problem(file_name: &str, content_type: &str, size: u64) -> Opt
     })
 }
 
-pub_enums! {
+client_enums! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum MergeMethod => "How a PR is merged." {
-        Merge => "A merge commit.",
-        Squash => "One squashed commit.",
-        Rebase => "The commits rebased onto the base.",
+        Merge, Squash, Rebase,
     }
 }
 
@@ -103,27 +96,21 @@ fn merge_as_unsupported(status: u16, message: &str) -> bool {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct MergeOptions => "The merge methods the PR's repository allows." {
-        pub methods: Vec<MergeMethod> => "Allowed methods, in the provider's order.",
-        pub default_method: Option<MergeMethod> => "The one to preselect.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct MergeOptions => "Allowed merge methods for the PR." {
+        pub methods: Vec<MergeMethod>, pub default_method: Option<MergeMethod>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewCandidate => "Someone a review can be requested from." {
-        pub login: String => "Login or team slug.",
-        pub kind: ReviewerKind => "User or team.",
-        pub name: Option<String> => "The display name.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewCandidate => "Candidate reviewer for a PR." {
+        pub login: String, pub kind: ReviewerKind, pub name: Option<String>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewerTarget => "A reviewer named in a request or withdrawal." {
-        pub login: String => "Login or team slug.",
-        pub kind: ReviewerKind => "User or team.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ReviewerTarget => "Reviewer in a request or withdrawal." {
+        pub login: String, pub kind: ReviewerKind,
     }
 }
 
 /// A list the host may have cut short.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Capped<Item> {
-    /// The items.
     pub items: Vec<Item>,
-    /// The repository has more than the host lists.
     pub has_more: bool,
 }
 
@@ -153,12 +140,12 @@ impl<T: HttpTransport> ClientCore<T> {
         decode: impl FnOnce(&Value) -> Result<R, String>,
     ) -> Result<R, SessionError> {
         let path = github_resource(session_id, resource)?;
-        let result = self
-            .host_resource_read(&path, &pr_query(Some(pr_url)))
-            .await
-            .and_then(|value| decode(&value).map_err(malformed(&path)));
-        self.dispatch();
-        result
+        dispatch!(
+            self,
+            self.host_resource_read(&path, &pr_query(Some(pr_url)))
+                .await
+                .and_then(|value| decode(&value).map_err(malformed(&path)))
+        )
     }
 
     async fn pr_write<R>(
@@ -169,12 +156,12 @@ impl<T: HttpTransport> ClientCore<T> {
         decode: impl FnOnce(&Value) -> Result<R, String>,
     ) -> Result<R, SessionError> {
         let path = github_resource(session_id, resource)?;
-        let result = self
-            .write_pull_request_resource(&path, body)
-            .await
-            .and_then(|value| decode(&value).map_err(malformed(&path)));
-        self.dispatch();
-        result
+        dispatch!(
+            self,
+            self.write_pull_request_resource(&path, body)
+                .await
+                .and_then(|value| decode(&value).map_err(malformed(&path)))
+        )
     }
 
     async fn update_linked(
@@ -190,8 +177,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Links the PR at `url` to the session; the host checks that its provider account can read it.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`]; the write errors, with the host's reason in [`SessionError::Rejected`]; [`SessionError::DeliveryUncertain`] for an unreadable answer.
     pub async fn link_pull_request(
         &self,
         session_id: &str,
@@ -204,8 +189,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Unlinks the PR at `url` from the session.
-    /// # Errors
-    /// As [`ClientCore::link_pull_request`].
     pub async fn unlink_pull_request(
         &self,
         session_id: &str,
@@ -215,26 +198,22 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The labels `pr_url`'s repository offers, sorted by name.
-    /// # Errors
-    /// The host read errors (see [`ClientCore::pull_request_info`]).
     pub async fn pull_request_repository_labels(
         &self,
         session_id: &str,
         pr_url: &str,
     ) -> Result<Capped<PullRequestLabel>, SessionError> {
         self.pr_read(session_id, "labels", pr_url, |value| {
-            let object = as_object(value, "list")?;
+            let obj = Obj::of(value, "list")?;
             Ok(Capped {
-                items: decode_labels(object, "data")?,
-                has_more: opt_bool_or(object, "has_more", false)?,
+                items: decode_labels(obj.0, "data")?,
+                has_more: obj.bool("has_more")?,
             })
         })
         .await
     }
 
     /// Adds and removes labels on `pr_url`; answers its labels afterwards.
-    /// # Errors
-    /// As [`ClientCore::link_pull_request`].
     pub async fn update_pull_request_labels(
         &self,
         session_id: &str,
@@ -244,14 +223,12 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<Vec<PullRequestLabel>, SessionError> {
         let body = json!({ "pr_url": pr_url, "add": add, "remove": remove });
         self.pr_write(session_id, "labels", &body, |value| {
-            decode_labels(as_object(value, "labels")?, "labels")
+            decode_labels(Obj::of(value, "labels")?.0, "labels")
         })
         .await
     }
 
     /// The users and teams a review of `pr_url` can be requested from: users, then teams.
-    /// # Errors
-    /// The host read errors.
     pub async fn pull_request_review_candidates(
         &self,
         session_id: &str,
@@ -262,8 +239,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Requests reviews from `add` and withdraws pending requests from `remove`; answers the PR's reviewers afterwards.
-    /// # Errors
-    /// As [`ClientCore::link_pull_request`].
     pub async fn update_pull_request_reviewers(
         &self,
         session_id: &str,
@@ -273,30 +248,27 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<Vec<PullRequestReviewer>, SessionError> {
         let body = json!({ "pr_url": pr_url, "add": targets(add), "remove": targets(remove) });
         self.pr_write(session_id, "reviewers", &body, |value| {
-            decode_reviewers(as_object(value, "reviewers")?, "reviewers")
+            decode_reviewers(Obj::of(value, "reviewers")?.0, "reviewers")
         })
         .await
     }
 
     /// The merge methods `pr_url`'s repository allows.
-    /// # Errors
-    /// The host read errors.
     pub async fn pull_request_merge_options(
         &self,
         session_id: &str,
         pr_url: &str,
     ) -> Result<MergeOptions, SessionError> {
         self.pr_read(session_id, "merge-options", pr_url, |value| {
-            let object = as_object(value, "merge options")?;
-            let methods = opt_array(object, "methods")?
+            let obj = Obj::of(value, "merge options")?;
+            let methods = obj
+                .opt_arr("methods")?
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
                 .filter_map(MergeMethod::parse)
                 .collect();
-            let default_method = opt_str(object, "default")?
-                .as_deref()
-                .and_then(MergeMethod::parse);
+            let default_method = obj.str("default")?.as_deref().and_then(MergeMethod::parse);
             Ok(MergeOptions {
                 methods,
                 default_method,
@@ -306,8 +278,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Merges `pr_url` with `method`, only while its head is still `expected_head` (the commit the user saw).
-    /// # Errors
-    /// [`SessionError::InvalidInput`] without a head; as [`ClientCore::link_pull_request`].
     pub async fn merge_pull_request(
         &self,
         session_id: &str,
@@ -320,8 +290,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Merges `pr_url` as [`ClientCore::merge_pull_request`] does; with `account`, through the host's `merge-as` route, which runs the merge as that account.
-    /// # Errors
-    /// As [`ClientCore::merge_pull_request`]; a server or host without `merge-as` is [`SessionError::Rejected`] with [`MERGE_AS_UNSUPPORTED`].
     pub async fn merge_pull_request_as(
         &self,
         session_id: &str,
@@ -333,55 +301,45 @@ impl<T: HttpTransport> ClientCore<T> {
         if expected_head.is_empty() {
             return Err(invalid_input("Refresh the pull request before merging it."));
         }
-        let mut body = Map::new();
-        body.insert("pr_url".to_owned(), json!(pr_url));
-        body.insert("merge_method".to_owned(), json!(method.wire()));
-        body.insert("expected_head".to_owned(), json!(expected_head));
-        put_opt(&mut body, "account", account.map(|a| json!(a)));
+        let body = json_map!(
+            "pr_url" => pr_url, "merge_method" => method.wire(), "expected_head" => expected_head;
+            "account" => account,
+        );
         let route = if account.is_some() {
             "merge-as"
         } else {
             "merge"
         };
-        self.pr_write(session_id, route, &Value::Object(body), |_| Ok(()))
+        self.pr_write(session_id, route, &body, |_| Ok(()))
             .await
             .map_err(|error| match error {
                 SessionError::Rejected { status, message }
                     if account.is_some() && merge_as_unsupported(status, &message) =>
                 {
-                    SessionError::Rejected {
-                        status,
-                        message: MERGE_AS_UNSUPPORTED.to_owned(),
-                    }
+                    rejected(status, MERGE_AS_UNSUPPORTED)
                 }
                 other => other,
             })
     }
 
     /// Saves the provider account the host reads and writes the session's PRs as, for the repository of `pr_url` (the host's default PR when `None`); answers the info read as that account.
-    /// # Errors
-    /// As [`ClientCore::link_pull_request`].
     pub async fn set_pull_request_account(
         &self,
         session_id: &str,
         pr_url: Option<&str>,
         account: &str,
     ) -> Result<PullRequestInfo, SessionError> {
-        let mut body = Map::new();
-        body.insert("account".to_owned(), json!(account));
-        put_opt(&mut body, "pr_url", pr_url.map(|url| json!(url)));
+        let body = json_map!("account" => account; "pr_url" => pr_url);
         self.pr_write(
             session_id,
             "preferences",
-            &Value::Object(body),
+            &body,
             PullRequestInfo::from_value,
         )
         .await
     }
 
     /// Changes the workspace's base to a remote the host currently offers to this viewer.
-    /// # Errors
-    /// Refuses stale choices before writing.
     pub async fn set_pull_request_base_remote(
         &self,
         session_id: &str,
@@ -423,8 +381,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Turns off `pr_url`'s auto-merge.
-    /// # Errors
-    /// As [`ClientCore::link_pull_request`].
     pub async fn disable_pull_request_auto_merge(
         &self,
         session_id: &str,
@@ -440,8 +396,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Posts a conversation comment on `pr_url`; answers the comment as the provider stored it.
-    /// # Errors
-    /// [`SessionError::InvalidInput`] for a blank comment; as [`ClientCore::link_pull_request`].
     pub async fn post_pull_request_comment(
         &self,
         session_id: &str,
@@ -451,18 +405,21 @@ impl<T: HttpTransport> ClientCore<T> {
         if body.trim().is_empty() {
             return Err(invalid_input("Write a comment before posting it."));
         }
-        let request = json!({ "pr_url": pr_url, "body": body });
-        self.pr_write(session_id, "comments", &request, |value| {
-            let object = as_object(value, "comment")?;
-            let comment = opt_object(object, "comment")?.ok_or("`comment` is missing")?;
-            decode_comment(comment)
-        })
+        self.pr_write(
+            session_id,
+            "comments",
+            &json!({ "pr_url": pr_url, "body": body }),
+            |value| {
+                let comment = Obj::of(value, "comment")?
+                    .obj("comment")?
+                    .ok_or("`comment` is missing")?;
+                decode_comment(comment.0)
+            },
+        )
         .await
     }
 
     /// Replaces `pr_url`'s title and/or description; `None` keeps one as it is.
-    /// # Errors
-    /// [`SessionError::InvalidInput`] for a blank title or nothing to change; as [`ClientCore::link_pull_request`].
     pub async fn update_pull_request_details(
         &self,
         session_id: &str,
@@ -477,31 +434,18 @@ impl<T: HttpTransport> ClientCore<T> {
         if title.is_none() && body.is_none() {
             return Err(invalid_input("Change the title or the description first."));
         }
-        let mut fields = Map::new();
-        fields.insert("pr_url".to_owned(), Value::String(pr_url.to_owned()));
-        put_opt(
-            &mut fields,
-            "title",
-            title.map(|t| Value::String(t.to_owned())),
-        );
-        put_opt(
-            &mut fields,
-            "body",
-            body.map(|b| Value::String(b.to_owned())),
-        );
-        self.pr_write(session_id, "details", &Value::Object(fields), |value| {
-            let object = as_object(value, "details")?;
+        let fields = json_map!("pr_url" => pr_url; "title" => title, "body" => body);
+        self.pr_write(session_id, "details", &fields, |value| {
+            let obj = Obj::of(value, "details")?;
             Ok(PullRequestText {
-                title: req_str(object, "title")?,
-                body: opt_str_trimmed(object, "body")?,
+                title: obj.req_str("title")?,
+                body: obj.trimmed("body")?,
             })
         })
         .await
     }
 
     /// Uploads an image or video for `pr_url`'s description; the PR is unchanged until a description that embeds it is saved.
-    /// # Errors
-    /// [`SessionError::InvalidInput`] for a file of the wrong type or size; as [`ClientCore::link_pull_request`].
     pub async fn upload_pull_request_attachment(
         &self,
         session_id: &str,
@@ -556,13 +500,15 @@ impl<T: HttpTransport> ClientCore<T> {
                 let response = self.write(prepared).await?;
                 acknowledgement(&path, &response)?
             };
-            let object = as_object(&value, "attachment").map_err(malformed(&path))?;
+            let obj = Obj::of(&value, "attachment").map_err(malformed(&path))?;
             Ok(PullRequestAttachment {
-                url: req_str(object, "url").map_err(malformed(&path))?,
-                name: opt_str(object, "name")
+                url: obj.req_str("url").map_err(malformed(&path))?,
+                name: obj
+                    .str("name")
                     .map_err(malformed(&path))?
                     .unwrap_or_else(|| name.to_owned()),
-                content_type: opt_str(object, "content_type")
+                content_type: obj
+                    .str("content_type")
                     .map_err(malformed(&path))?
                     .unwrap_or_else(|| content_type.to_owned()),
             })
@@ -571,21 +517,16 @@ impl<T: HttpTransport> ClientCore<T> {
 }
 
 pub(super) fn decode_candidates(value: &Value) -> Result<Capped<ReviewCandidate>, String> {
-    let object = as_object(value, "list")?;
-    let mut items = Vec::new();
-    for candidate in super::json::opt_objects(object, "data")? {
-        items.push(ReviewCandidate {
-            login: req_str(candidate, "login")?,
-            kind: if opt_str(candidate, "kind")?.as_deref() == Some("team") {
-                ReviewerKind::Team
-            } else {
-                ReviewerKind::User
-            },
-            name: opt_str(candidate, "name")?,
-        });
-    }
+    let obj = Obj::of(value, "list")?;
+    let items = obj.map_objs("data", |c| {
+        Ok(ReviewCandidate {
+            login: c.req_str("login")?,
+            kind: reviewer_kind(c.str("kind")?.as_deref()),
+            name: c.str("name")?,
+        })
+    })?;
     Ok(Capped {
         items,
-        has_more: opt_bool_or(object, "has_more", false)?,
+        has_more: obj.bool("has_more")?,
     })
 }

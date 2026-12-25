@@ -51,12 +51,11 @@ internal import os
   @ObservationIgnored var outgoingTap: ((OWLMessageKind, UInt64, WireDecoder) -> Void)?
   /// Creates a session. Nothing launches until `start()`.
   public init(configuration: SessionConfiguration) {
-    self.configuration = configuration
-    extensionDirectories = configuration.extensionDirectories
+    (self.configuration, extensionDirectories) = (configuration, configuration.extensionDirectories)
     downloads.session = self
-    terminationObserver = NotificationCenter.default.addObserver(
-      forName: NSApplication.willTerminateNotification, object: nil, queue: .main
-    ) { [weak self] _ in MainActor.assumeIsolated { self?.shutdown() } }
+    terminationObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.shutdown() }
+    }
   }
   /// Whether Chromium is running.
   public var isReady: Bool { if case .ready = state { true } else { false } }
@@ -65,18 +64,11 @@ internal import os
   /// Whether the running host supports browsing state, mute, and hard reload (protocol 1.2+).
   public var supportsBrowsing: Bool { isReady && hostMinor >= UInt64(OWL_PROTOCOL_MINOR_BROWSING) }
   /// Whether the running host loads extensions: protocol 1.7 or later.
-  public var supportsExtensions: Bool {
-    isReady && hostMinor >= UInt64(OWL_PROTOCOL_MINOR_EXTENSIONS)
-  }
+  public var supportsExtensions: Bool { isReady && hostMinor >= UInt64(OWL_PROTOCOL_MINOR_EXTENSIONS) }
   /// The running host, if any.
   public var hostInfo: HostInfo? { if case .ready(let info) = state { info } else { nil } }
   /// Launches or restarts the host asynchronously; no-op while launching or ready.
-  public func start() {
-    switch state {
-    case .launching, .ready: return
-    case .idle, .failed, .crashed, .stopped: launch()
-    }
-  }
+  public func start() { if !isReady, state != .launching { launch() } }
   /// Kills any running host and launches a new one. Profiles and views are re-created.
   public func restart() {
     if let process {
@@ -91,16 +83,13 @@ internal import os
     state = .stopped
     guard let process else { return }
     do { try channel?.send(.shutdown) } catch {
-      Logger.session.error(
-        "Shutdown request failed, killing the host: \(error.localizedDescription, privacy: .public)")
+      Logger.session.error("Shutdown request failed, killing the host: \(error.localizedDescription, privacy: .public)")
       process.kill()
     }
     if !process.waitForExit(timeout: configuration.shutdownGrace) {
       Logger.session.error("The host did not exit within the grace period; killing it.")
       process.kill()
-      if !process.waitForExit(timeout: .seconds(1)) {
-        Logger.session.error("The host \(process.pid) survived SIGKILL for 1s.")
-      }
+      if !process.waitForExit(timeout: .seconds(1)) { Logger.session.error("The host \(process.pid) survived SIGKILL for 1s.") }
     }
     tearDownConnection()
     failReplies(.notReady)
@@ -116,9 +105,7 @@ internal import os
       case .failed(let error), .crashed(let error): throw error
       case .idle, .stopped: throw .notReady
       }
-      if ContinuousClock.now >= deadline {
-        throw .hostTimedOut(phase: "start-up", seconds: Double(timeout.components.seconds))
-      }
+      if ContinuousClock.now >= deadline { throw .hostTimedOut(phase: "start-up", seconds: Double(timeout.components.seconds)) }
       do { try await Task.sleep(for: .milliseconds(20)) } catch { throw .notReady }
     }
   }
@@ -126,22 +113,15 @@ internal import os
   public func profile(identifier: String, persistence: Profile.Persistence) -> Profile {
     let key = "\(persistence == .persistent ? "p" : "e"):\(identifier)"
     if let existing = profilesByKey[key] { return existing }
-    let profile = Profile(
-      session: self, id: allocateID(), identifier: identifier, persistence: persistence)
+    let profile = Profile(session: self, id: allocateID(), identifier: identifier, persistence: persistence)
     (profilesByKey[key], profiles[profile.id]) = (profile, profile)
     if isReady { createInHost(profile) }
     return profile
   }
   /// A fresh isolated in-memory profile; close it when done to free storage.
-  public func makeEphemeralProfile(label: String = "agent") -> Profile {
-    profile(identifier: "\(label):\(UUID().uuidString)", persistence: .ephemeral)
-  }
-  func allocateID() -> UInt64 {
-    defer { nextObjectID += 1 }
-    return nextObjectID
-  }
-  func post(_ kind: OWLMessageKind, target: UInt64, _ fields: WireEncoder = WireEncoder()
-  ) throws(WebLayerError) {
+  public func makeEphemeralProfile(label: String = "agent") -> Profile { profile(identifier: "\(label):\(UUID().uuidString)", persistence: .ephemeral) }
+  func allocateID() -> UInt64 { exchange(&nextObjectID, nextObjectID + 1) }
+  func post(_ kind: OWLMessageKind, target: UInt64, _ fields: WireEncoder = WireEncoder()) throws(WebLayerError) {
     if let outgoingTap {
       outgoingTap(kind, target, try WireDecoder(fields.bytes))
       return
@@ -152,21 +132,18 @@ internal import os
       throw error
     }
   }
-  func request(_ kind: OWLMessageKind, target: UInt64, _ fields: WireEncoder = WireEncoder()
-  ) async throws(WebLayerError) -> WireDecoder {
+  func request(_ kind: OWLMessageKind, target: UInt64, _ fields: WireEncoder = WireEncoder()) async throws(WebLayerError) -> WireDecoder {
     guard isReady, let channel else { throw .notReady }
-    let id = nextRequestID
-    nextRequestID += 1
-    let result: Result<WireDecoder, WebLayerError> = await withCheckedContinuation { continuation in
-      replies[id] = { continuation.resume(returning: $0) }
+    let id = exchange(&nextRequestID, nextRequestID + 1)
+    let result: Result<WireDecoder, WebLayerError> = await withCheckedContinuation { cont in
+      replies[id] = { cont.resume(returning: $0) }
       do throws(WebLayerError) { try channel.send(kind, request: id, target: target, fields) } catch {
         replies.removeValue(forKey: id)?(.failure(error))
         return
       }
       let timeout = configuration.requestTimeout
       schedule(after: timeout, generation: generation) { session in
-        session.replies.removeValue(forKey: id)?(.failure(.hostTimedOut(
-              phase: "request \(kind.rawValue)", seconds: Double(timeout.components.seconds))))
+        session.replies.removeValue(forKey: id)?(.failure(.hostTimedOut(phase: "request \(kind.rawValue)", seconds: Double(timeout.components.seconds))))
       }
     }
     return try result.get()
@@ -180,10 +157,7 @@ internal import os
     profiles.removeValue(forKey: profile.id)
     profilesByKey = profilesByKey.filter { $0.value !== profile }
     guard isReady else { return }
-    do { try post(.profileDestroy, target: profile.id) } catch {
-      Logger.session.error(
-        "ProfileDestroy for \(profile.id) failed: \(error.localizedDescription, privacy: .public)")
-    }
+    do { try post(.profileDestroy, target: profile.id) } catch { Logger.session.error("ProfileDestroy for \(profile.id) failed: \(error.localizedDescription, privacy: .public)") }
   }
   func recover() { start() }
 }
@@ -196,16 +170,14 @@ struct HelloInfo {
 extension Session {
   func launch() {
     generation += 1
-    (pendingFailure, helloDuration, helloInfo, outstandingPing, launchStart) = (
-      nil, nil, nil, nil, .now)
+    (pendingFailure, helloDuration, helloInfo, outstandingPing, launchStart) = (nil, nil, nil, nil, .now)
     let executable = configuration.hostExecutableURL
     guard FileManager.default.isExecutableFile(atPath: executable.path) else {
       state = .failed(.hostNotBundled(path: configuration.hostAppURL.path))
       return
     }
     do throws(WebLayerError) { try sweepPendingDeletions() } catch {
-      Logger.session.error(
-        "Removing deleted profiles failed: \(error.localizedDescription, privacy: .public)")
+      Logger.session.error("Removing deleted profiles failed: \(error.localizedDescription, privacy: .public)")
       lastProtocolError = error
     }
     requestedMode = configuration.renderMode
@@ -226,31 +198,21 @@ extension Session {
     channel.onEvent = { [weak self] in self?.handle($0, generation: current) }
     channel.start()
     self.channel = channel
-    var arguments = [
-      "--owl-service=\(service)", "--owl-token=\(token)", "--owl-parent-pid=\(getpid())"]
-    let pipe = try makeDevToolsPipe(arguments: &arguments)
-    let process = try HostProcess(
-      executable: executable, arguments: arguments, descriptors: pipe?.childDescriptors ?? [:])
+    var args = ["--owl-service=\(service)", "--owl-token=\(token)", "--owl-parent-pid=\(getpid())"]
+    let pipe = try makeDevToolsPipe(arguments: &args)
+    let process = try HostProcess(executable: executable, arguments: args, descriptors: pipe?.childDescriptors ?? [:])
     adoptDevToolsPipe(pipe)
     channel.expect(pid: process.pid)
-    process.onExit = { [weak self] status, signaled in
-      self?.hostExited(status: status, signaled: signaled, generation: current)
-    }
+    process.onExit = { [weak self] status, signaled in self?.hostExited(status: status, signaled: signaled, generation: current) }
     (self.process, spawnDuration, state) = (process, ContinuousClock.now - launchStart, .launching)
     Logger.session.info("Spawned host \(process.pid)")
     logFreeze("kind=client-host-spawned pid=\(process.pid) generation=\(current)")
     let (handshake, ready) = (configuration.handshakeTimeout, configuration.readyTimeout)
     schedule(after: handshake, generation: current) {
-      if $0.helloDuration == nil {
-        $0.abortLaunch(
-          .hostTimedOut(phase: "the handshake", seconds: Double(handshake.components.seconds)))
-      }
+      if $0.helloDuration == nil { $0.abortLaunch(.hostTimedOut(phase: "the handshake", seconds: Double(handshake.components.seconds))) }
     }
     schedule(after: ready, generation: current) {
-      if case .launching = $0.state {
-        $0.abortLaunch(
-          .hostTimedOut(phase: "starting Chromium", seconds: Double(ready.components.seconds)))
-      }
+      if case .launching = $0.state { $0.abortLaunch(.hostTimedOut(phase: "starting Chromium", seconds: Double(ready.components.seconds))) }
     }
   }
   func abortLaunch(_ error: WebLayerError) {
@@ -258,8 +220,7 @@ extension Session {
     pendingFailure = error
     if let process { process.kill() } else { state = .failed(error) }
   }
-  func schedule(after delay: Duration, generation: Int, repeats: Bool = false,
-    _ action: @escaping @MainActor (Session) -> Void) {
+  func schedule(after delay: Duration, generation: Int, repeats: Bool = false, _ action: @escaping @MainActor (Session) -> Void) {
     let timer = Timer(timeInterval: delay.seconds, repeats: repeats) { [weak self] fired in
       let firedID = ObjectIdentifier(fired)
       MainActor.assumeIsolated {
@@ -272,8 +233,7 @@ extension Session {
     timers.append(timer)
   }
   func tearDownConnection() {
-    for timer in timers { timer.invalidate() }
-    timers.removeAll()
+    for timer in exchange(&timers, []) { timer.invalidate() }
     channel?.invalidate()
     devTools?.shutDown()
     (channel, process, outstandingPing, devTools) = (nil, nil, nil, nil)
@@ -302,8 +262,7 @@ extension Session {
     switch message.kind {
     case .hello: handleHello(message)
     case .ready: handleReady(message.fields)
-    case .initFailed:
-      abortLaunch(.hostInitializationFailed(message.fields.string(.reason) ?? "No reason given."))
+    case .initFailed: abortLaunch(.hostInitializationFailed(message.fields.string(.reason) ?? "No reason given."))
     case .pong: outstandingPing = nil
     case .hostError: handleHostError(message)
     case .popupCreated: adoptPopup(message)
@@ -311,16 +270,13 @@ extension Session {
       let error = WebLayerError.channelFailed("Unknown message kind \(message.kindValue).")
       Logger.session.error("\(error.localizedDescription, privacy: .public)")
       lastProtocolError = error
-    default:
-      if let view = views[message.target] {
-        view.handle(message)
-      } else if message.kind == .healthReport, message.target == 0 {
-        noteHostReport(message.fields, view: nil)
-      } else {
-        Logger.session.debug(
-          "Message \(message.kindValue) for unknown view \(message.target) ignored after close.")
-      }
+    default: routeToView(message)
     }
+  }
+  private func routeToView(_ message: IncomingMessage) {
+    if let view = views[message.target] { view.handle(message) }
+    else if message.kind == .healthReport, message.target == 0 { noteHostReport(message.fields, view: nil) }
+    else { Logger.session.debug("Message \(message.kindValue) for unknown view \(message.target) ignored after close.") }
   }
   private func handleHello(_ message: IncomingMessage) {
     guard let channel, let process else { return }
@@ -334,44 +290,28 @@ extension Session {
     }
     let fields = message.fields
     if let rejection = validateHello(message, hostPID: process.pid) {
-      do {
-        try channel.send(.helloAck,
-          WireEncoder().bool(.accepted, false).string(.reason, rejection.localizedDescription))
-      } catch {
-        Logger.session.error(
-          "Could not send the handshake rejection: \(error.localizedDescription, privacy: .public)")
-      }
+      do { try channel.send(.helloAck, WireEncoder().bool(.accepted, false).string(.reason, rejection.localizedDescription)) }
+      catch { Logger.session.error("Could not send the handshake rejection: \(error.localizedDescription, privacy: .public)") }
       abortLaunch(rejection)
       return
     }
-    helloDuration = ContinuousClock.now - launchStart
-    hostMinor = fields.u64(.protocolMinor) ?? 0
-    helloInfo = HelloInfo(pid: process.pid, cefVersion: fields.string(.cefVersion) ?? "unknown",
-      chromiumVersion: fields.string(.chromiumVersion) ?? "unknown",
-      protocolVersion: "\(fields.u64(.protocolMajor) ?? 0).\(hostMinor)")
+    (helloDuration, hostMinor) = (ContinuousClock.now - launchStart, fields.u64(.protocolMinor) ?? 0)
+    helloInfo = HelloInfo(pid: process.pid, cefVersion: fields.string(.cefVersion) ?? "unknown", chromiumVersion: fields.string(.chromiumVersion) ?? "unknown", protocolVersion: "\(fields.u64(.protocolMajor) ?? 0).\(hostMinor)")
     do throws(WebLayerError) { try channel.send(.helloAck, helloAck()) } catch { abortLaunch(error) }
   }
   private func validateHello(_ message: IncomingMessage, hostPID: pid_t) -> WebLayerError? {
-    let fields = message.fields
-    let major = fields.u64(.protocolMajor) ?? 0
+    let (fields, major) = (message.fields, message.fields.u64(.protocolMajor) ?? 0)
     if major != UInt64(OWL_PROTOCOL_MAJOR) || message.protocolMajor != UInt16(OWL_PROTOCOL_MAJOR) {
-      return .protocolMismatch(host: "\(major).\(fields.u64(.protocolMinor) ?? 0)",
-        client: "\(OWL_PROTOCOL_MAJOR).\(OWL_PROTOCOL_MINOR)")
+      return .protocolMismatch(host: "\(major).\(fields.u64(.protocolMinor) ?? 0)", client: "\(OWL_PROTOCOL_MAJOR).\(OWL_PROTOCOL_MINOR)")
     }
-    if fields.string(.token) != token {
-      return .handshakeFailed("The host presented the wrong token.")
-    }
-    if fields.u64(.hostPID) != UInt64(hostPID) {
-      return .handshakeFailed("The host reported a different process ID.")
-    }
-    return nil
+    if fields.string(.token) != token { return .handshakeFailed("The host presented the wrong token.") }
+    return fields.u64(.hostPID) == UInt64(hostPID) ? nil : .handshakeFailed("The host reported a different process ID.")
   }
   func helloAck() -> WireEncoder {
     var ack = WireEncoder().bool(.accepted, true).u64(.protocolMinor, UInt64(OWL_PROTOCOL_MINOR))
       .string(.rootCachePath, configuration.rootCacheURL.path)
       .u64(.remoteDebuggingPort, UInt64(max(0, configuration.remoteDebuggingPort)))
-      .bool(.useMockKeychain, configuration.useMockKeychain)
-      .bool(.disableSandbox, configuration.disableSandbox)
+      .bool(.useMockKeychain, configuration.useMockKeychain).bool(.disableSandbox, configuration.disableSandbox)
       .u64(.renderMode, requestedMode.wireValue.rawValue)
     if let locale = configuration.locale { ack = ack.string(.locale, locale) }
     if let keychain = configuration.keychainServiceName { ack = ack.string(.keychainService, keychain) }
@@ -383,74 +323,52 @@ extension Session {
       abortLaunch(.handshakeFailed("Ready arrived before Hello."))
       return
     }
-    let info = HostInfo(pid: helloInfo.pid, cefVersion: helloInfo.cefVersion,
-      chromiumVersion: helloInfo.chromiumVersion, protocolVersion: helloInfo.protocolVersion,
-      renderMode: RenderMode(wireValue: fields.u64(.renderMode) ?? 0),
-      spawnDuration: spawnDuration, helloDuration: helloDuration,
-      readyDuration: ContinuousClock.now - launchStart,
-      hostInitMilliseconds: fields.u64(.elapsedMilliseconds) ?? 0)
+    let info = HostInfo(pid: helloInfo.pid, cefVersion: helloInfo.cefVersion, chromiumVersion: helloInfo.chromiumVersion, protocolVersion: helloInfo.protocolVersion, renderMode: RenderMode(wireValue: fields.u64(.renderMode) ?? 0), spawnDuration: spawnDuration, helloDuration: helloDuration, readyDuration: ContinuousClock.now - launchStart, hostInitMilliseconds: fields.u64(.elapsedMilliseconds) ?? 0)
     state = .ready(info)
-    Logger.session.info(
-      "Host \(info.pid) ready: spawn \(info.spawnDuration), hello \(info.helloDuration), ready \(info.readyDuration), mode \(info.renderMode.rawValue)")
+    Logger.session.info("Host \(info.pid) ready: spawn \(info.spawnDuration), hello \(info.helloDuration), ready \(info.readyDuration), mode \(info.renderMode.rawValue)")
     for profile in profiles.values.sorted(by: { $0.id < $1.id }) { createInHost(profile) }
     for view in views.values.sorted(by: { $0.id < $1.id }) { view.hostReady() }
-    schedule(after: configuration.pingInterval, generation: generation, repeats: true) {
-      $0.watchdogTick()
-    }
+    schedule(after: configuration.pingInterval, generation: generation, repeats: true) { $0.watchdogTick() }
     (freeze.lastTickNanos, freeze.hostCPU) = (0, nil)
     schedule(after: .seconds(1), generation: generation, repeats: true) { $0.freezeTick() }
   }
   private func createInHost(_ profile: Profile) {
-    do {
-      try post(.profileCreate, target: profile.id,
-        WireEncoder().string(.storageKey, profile.storageKey)
-          .bool(.persistent, profile.persistence == .persistent))
-    } catch {
-      Logger.session.error(
-        "ProfileCreate for \(profile.id) failed: \(error.localizedDescription, privacy: .public)")
+    do { try post(.profileCreate, target: profile.id, WireEncoder().string(.storageKey, profile.storageKey).bool(.persistent, profile.persistence == .persistent)) }
+    catch {
+      Logger.session.error("ProfileCreate for \(profile.id) failed: \(error.localizedDescription, privacy: .public)")
       profile.lastError = error
     }
   }
   func handleHostError(_ message: IncomingMessage) {
     let code = message.fields.u64(.errorCode) ?? 0
-    let error = WebLayerError.hostError(
-      code: code, message: message.fields.string(.message) ?? "No message.")
-    Logger.session.error(
-      "Host error for \(message.target): \(error.localizedDescription, privacy: .public)")
-    if code == OWLHostErrorCode.unknownPrompt.rawValue {
-      lastProtocolError = error
-    } else if let view = views[message.target] {
-      view.handleHostError(error, code: code)
-    } else if let profile = profiles[message.target] {
-      profile.lastError = error
-    } else { lastProtocolError = error }
+    let error = WebLayerError.hostError(code: code, message: message.fields.string(.message) ?? "No message.")
+    Logger.session.error("Host error for \(message.target): \(error.localizedDescription, privacy: .public)")
+    if code == OWLHostErrorCode.unknownPrompt.rawValue { lastProtocolError = error }
+    else if let view = views[message.target] { view.handleHostError(error, code: code) }
+    else if let profile = profiles[message.target] { profile.lastError = error }
+    else { lastProtocolError = error }
   }
   private func watchdogTick() {
     guard isReady, let channel else { return }
-    if let outstandingPing {
-      let waited = ContinuousClock.now - outstandingPing.sent
+    if let ping = outstandingPing {
+      let waited = ContinuousClock.now - ping.sent
       if waited > configuration.hangTimeout {
-        let seconds = Double(waited.components.seconds)
-        Logger.session.error("Host unresponsive for \(seconds)s; killing it.")
-        pendingFailure = .hostUnresponsive(seconds: seconds)
+        let secs = Double(waited.components.seconds)
+        Logger.session.error("Host unresponsive for \(secs)s; killing it.")
+        pendingFailure = .hostUnresponsive(seconds: secs)
         process?.kill()
       }
       return
     }
-    let id = nextRequestID
-    nextRequestID += 1
+    let id = exchange(&nextRequestID, nextRequestID + 1)
     outstandingPing = (id, .now)
-    do { try channel.send(.ping, request: id) } catch {
-      Logger.session.error("Ping failed: \(error.localizedDescription, privacy: .public)")
-    }
+    do { try channel.send(.ping, request: id) } catch { Logger.session.error("Ping failed: \(error.localizedDescription, privacy: .public)") }
   }
   func hostExited(status: Int32, signaled: Bool, generation: Int) {
     guard generation == self.generation else { return }
     let reason = signaled ? "killed by signal \(status)" : "exited"
-    let error = pendingFailure ?? .hostExited(status: status, reason: reason)
-    pendingFailure = nil
-    logFreeze("kind=client-host-exited status=\(status) signaled=\(signaled ? 1 : 0) "
-        + "expected=\(state == .stopped ? 1 : 0)")
+    let error = exchange(&pendingFailure, nil) ?? .hostExited(status: status, reason: reason)
+    logFreeze("kind=client-host-exited status=\(status) signaled=\(signaled ? 1 : 0) expected=\(state == .stopped ? 1 : 0)")
     tearDownConnection()
     switch state {
     case .stopped:
@@ -459,73 +377,48 @@ extension Session {
     case .launching, .idle, .failed: state = .failed(error)
     case .ready, .crashed: state = .crashed(error)
     }
-    Logger.session.error(
-      "Host \(reason) unexpectedly (status \(status)): \(error.localizedDescription, privacy: .public)")
+    Logger.session.error("Host \(reason) unexpectedly (status \(status)): \(error.localizedDescription, privacy: .public)")
     failReplies(error)
     for view in views.values { view.hostBecameUnavailable(error) }
   }
-  func failReplies(_ error: WebLayerError) {
-    let pending = replies
-    replies.removeAll()
-    for reply in pending.values { reply(.failure(error)) }
-  }
+  func failReplies(_ error: WebLayerError) { for reply in exchange(&replies, [:]).values { reply(.failure(error)) } }
   private func extensionPathsJSON() -> String? {
     let paths = extensionDirectories.map(\.path)
     guard !paths.isEmpty, hostMinor >= UInt64(OWL_PROTOCOL_MINOR_EXTENSIONS) else { return nil }
     do throws(WebLayerError) { return try WireJSON.encoded(paths) } catch {
-      Logger.session.error(
-        "Extension paths could not be encoded: \(error.localizedDescription, privacy: .public)")
+      Logger.session.error("Extension paths could not be encoded: \(error.localizedDescription, privacy: .public)")
       return nil
     }
   }
   /// Dispatches `chrome.commands.onCommand` in an extension's service worker for `view`'s profile.
-  public func dispatchExtensionCommand(_ command: String, extensionID: String, in view: WebView)
-    async throws(WebLayerError) {
+  public func dispatchExtensionCommand(_ command: String, extensionID: String, in view: WebView) async throws(WebLayerError) {
     let method = "chrome.commands.onCommand"
-    guard let devTools else {
-      throw .devToolsFailed(method: method, message: "This browser runs without DevTools.")
-    }
-    guard Self.isExtensionID(extensionID) else {
-      throw .devToolsFailed(method: method, message: "\(extensionID) is not an extension ID.")
-    }
-    let info = try DevToolsJSON.object(
-      try await view.callDevToolsMethod("Target.getTargetInfo"), method: "Target.getTargetInfo")
+    guard let devTools else { throw .devToolsFailed(method: method, message: "This browser runs without DevTools.") }
+    guard Self.isExtensionID(extensionID) else { throw .devToolsFailed(method: method, message: "\(extensionID) is not an extension ID.") }
+    let info = try DevToolsJSON.object(try await view.callDevToolsMethod("Target.getTargetInfo"), method: "Target.getTargetInfo")
     guard let context = (info["targetInfo"] as? [String: Any])?["browserContextId"] as? String else {
       throw .devToolsFailed(method: method, message: "The view's profile is unknown.")
     }
-    let multiplexer = devTools.multiplexer
-    var worker = try await Self.workerTarget(extensionID, context: context, multiplexer)
+    let mux = devTools.multiplexer
+    var worker = try await Self.workerTarget(extensionID, context: context, mux)
     if worker == nil {
       try await Self.startWorker(extensionID, through: view)
       for _ in 0..<30 where worker == nil {
-        do { try await Task.sleep(for: .milliseconds(100)) } catch {
-          throw .devToolsFailed(method: method, message: "Cancelled.")
-        }
-        worker = try await Self.workerTarget(extensionID, context: context, multiplexer)
+        do { try await Task.sleep(for: .milliseconds(100)) } catch { throw .devToolsFailed(method: method, message: "Cancelled.") }
+        worker = try await Self.workerTarget(extensionID, context: context, mux)
       }
     }
-    guard let worker else {
-      throw .devToolsFailed(method: method, message: "The extension's service worker did not start.")
-    }
-    try await Self.dispatch(command, to: worker, multiplexer)
+    guard let worker else { throw .devToolsFailed(method: method, message: "The extension's service worker did not start.") }
+    try await Self.dispatch(command, to: worker, mux)
   }
   /// Whether `id` is shaped like a Chrome extension ID: 32 letters a to p.
-  public static func isExtensionID(_ id: String) -> Bool {
-    id.count == 32 && id.allSatisfy { ("a"..."p").contains($0) }
-  }
-  private static func workerTarget(
-    _ extensionID: String, context: String, _ multiplexer: DevToolsMultiplexer
-  ) async throws(WebLayerError) -> String? {
-    let infos =
-      (try await request(multiplexer, "Target.getTargets"))["targetInfos"] as? [[String: Any]] ?? []
+  public static func isExtensionID(_ id: String) -> Bool { id.count == 32 && id.allSatisfy { ("a"..."p").contains($0) } }
+  private static func workerTarget(_ extensionID: String, context: String, _ mux: DevToolsMultiplexer) async throws(WebLayerError) -> String? {
+    let infos = (try await request(mux, "Target.getTargets"))["targetInfos"] as? [[String: Any]] ?? []
     let prefix = "chrome-extension://\(extensionID)/"
-    return infos.first {
-      $0["type"] as? String == "service_worker" && ($0["url"] as? String)?.hasPrefix(prefix) == true
-        && $0["browserContextId"] as? String == context
-    }?["targetId"] as? String
+    return infos.first { $0["type"] as? String == "service_worker" && ($0["url"] as? String)?.hasPrefix(prefix) == true && $0["browserContextId"] as? String == context }?["targetId"] as? String
   }
-  private static func startWorker(_ extensionID: String, through view: WebView)
-    async throws(WebLayerError) {
+  private static func startWorker(_ extensionID: String, through view: WebView) async throws(WebLayerError) {
     let scope = try WireJSON.encoded(["scopeURL": "chrome-extension://\(extensionID)/"])
     _ = try await view.callDevToolsMethod("ServiceWorker.enable")
     do { _ = try await view.callDevToolsMethod("ServiceWorker.startWorker", paramsJSON: scope) } catch {
@@ -534,83 +427,55 @@ extension Session {
     }
     _ = try await view.callDevToolsMethod("ServiceWorker.disable")
   }
-  private static func dispatch(
-    _ command: String, to worker: String, _ multiplexer: DevToolsMultiplexer
-  ) async throws(WebLayerError) {
-    let attached = try await request(
-      multiplexer, "Target.attachToTarget", ["targetId": worker, "flatten": true])
-    guard let session = attached["sessionId"] as? String else {
+  private static func dispatch(_ command: String, to worker: String, _ mux: DevToolsMultiplexer) async throws(WebLayerError) {
+    guard let session = (try await request(mux, "Target.attachToTarget", ["targetId": worker, "flatten": true]))["sessionId"] as? String else {
       throw .devToolsFailed(method: "Target.attachToTarget", message: "No session was attached.")
     }
     let name = try WireJSON.encoded(command)
     let result: [String: Any]
     do {
-      _ = try await request(multiplexer, "Runtime.runIfWaitingForDebugger", session: session)
-      result = try await request(multiplexer, "Runtime.evaluate",
-        ["expression": "chrome.commands.onCommand.dispatch(\(name)); true", "returnByValue": true],
-        session: session)
+      _ = try await request(mux, "Runtime.runIfWaitingForDebugger", session: session)
+      result = try await request(mux, "Runtime.evaluate", ["expression": "chrome.commands.onCommand.dispatch(\(name)); true", "returnByValue": true], session: session)
     } catch {
-      _ = try await request(multiplexer, "Target.detachFromTarget", ["sessionId": session])
+      _ = try await request(mux, "Target.detachFromTarget", ["sessionId": session])
       throw error
     }
-    _ = try await request(multiplexer, "Target.detachFromTarget", ["sessionId": session])
+    _ = try await request(mux, "Target.detachFromTarget", ["sessionId": session])
     if let details = result["exceptionDetails"] as? [String: Any] {
-      let text = (details["exception"] as? [String: Any])?["description"] as? String
-      throw .devToolsFailed(
-        method: "chrome.commands.onCommand", message: text ?? "The extension's listener threw.")
+      throw .devToolsFailed(method: "chrome.commands.onCommand", message: (details["exception"] as? [String: Any])?["description"] as? String ?? "The extension's listener threw.")
     }
   }
-  private static func request(
-    _ multiplexer: DevToolsMultiplexer, _ method: String, _ params: [String: Any] = [:],
-    session: String? = nil) async throws(WebLayerError) -> [String: Any] {
+  private static func request(_ mux: DevToolsMultiplexer, _ method: String, _ params: [String: Any] = [:], session: String? = nil) async throws(WebLayerError) -> [String: Any] {
     let reply: [String: Any]
-    do { reply = try await multiplexer.appRequest(method, params, session: session) } catch {
-      throw .devToolsFailed(method: method, message: "\(error)")
-    }
-    if let error = reply["error"] as? [String: Any] {
-      throw .devToolsFailed(
-        method: method, message: error["message"] as? String ?? "Chromium refused it.")
-    }
+    do { reply = try await mux.appRequest(method, params, session: session) } catch { throw .devToolsFailed(method: method, message: "\(error)") }
+    if let error = reply["error"] as? [String: Any] { throw .devToolsFailed(method: method, message: error["message"] as? String ?? "Chromium refused it.") }
     return reply["result"] as? [String: Any] ?? [:]
   }
   private func adoptPopup(_ message: IncomingMessage) {
     let fields = message.fields
-    guard let openerID = fields.u64(.openerID), let opener = views[openerID],
-      opener.status != .closed, views[message.target] == nil else {
+    guard let openerID = fields.u64(.openerID), let opener = views[openerID], opener.status != .closed, views[message.target] == nil else {
       Logger.session.error("Popup \(message.target) has no live opener; closing it.")
       do { try post(.viewClose, target: message.target) } catch { lastProtocolError = error }
       return
     }
-    let url = fields.url(.URL)
-    let popup = WebView(profile: opener.profile, id: message.target, initialURL: url)
-    (popup.opener, popup.status, popup.popupPolicy, popup.navigationRules) = (
-      opener, .creating, opener.popupPolicy, opener.navigationRules)
-    var requested: CGSize?
-    if let width = fields.double(.width), let height = fields.double(.height) {
-      requested = CGSize(width: width, height: height)
-      popup.size = CGSize(width: width, height: height)
-    }
+    let (url, popup) = (fields.url(.URL), WebView(profile: opener.profile, id: message.target, initialURL: fields.url(.URL)))
+    (popup.opener, popup.status, popup.popupPolicy, popup.navigationRules) = (opener, .creating, opener.popupPolicy, opener.navigationRules)
+    let requested = fields.double(.width).flatMap { width in fields.double(.height).map { CGSize(width: width, height: $0) } }
+    if let requested { popup.size = requested }
     views[popup.id] = popup
-    opener.didOpen(WebPopup(webView: popup, opener: opener, targetURL: url,
-        disposition: WebPopupDisposition(wire: fields.u64(.disposition) ?? 0),
-        userGesture: fields.bool(.userGesture), frameName: fields.string(.frameName) ?? "",
-        requestedSize: requested))
+    opener.didOpen(WebPopup(webView: popup, opener: opener, targetURL: url, disposition: WebPopupDisposition(wire: fields.u64(.disposition) ?? 0), userGesture: fields.bool(.userGesture), frameName: fields.string(.frameName) ?? "", requestedSize: requested))
   }
-  var pendingDeletionsURL: URL {
-    configuration.rootCacheURL.appending(path: "pending-profile-deletions.json")
-  }
+  var pendingDeletionsURL: URL { configuration.rootCacheURL.appending(path: "pending-profile-deletions.json") }
   /// The directory of a persistent profile's storage.
   public func storageDirectory(forProfileIdentifier identifier: String) -> URL {
-    configuration.rootCacheURL.appending(
-      path: "Profile-\(Profile.storageKey(for: identifier))", directoryHint: .isDirectory)
+    configuration.rootCacheURL.appending(path: "Profile-\(Profile.storageKey(for: identifier))", directoryHint: .isDirectory)
   }
   /// The open profile for `identifier`, if any.
   public func existingProfile(identifier: String, persistence: Profile.Persistence) -> Profile? {
     profilesByKey["\(persistence == .persistent ? "p" : "e"):\(identifier)"]
   }
   /// Closes the persistent profile `identifier` and deletes (or queues deletion of) its storage.
-  @discardableResult
-  public func deletePersistentStorage(identifier: String) throws(WebLayerError) -> Bool {
+  @discardableResult public func deletePersistentStorage(identifier: String) throws(WebLayerError) -> Bool {
     existingProfile(identifier: identifier, persistence: .persistent)?.close()
     let key = Profile.storageKey(for: identifier)
     var pending = try readPendingDeletions()
@@ -620,8 +485,7 @@ extension Session {
       try removeStorageDirectory(key: key)
       return true
     } catch {
-      Logger.session.info(
-        "Profile \(key, privacy: .public) is still in use; removing it at the next launch: \(error.localizedDescription, privacy: .public)")
+      Logger.session.info("Profile \(key, privacy: .public) is still in use; removing it at the next launch: \(error.localizedDescription, privacy: .public)")
       return false
     }
   }
@@ -631,40 +495,26 @@ extension Session {
     for key in pending { try removeStorageDirectory(key: key) }
     try writePendingDeletions([])
   }
+  private func fileOp<T>(_ verb: String, _ url: URL, _ body: () throws -> T) throws(WebLayerError) -> T {
+    do { return try body() } catch { throw .invalidArgument("Could not \(verb) \(url.path): \(error.localizedDescription)") }
+  }
   private func removeStorageDirectory(key: String) throws(WebLayerError) {
-    let directory = configuration.rootCacheURL.appending(
-      path: "Profile-\(key)", directoryHint: .isDirectory)
-    guard FileManager.default.fileExists(atPath: directory.path) else { return }
-    do { try FileManager.default.removeItem(at: directory) } catch {
-      throw .invalidArgument("Could not delete \(directory.path): \(error.localizedDescription)")
-    }
+    let dir = configuration.rootCacheURL.appending(path: "Profile-\(key)", directoryHint: .isDirectory)
+    if FileManager.default.fileExists(atPath: dir.path) { try fileOp("delete", dir) { try FileManager.default.removeItem(at: dir) } }
   }
   private func readPendingDeletions() throws(WebLayerError) -> [String] {
     guard FileManager.default.fileExists(atPath: pendingDeletionsURL.path) else { return [] }
-    do {
-      return try JSONDecoder().decode([String].self, from: Data(contentsOf: pendingDeletionsURL))
-    } catch {
-      throw .invalidArgument(
-        "Could not read \(pendingDeletionsURL.path): \(error.localizedDescription)")
-    }
+    return try fileOp("read", pendingDeletionsURL) { try JSONDecoder().decode([String].self, from: Data(contentsOf: pendingDeletionsURL)) }
   }
   private func writePendingDeletions(_ keys: [String]) throws(WebLayerError) {
-    do {
-      try FileManager.default.createDirectory(
-        at: configuration.rootCacheURL, withIntermediateDirectories: true)
+    try fileOp("write", pendingDeletionsURL) {
+      try FileManager.default.createDirectory(at: configuration.rootCacheURL, withIntermediateDirectories: true)
       try JSONEncoder().encode(keys).write(to: pendingDeletionsURL, options: .atomic)
-    } catch {
-      throw .invalidArgument(
-        "Could not write \(pendingDeletionsURL.path): \(error.localizedDescription)")
     }
   }
 }
 extension Profile {
-  nonisolated static func storageKey(for identifier: String) -> String {
-    SHA256Digest16.hex(identifier)
-  }
+  nonisolated static func storageKey(for identifier: String) -> String { SHA256Digest16.hex(identifier) }
   /// The views open in this profile.
-  public var views: [WebView] {
-    session.views.values.filter { $0.profile === self }.sorted { $0.id < $1.id }
-  }
+  public var views: [WebView] { session.views.values.filter { $0.profile === self }.sorted { $0.id < $1.id } }
 }

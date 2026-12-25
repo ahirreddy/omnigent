@@ -36,7 +36,6 @@ pub(crate) mod driver;
 pub use driver::RemoteBrowserDriver;
 
 error_kind_map! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
     pub enum RemoteBrowserErrorKind => remote_browser_kind(&core::RemoteBrowserError) {
         InvalidIdentifier { .. }, InvalidProfile { .. }, InvalidUrl { .. }, InvalidRequest { .. },
         InvalidInput = _, NotConnected, Unauthorized { .. }, Forbidden { .. }, NotFound { .. },
@@ -201,55 +200,54 @@ pub trait RemoteBrowserListener: Send + Sync {
     fn on_clipboard(&self, op: RemoteEditOp, text: String);
 }
 
-struct_from!(wire::ControlState => RemoteBrowserControl {
-    same: [owner, user_id, handoff],
-    set(c): {
-        holder: match c.holder {
-            None => ControlHolder::Nobody,
-            Some(wire::Holder::This) => ControlHolder::This,
-            Some(wire::Holder::Other | wire::Holder::Unknown { .. }) => ControlHolder::Other,
+struct_from! {
+    wire::ControlState => RemoteBrowserControl {
+        same: [owner, user_id, handoff],
+        set(c): {
+            holder: match c.holder {
+                None => ControlHolder::Nobody,
+                Some(wire::Holder::This) => ControlHolder::This,
+                Some(wire::Holder::Other | wire::Holder::Unknown { .. }) => ControlHolder::Other,
+            },
+            agent: c.agent.and_then(|a| match a {
+                wire::AgentActivity::Active => Some(RemoteBrowserAgentActivity::Active),
+                wire::AgentActivity::Idle => Some(RemoteBrowserAgentActivity::Idle),
+                wire::AgentActivity::Unknown { .. } => None,
+            }),
         },
-        agent: c.agent.and_then(|a| match a {
-            wire::AgentActivity::Active => Some(RemoteBrowserAgentActivity::Active),
-            wire::AgentActivity::Idle => Some(RemoteBrowserAgentActivity::Idle),
-            wire::AgentActivity::Unknown { .. } => None,
-        }),
-    },
-});
-struct_from!(wire::TextInputUpdate => RemoteBrowserTextInput {
-    into: [mode], set(i): { caret: i.caret_rect },
-});
-struct_from!(wire::Settings => RemoteBrowserSettings {
-    same: [max_fps, scale], into: [quality, codec],
-});
-struct_from!(RemoteBrowserSettingsUpdate => wire::SettingsUpdate {
-    same: [max_fps, scale, stats], opt_into: [quality, codec],
-});
-enum_from!(core::AttachFailure => RemoteBrowserFailure {
-    unit: [WrongReplica],
-    S::AuthenticationRequired { detail } => Self::AuthenticationRequired { detail },
-    S::AccessDenied { detail, mode } => Self::AccessDenied { detail, mode: mode_of(&mode) },
-    S::ServerError { reason } => Self::ServerError { reason },
-    S::ProtocolUnsupported { detail } => Self::ProtocolUnsupported { detail },
-    S::ProtocolViolation { code, reason } => Self::ProtocolViolation { code, reason },
-    S::ReconnectBudgetExhausted { last, attempts } => Self::ReconnectBudgetExhausted { last: last.into(), attempts },
-    S::Unrecoverable(error) => Self::Unrecoverable { error: error.into() },
-});
-enum_from!(core::ConnectionState => RemoteBrowserConnection {
-    unit: [Idle, Connecting, Stopped],
-    S::Attached { mode } => Self::Attached { mode: mode_of(&mode) },
-    S::Reconnecting { reason, failures, delay_ms } => Self::Reconnecting { reason: reason.into(), failures, delay_ms },
-    S::Closed { reason } => Self::Closed { reason },
-    S::Failed { error } => Self::Failed {
-        message: error.to_string(),
-        requires_sign_in: error.requires_sign_in(),
-        failure: error.into(),
-    },
-});
-struct_from!(omnigent_core::reducer::BrowserActionRequest => BrowserActionRequest {
-    same: [session_id, action_id, action],
-    set(r): { args_json: Value::Object(r.args).to_string() },
-});
+    };
+    wire::TextInputUpdate => RemoteBrowserTextInput { into: [mode], set(i): { caret: i.caret_rect } };
+    wire::Settings => RemoteBrowserSettings { same: [max_fps, scale], into: [quality, codec] };
+    RemoteBrowserSettingsUpdate => wire::SettingsUpdate { same: [max_fps, scale, stats], opt_into: [quality, codec] };
+    omnigent_core::reducer::BrowserActionRequest => BrowserActionRequest {
+        same: [session_id, action_id, action],
+        set(r): { args_json: Value::Object(r.args).to_string() },
+    };
+}
+
+enum_from! {
+    core::AttachFailure => RemoteBrowserFailure {
+        unit: [WrongReplica],
+        S::AuthenticationRequired { detail } => Self::AuthenticationRequired { detail },
+        S::AccessDenied { detail, mode } => Self::AccessDenied { detail, mode: mode_of(&mode) },
+        S::ServerError { reason } => Self::ServerError { reason },
+        S::ProtocolUnsupported { detail } => Self::ProtocolUnsupported { detail },
+        S::ProtocolViolation { code, reason } => Self::ProtocolViolation { code, reason },
+        S::ReconnectBudgetExhausted { last, attempts } => Self::ReconnectBudgetExhausted { last: last.into(), attempts },
+        S::Unrecoverable(error) => Self::Unrecoverable { error: error.into() },
+    };
+    core::ConnectionState => RemoteBrowserConnection {
+        unit: [Idle, Connecting, Stopped],
+        S::Attached { mode } => Self::Attached { mode: mode_of(&mode) },
+        S::Reconnecting { reason, failures, delay_ms } => Self::Reconnecting { reason: reason.into(), failures, delay_ms },
+        S::Closed { reason } => Self::Closed { reason },
+        S::Failed { error } => Self::Failed {
+            message: error.to_string(),
+            requires_sign_in: error.requires_sign_in(),
+            failure: error.into(),
+        },
+    };
+}
 
 export_fns! {
     const fn remote_browser_mode(permission_level: Option<i64>) -> RemoteBrowserMode => {

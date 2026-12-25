@@ -8,46 +8,37 @@ use url::Url;
 
 use super::pull_request_detail::{github_resource, pr_query};
 use super::pull_requests::PullRequestStatus;
+use super::requests::malformed_detail;
 use super::workspace_pull_requests::method_missing;
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::pub_structs;
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestLifecycleChange"))] pub enum Change => "A user-confirmed change to a pull request’s lifecycle." {
-        Close => "Close an open pull request.",
-        Reopen => "Reopen a closed pull request.",
-        MakeDraft => "Mark an open pull request as a draft.",
-        MarkReady => "Mark a draft ready for review.",
+client_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestLifecycleChange"))] pub enum Change => "User-confirmed change to a PR's lifecycle." {
+        Close, Reopen, MakeDraft, MarkReady,
     }
 }
 
 impl Change {
     fn request(self, url: &str) -> (&'static str, Value) {
         match self {
-            Self::Close => ("state", json!({"pr_url":url,"state":"closed"})),
-            Self::Reopen => ("state", json!({"pr_url":url,"state":"open"})),
-            Self::MakeDraft => ("draft", json!({"pr_url":url,"draft":true})),
-            Self::MarkReady => ("draft", json!({"pr_url":url,"draft":false})),
+            Self::Close => ("state", json!({"pr_url": url, "state": "closed"})),
+            Self::Reopen => ("state", json!({"pr_url": url, "state": "open"})),
+            Self::MakeDraft => ("draft", json!({"pr_url": url, "draft": true})),
+            Self::MarkReady => ("draft", json!({"pr_url": url, "draft": false})),
         }
     }
 }
 
 pub_structs! {
-    #[derive(Clone, Debug, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestStackMember"))] pub struct Member => "A navigable pull request that belongs to the same provider repository." {
-        pub url: String => "Canonical provider URL.",
-        pub number: u64 => "The provider's number.",
-        pub title: String => "Visible title.",
-        pub status: PullRequestStatus => "Provider lifecycle state.",
-        pub head: Option<String> => "Head branch where available.",
-        pub head_sha: Option<String> => "The immutable head used to compare stack members.",
-        pub head_repository: Option<String> => "Repository owning the head, including forks.",
-        pub base: Option<String> => "Base branch where available.",
+    #[derive(Clone, Debug, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestStackMember"))] pub struct Member => "A navigable PR in the same provider repository." {
+        pub url: String, pub number: u64, pub title: String, pub status: PullRequestStatus,
+        pub head: Option<String>, pub head_sha: Option<String>,
+        pub head_repository: Option<String>, pub base: Option<String>,
     }
-    #[derive(Clone, Debug, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestStack"))] pub struct Stack => "An explicit native stack or the host's inferred branch relationships." {
-        pub members: Vec<Member> => "Visible members in stack order.",
-        pub partial: bool => "Some members or branches were unavailable.",
-        pub native: bool => "These entries have positions assigned by the provider.",
+    #[derive(Clone, Debug, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[cfg_attr(feature = "uniffi", uniffi(name = "PullRequestStack"))] pub struct Stack => "Native stack or host-inferred branch stack." {
+        pub members: Vec<Member>, pub partial: bool, pub native: bool,
     }
 }
 
@@ -97,9 +88,7 @@ impl WireMember {
 }
 
 fn malformed() -> SessionError {
-    SessionError::MalformedResponse {
-        detail: "The host returned an unreadable pull request stack.".into(),
-    }
+    malformed_detail("The host returned an unreadable pull request stack.")
 }
 
 fn repository(url: &str) -> Result<Url, SessionError> {
@@ -246,8 +235,6 @@ fn native_stack(value: &Value, url: &str) -> Result<Option<Stack>, SessionError>
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Changes state or draft status on the session host.
-    /// # Errors
-    /// The host refused the change or its exact result could not be confirmed.
     pub async fn change_pull_request_lifecycle(
         &self,
         session: &str,
@@ -262,8 +249,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Gets the provider’s ordered native stack, or the session host’s branch-derived stack.
-    /// # Errors
-    /// Missing method, host failure or an inconsistent stack response.
     pub async fn pull_request_stack(
         &self,
         session: &str,
@@ -291,7 +276,7 @@ impl<T: HttpTransport> ClientCore<T> {
 #[cfg(test)]
 mod tests {
     use super::{branch_stack, native_stack};
-    use serde_json::{Value, json};
+    use crate::client::test_support::prelude::*;
     const URL: &str = "https://example.org/o/r/pull/7";
     fn member(n: u64, head: &str, base: &str) -> Value {
         json!({"url": format!("https://example.org/o/r/pull/{n}"), "number": n, "title": head, "state": "OPEN", "is_draft": false, "head_ref": head, "base_ref": base})
@@ -302,26 +287,16 @@ mod tests {
         let nums = |s: &super::Stack| s.members.iter().map(|m| m.number).collect::<Vec<_>>();
         let mut branch = json!({"object":"session.github.pr_stack","pr_url":URL,"members":[member(7,"f","b"),member(6,"b","m")],"truncated":true});
         let res = branch_stack(branch.clone(), URL).unwrap();
-        assert_eq!(nums(&res), [6, 7]);
-        assert!(res.partial && !res.native);
         branch["members"][1]["url"] = "https://example.org/other/r/pull/6".into();
-        assert!(branch_stack(branch.clone(), URL).is_err());
-        branch["members"][1] = member(6, "b", "f");
-        branch["truncated"] = false.into();
-        assert!(branch_stack(branch, URL).unwrap().partial);
+        let bad_url = branch_stack(branch.clone(), URL);
+        (branch["members"][1], branch["truncated"]) = (member(6, "b", "f"), false.into());
+        let cyc = branch_stack(branch, URL).unwrap();
         let mut wire = json!({"object":"pull_request_native_stack","supported":true,"viewer":"v","native_stack":{"stack":{"size":3,"entries":{"hasNextPage":false,"nodes":[{"position":3,"pullRequest":member(7,"f","m")},{"position":1,"pullRequest":member(10,"a","m")},{"position":2,"pullRequest":null}]}}}});
         let stack = native_stack(&wire, URL).unwrap().unwrap();
-        assert_eq!(nums(&stack), [10, 7]);
-        assert!(stack.native && stack.partial);
         wire["native_stack"]["stack"]["entries"]["nodes"][0]["position"] = 1.into();
-        assert!(native_stack(&wire, URL).is_err());
-        assert_eq!(
-            native_stack(
-                &json!({"object":"pull_request_native_stack","supported":false}),
-                URL
-            )
-            .unwrap(),
-            None
-        );
+        asserts! { res.partial && !res.native && bad_url.is_err() && cyc.partial; stack.native && stack.partial && native_stack(&wire, URL).is_err(); }
+        eqs! {
+            (nums(&res), nums(&stack), native_stack(&json!({"object":"pull_request_native_stack","supported":false}), URL).unwrap()) => (vec![6, 7], vec![10, 7], None);
+        }
     }
 }

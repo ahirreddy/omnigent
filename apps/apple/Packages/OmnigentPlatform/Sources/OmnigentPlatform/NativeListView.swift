@@ -1,17 +1,14 @@
 public import Foundation
-
 #if os(macOS)
   public import AppKit
 #else
   public import UIKit
 #endif
-
 /// Section header representation for ``NativeListView``.
 public nonisolated enum NativeListHeader: Equatable, Sendable {
   case title(String)
   case custom(reuseID: String, height: CGFloat? = nil)
 }
-
 /// Logical section of rows in a ``NativeListView``.
 public nonisolated struct NativeListSection<SectionID: Hashable, RowID: Hashable>: Equatable {
   /// Stable section identity.
@@ -23,17 +20,13 @@ public nonisolated struct NativeListSection<SectionID: Hashable, RowID: Hashable
   /// Ordered row identifiers in this section.
   public let rows: [RowID]
   /// Creates a list section.
-  public init(
-    id: SectionID, header: NativeListHeader? = nil, footer: String? = nil, rows: [RowID]
-  ) { (self.id, self.header, self.footer, self.rows) = (id, header, footer, rows) }
+  public init(id: SectionID, header: NativeListHeader? = nil, footer: String? = nil, rows: [RowID]) {
+    (self.id, self.header, self.footer, self.rows) = (id, header, footer, rows)
+  }
 }
-
 extension NativeListSection: Sendable where SectionID: Sendable, RowID: Sendable {}
-
 /// Scroll alignment used by ``NativeListView/reveal(_:position:)``.
-public nonisolated enum NativeListRevealPosition: Equatable, Sendable {
-  case nearest, top, center, bottom
-}
+public nonisolated enum NativeListRevealPosition: Equatable, Sendable { case nearest, top, center, bottom }
 /// Selection cardinality policy for ``NativeListView``.
 public nonisolated enum NativeListSelectionMode: Equatable, Sendable {
   case none, multiple
@@ -42,10 +35,7 @@ public nonisolated enum NativeListSelectionMode: Equatable, Sendable {
 /// Row selection highlight chrome.
 public nonisolated enum NativeListHighlightStyle: Equatable, Sendable { case system, none }
 /// Input trigger that activated a row.
-public nonisolated enum NativeListActivationTrigger: Equatable, Sendable {
-  case click, doubleClick, keyboard
-}
-
+public nonisolated enum NativeListActivationTrigger: Equatable, Sendable { case click, doubleClick, keyboard }
 /// Payload describing a row activation event.
 public nonisolated struct NativeListActivation: Equatable, Sendable {
   /// Input trigger that activated the row.
@@ -57,21 +47,16 @@ public nonisolated struct NativeListActivation: Equatable, Sendable {
     (self.trigger, self.commandModifier) = (trigger, commandModifier)
   }
 }
-
 /// Pointer click activation policy.
-public nonisolated enum NativeListActivationPolicy: Equatable, Sendable {
-  case none, singleClick, doubleClick
-}
+public nonisolated enum NativeListActivationPolicy: Equatable, Sendable { case none, singleClick, doubleClick }
 /// Platform table presentation style.
 public nonisolated enum NativeListStyle: Equatable, Sendable { case plain, inset, insetGrouped }
-
 /// Row sizing strategy for ``NativeListView``.
 public enum NativeListRowHeight<RowID: Hashable> {
   case fixed(CGFloat)
   case measured(estimated: CGFloat, measure: @MainActor (RowID, CGFloat) -> CGFloat)
   case automatic(estimated: CGFloat)
 }
-
 /// Per-row presentation state passed to ``NativeListView/configureRow``.
 public nonisolated struct NativeListRowState: Equatable, Sendable {
   /// Whether the row is selected.
@@ -85,13 +70,11 @@ public nonisolated struct NativeListRowState: Equatable, Sendable {
     (self.isSelected, self.isEnabled, self.width) = (isSelected, isEnabled, width)
   }
 }
-
 /// Keyboard event intercepted by ``NativeListView/onKeyDown``.
 public nonisolated enum NativeListKey: Sendable, Equatable {
   case up, down, left, right, activate, escape
   case character(String)
 }
-
 /// Action entry for list context menus and swipe actions.
 public struct NativeListAction {
   /// User-facing action title.
@@ -111,13 +94,10 @@ public struct NativeListAction {
   /// Creates a list menu or swipe action.
   public init(
     title: String, symbol: String? = nil, identifier: String? = nil, isDestructive: Bool = false,
-    isEnabled: Bool = true, separatorBefore: Bool = false,
-    perform: @escaping @MainActor () -> Void
+    isEnabled: Bool = true, separatorBefore: Bool = false, perform: @escaping @MainActor () -> Void
   ) {
-    (
-      self.title, self.symbol, self.identifier, self.isDestructive, self.isEnabled,
-      self.separatorBefore, self.perform
-    ) = (title, symbol, identifier, isDestructive, isEnabled, separatorBefore, perform)
+    (self.title, self.symbol, self.identifier, self.isDestructive, self.isEnabled, self.separatorBefore, self.perform) =
+      (title, symbol, identifier, isDestructive, isEnabled, separatorBefore, perform)
   }
   var menuItem: NativeMenuItem {
     NativeMenuItem(
@@ -125,7 +105,6 @@ public struct NativeListAction {
       isDestructive: isDestructive, separatorBefore: separatorBefore, perform: perform)
   }
 }
-
 /// Cross-platform table list backed by `NSTableView` on macOS and `UITableView` on iOS.
 @MainActor
 public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeLayoutView {
@@ -136,18 +115,12 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     public let tableView: NSTableView
     let listTable: NativeListNSTableView
     let column: NSTableColumn
-    let automaticBridge = MacTableBridge()
-    let explicitHeightBridge = MacExplicitHeightTableBridge()
+    let (automaticBridge, explicitHeightBridge) = (MacTableBridge(), MacExplicitHeightTableBridge())
     enum FlatKey: Hashable {
-      case titleHeader(SectionID)
-      case customHeader(SectionID, String)
-      case row(RowID)
-      case footer(SectionID)
+      case titleHeader(SectionID), customHeader(SectionID, String), row(RowID), footer(SectionID)
     }
     enum FlatEntry {
-      case header(SectionID, NativeListHeader)
-      case row(SectionID, RowID)
-      case footer(SectionID, String)
+      case header(SectionID, NativeListHeader), row(SectionID, RowID), footer(SectionID, String)
     }
     var entries: [FlatEntry] = []
     var entryKeys: [FlatKey] = []
@@ -155,10 +128,7 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     private var allowsFirstResponder = true
     public override var acceptsFirstResponder: Bool {
       get { allowsFirstResponder }
-      set {
-        allowsFirstResponder = newValue
-        listTable.canAcceptFirstResponder = newValue
-      }
+      set { (allowsFirstResponder, listTable.canAcceptFirstResponder) = (newValue, newValue) }
     }
   #else
     /// Underlying UIKit table view.
@@ -171,12 +141,9 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     /// Optional iOS hook constructing a custom `UITableViewCell`.
     public var makeUIKitCell: (@MainActor (UITableView, String) -> UITableViewCell)?
     /// Optional iOS hook configuring a `UITableViewCell` directly.
-    public var configureUIKitCell:
-      (@MainActor (UITableViewCell, RowID, NativeListRowState) -> Void)?
+    public var configureUIKitCell: (@MainActor (UITableViewCell, RowID, NativeListRowState) -> Void)?
     /// Whether the list accepts keyboard focus where supported.
-    public var acceptsFirstResponder = true {
-      didSet { listTable.canAcceptFirstResponder = acceptsFirstResponder }
-    }
+    public var acceptsFirstResponder = true { didSet { listTable.canAcceptFirstResponder = acceptsFirstResponder } }
   #endif
   /// Fixed table chrome style.
   public let style: NativeListStyle
@@ -209,21 +176,15 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
   /// Optional binder for custom section headers.
   public var configureHeader: (@MainActor (NativeView, SectionID) -> Void)?
   /// Selection cardinality policy.
-  public var selectionMode: NativeListSelectionMode = .none {
-    didSet { if selectionMode != oldValue { applySelectionPolicy() } }
-  }
+  public var selectionMode: NativeListSelectionMode = .none { didSet { if selectionMode != oldValue { applySelectionPolicy() } } }
   /// Row selection highlight style.
-  public var highlightStyle: NativeListHighlightStyle = .system {
-    didSet { if highlightStyle != oldValue { applyHighlightStyle() } }
-  }
+  public var highlightStyle: NativeListHighlightStyle = .system { didSet { if highlightStyle != oldValue { applyHighlightStyle() } } }
   /// Optional per-row selectability filter.
   public var canSelect: ((RowID) -> Bool)?
   /// Invoked when user interaction changes selection.
   public var onSelectionChanged: ((Set<RowID>) -> Void)?
   /// Pointer click activation policy.
-  public var activationPolicy: NativeListActivationPolicy = .none {
-    didSet { syncActivationPolicy() }
-  }
+  public var activationPolicy: NativeListActivationPolicy = .none { didSet { syncActivationPolicy() } }
   /// Activates the selected row on Return / Enter.
   public var activatesOnReturn = false
   /// Activates the selected row on Space.
@@ -253,9 +214,7 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
   /// Insets around scrollable content.
   public var contentInsets: ContentInsets = .zero { didSet { applyContentInsets() } }
   /// Optional maximum height when measured inside an enclosing layout.
-  public var maximumHeight: CGFloat? {
-    didSet { if maximumHeight != oldValue { invalidateMeasurement() } }
-  }
+  public var maximumHeight: CGFloat? { didSet { if maximumHeight != oldValue { invalidateMeasurement() } } }
   /// Placeholder view shown when all sections have zero rows.
   public var emptyView: NativeView? {
     didSet {
@@ -285,42 +244,31 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     style: NativeListStyle = .plain, scrolls: Bool = true, nestedScrolling: Bool = false,
     rowHeight: NativeListRowHeight<RowID> = .automatic(estimated: 44),
     makeRow: @escaping @MainActor (String) -> NativeView = { _ in NativeView(frame: .zero) },
-    configureRow: @escaping @MainActor (NativeView, RowID, NativeListRowState) -> Void = {
-      _, _, _ in
-    }
+    configureRow: @escaping @MainActor (NativeView, RowID, NativeListRowState) -> Void = { _, _, _ in }
   ) {
-    (
-      self.style, self.scrolls, self.nestedScrolling, self.rowHeight, self.makeRow,
-      self.configureRow
-    ) = (style, scrolls, nestedScrolling, rowHeight, makeRow, configureRow)
+    (self.style, self.scrolls, self.nestedScrolling, self.rowHeight, self.makeRow, self.configureRow) = (
+      style, scrolls, nestedScrolling, rowHeight, makeRow, configureRow
+    )
     #if os(macOS)
-      let table = NativeListNSTableView()
-      let tableColumn = NSTableColumn(identifier: .init("column"))
+      let (table, tableColumn) = (NativeListNSTableView(), NSTableColumn(identifier: .init("column")))
       (tableColumn.minWidth, tableColumn.resizingMask) = (0, .autoresizingMask)
       table.addTableColumn(tableColumn)
-      table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-      (table.headerView, table.backgroundColor, table.rowSizeStyle, table.intercellSpacing) = (
-        nil, .clear, .custom, .zero
+      (table.columnAutoresizingStyle, table.headerView, table.backgroundColor, table.rowSizeStyle, table.intercellSpacing, table.style) = (
+        .uniformColumnAutoresizingStyle, nil, .clear, .custom, .zero, style == .plain ? .plain : .inset
       )
-      table.style = style == .plain ? .plain : .inset
       (listTable, tableView, column) = (table, table, tableColumn)
       if scrolls {
         let scroller: NSScrollView = nestedScrolling ? NativeInnerScrollView() : NSScrollView()
-        (scroller.drawsBackground, scroller.contentView.drawsBackground) = (false, false)
-        (scroller.hasVerticalScroller, scroller.autohidesScrollers) = (true, true)
-        scroller.documentView = table
+        (scroller.drawsBackground, scroller.contentView.drawsBackground, scroller.hasVerticalScroller, scroller.autohidesScrollers, scroller.documentView) = (
+          false, false, true, true, table
+        )
         scrollView = scroller
-      } else {
-        scrollView = nil
-      }
+      } else { scrollView = nil }
     #else
-      let table = NativeListUITableView(
-        frame: .zero, style: style == .plain ? .plain : .insetGrouped)
-      (table.isScrollEnabled, table.backgroundColor, table.sectionHeaderTopPadding) = (
-        scrolls, .clear, 0
+      let table = NativeListUITableView(frame: .zero, style: style == .plain ? .plain : .insetGrouped)
+      (table.isScrollEnabled, table.backgroundColor, table.sectionHeaderTopPadding, table.tableFooterView, table.selfSizingInvalidation) = (
+        scrolls, .clear, 0, UIView(frame: .zero), .enabledIncludingConstraints
       )
-      table.tableFooterView = UIView(frame: .zero)
-      table.selfSizingInvalidation = .enabledIncludingConstraints
       (listTable, tableView) = (table, table)
     #endif
     super.init(frame: .zero)
@@ -332,9 +280,7 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     applyContentInsets()
   }
   /// Applies a sectioned snapshot using minimal diffs and rebinds visible rows.
-  public func apply(
-    sections next: [NativeListSection<SectionID, RowID>], forceReload: Bool = false
-  ) {
+  public func apply(sections next: [NativeListSection<SectionID, RowID>], forceReload: Bool = false) {
     let previous = sections
     sections = next
     applyPlatformSections(from: previous, to: next, forceReload: forceReload)
@@ -358,16 +304,12 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     guard isEnabled else { return nil }
     let selectable = sections.flatMap(\.rows).filter { canSelect?($0) ?? true }
     guard !selectable.isEmpty else { return nil }
-    let nextIndex: Int
-    if let current = selectable.firstIndex(where: { selection.contains($0) }) {
-      nextIndex = min(selectable.count - 1, max(0, current + delta))
-    } else if delta >= 0 {
-      nextIndex = min(selectable.count - 1, max(0, delta - 1))
-    } else {
-      nextIndex = max(0, selectable.count + delta)
-    }
-    let target = selectable[nextIndex]
-    let next: Set<RowID> = [target]
+    let nextIndex =
+      if let current = selectable.firstIndex(where: { selection.contains($0) }) {
+        min(selectable.count - 1, max(0, current + delta))
+      } else if delta >= 0 { min(selectable.count - 1, max(0, delta - 1)) }
+      else { max(0, selectable.count + delta) }
+    let (target, next) = (selectable[nextIndex], Set([selectable[nextIndex]]))
     let changed = selection != next
     setSelection(next)
     reveal(target, position: .nearest)
@@ -375,10 +317,7 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
     return target
   }
   /// Requests keyboard focus for the list.
-  public func requestFocus() {
-    guard acceptsFirstResponder, isEnabled else { return }
-    tableView.focusKeyboard()
-  }
+  public func requestFocus() { if acceptsFirstResponder && isEnabled { tableView.focusKeyboard() } }
   public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? bounds.width
     guard !scrolls || maximumHeight != nil || limit.height == nil else {
@@ -396,21 +335,36 @@ public final class NativeListView<SectionID: Hashable, RowID: Hashable>: NativeL
   func rowState(for id: RowID, width: CGFloat) -> NativeListRowState {
     NativeListRowState(isSelected: selection.contains(id), isEnabled: isEnabled, width: width)
   }
-  private func syncEmptyState() {
-    emptyView?.isHidden = !sections.allSatisfy { $0.rows.isEmpty }
-  }
-  func flushPendingReveal() {
-    if let pending = pendingReveal, platformViewportHeight > 0 {
-      reveal(pending.id, position: pending.position)
+  func resolvedHeaderHeight(_ header: NativeListHeader, fallback: CGFloat) -> CGFloat {
+    switch header {
+    case .title: headerHeight ?? fallback
+    case .custom(_, let height): height ?? headerHeight ?? fallback
     }
   }
+  func resolvedRowHeight(for id: RowID, width: CGFloat) -> CGFloat {
+    switch rowHeight {
+    case .fixed(let height): height
+    case .measured(let estimated, let measure): width > 0 ? max(1, measure(id, width)) : estimated
+    case .automatic(let estimated): estimated
+    }
+  }
+  func resolvedEdgeInsets() -> (top: CGFloat, left: CGFloat, bottom: CGFloat, right: CGFloat) {
+    let rtl = isLayoutRightToLeft
+    return (
+      contentInsets.top, rtl ? contentInsets.trailing : contentInsets.leading,
+      contentInsets.bottom, rtl ? contentInsets.leading : contentInsets.trailing
+    )
+  }
+  func handleKeyDown(_ key: NativeListKey) -> Bool { isEnabled ? (onKeyDown?(key) ?? false) : false }
+  func firstSelectedRow() -> RowID? { sections.flatMap(\.rows).first { selection.contains($0) } }
+  private func syncEmptyState() { emptyView?.isHidden = !sections.allSatisfy { $0.rows.isEmpty } }
+  func flushPendingReveal() {
+    if let pending = pendingReveal, platformViewportHeight > 0 { reveal(pending.id, position: pending.position) }
+  }
 }
-
 extension NativeListView where SectionID == Int {
   /// Applies a flat list of rows without section headers or footers.
   public func apply(rows: [RowID], forceReload: Bool = false) {
-    apply(
-      sections: rows.isEmpty ? [] : [NativeListSection<Int, RowID>(id: 0, rows: rows)],
-      forceReload: forceReload)
+    apply(sections: rows.isEmpty ? [] : [NativeListSection<Int, RowID>(id: 0, rows: rows)], forceReload: forceReload)
   }
 }

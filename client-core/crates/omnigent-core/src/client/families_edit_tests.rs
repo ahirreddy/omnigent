@@ -1,21 +1,14 @@
 //! Family writes: refused member edits, representative pin/move, bulk moves, promotion,
 //! pin order, project rename/delete, and nest moves.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
-use super::super::SessionError::{self, InvalidInput, ReadOnly, SessionNotFound};
 use super::super::pin_order::PinStamp;
 use super::super::projects::{ProjectSummary, REPRESENTATIVE_UNAVAILABLE};
 use super::super::sessions::SessionChange::{Archived, Pinned, PinnedAt, Project, Title};
 use super::super::sessions::{SessionChange, SessionSummary, edit_request};
-use super::super::test_support::{
-    Recorder, RouteTransport, body_json, connected, json_str, lines_after_connect, merge, path_of,
-    record, run,
-};
-use super::super::{ClientCore, ClientEvent};
+use super::super::test_support::prelude::*;
 use crate::intents::SessionPatch;
 use crate::session_families::{NESTED_MEMBER_EDIT_REFUSAL, SessionFamily, shows_pinned};
-use crate::testing::{asserts, eqs};
-use serde_json::{Value, json};
+use SessionError::{InvalidInput, ReadOnly, SessionNotFound};
 use std::sync::Arc;
 type Core = ClientCore<RouteTransport>;
 const GONE: &str = r#"{"error":{"code":"not_found","message":"gone"}}"#;
@@ -48,7 +41,7 @@ fn line_str(core: &Core) -> String {
         .replace("/v1/sessions/", "")
 }
 fn family_core() -> (Core, Arc<Recorder>) {
-    let core = connected(RouteTransport::local());
+    let core = core_local();
     core.apply_session_rows(vec![
         frow("lead", "lead", "{}"),
         frow("peer", "lead", "{}"),
@@ -227,7 +220,7 @@ fn archive_delete_pin_order_nest_and_project_ops() {
         muted: false,
     };
     let page = |rows: &[Value]| json!({"data": rows, "has_more": false}).to_string();
-    let c3 = connected(RouteTransport::local());
+    let c3 = core_local();
     let api3 = c3.transport();
     api3.ok(
         "/v1/sessions",
@@ -247,7 +240,7 @@ fn archive_delete_pin_order_nest_and_project_ops() {
         .iter()
         .map(|r| (path_of(r), body_json(r)))
         .collect();
-    let c4 = connected(RouteTransport::local());
+    let c4 = core_local();
     c4.transport()
         .ok("/v1/sessions", page(&[frow("orphan", "elsewhere", "{}")]));
     asserts! { arch_nested; !peer_nested; del_err.is_err(); }

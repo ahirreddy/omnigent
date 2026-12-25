@@ -37,87 +37,25 @@ fn core_errors_marshal_truncate_and_classify_sign_in() {
     assert!(
         matches!(&cap, CoreError::HttpStatus { status: 503, body } if body.chars().count() == 1_000)
     );
-    macro_rules! check {
-        ($e:expr, $si:expr, $pat:pat $(if $g:expr)?) => {{
-            let e: CoreError = $e;
-            assert!(!e.to_string().is_empty() && e.requires_sign_in() == $si, "{e:?}");
-            assert!(matches!(&e, $pat $(if $g)?), "{e:?}");
-        }};
+    macro_rules! checks {
+        ($( $e:expr => ($si:expr, $pat:pat $(if $g:expr)?); )+) => {
+            $( {
+                let e: CoreError = $e;
+                assert!(!e.to_string().is_empty() && e.requires_sign_in() == $si, "{e:?}");
+                assert!(matches!(&e, $pat $(if $g)?), "{e:?}");
+            } )+
+        };
     }
-    check!(
-        TransportError::Offline {
-            message: "x".into()
-        }
-        .into(),
-        false,
-        CoreError::Transport {
-            kind: TransportErrorKind::Offline,
-            ..
-        }
-    );
-    check!(
-        core_error(ManagedConfigError::TooManyServers { domain: Some("ai.omnigent.mac".into()), count: 9 }),
-        false,
-        CoreError::ManagedConfig { domain: Some(d), .. } if d == "ai.omnigent.mac"
-    );
-    check!(
-        CoreStoreError::Unavailable {
-            message: "locked".into()
-        }
-        .into(),
-        false,
-        CoreError::SecureStore {
-            unavailable: true,
-            ..
-        }
-    );
-    check!(
-        SessionError::Unauthorized {
-            reason: Some("expired".into())
-        }
-        .into(),
-        true,
-        CoreError::Session {
-            kind: SessionErrorKind::Unauthorized,
-            ..
-        }
-    );
-    check!(
-        core_error(HostedAuthError::CredentialExpired),
-        true,
-        CoreError::Auth {
-            kind: AuthErrorKind::CredentialExpired,
-            failure: AuthFailure::Expired,
-            ..
-        }
-    );
-    check!(
-        core_error(OidcError::NoStoredGrant {
-            host: "h.example.com".into()
-        }),
-        true,
-        CoreError::Oidc {
-            kind: OidcErrorKind::NoStoredGrant,
-            failure: AuthFailure::SignInRequired,
-            ..
-        }
-    );
-    check!(
-        core_error(LinkError::HttpStatus { status: 401 }),
-        true,
-        CoreError::Link {
-            kind: LinkErrorKind::HttpStatus,
-            ..
-        }
-    );
-    check!(
-        DatabricksError::CredentialsChanged.into(),
-        true,
-        CoreError::Databricks {
-            kind: DatabricksErrorKind::CredentialsChanged,
-            ..
-        }
-    );
+    checks! {
+        TransportError::Offline { message: "x".into() }.into() => (false, CoreError::Transport { kind: TransportErrorKind::Offline, .. });
+        core_error(ManagedConfigError::TooManyServers { domain: Some("ai.omnigent.mac".into()), count: 9 }) => (false, CoreError::ManagedConfig { domain: Some(d), .. } if d == "ai.omnigent.mac");
+        CoreStoreError::Unavailable { message: "locked".into() }.into() => (false, CoreError::SecureStore { unavailable: true, .. });
+        SessionError::Unauthorized { reason: Some("expired".into()) }.into() => (true, CoreError::Session { kind: SessionErrorKind::Unauthorized, .. });
+        core_error(HostedAuthError::CredentialExpired) => (true, CoreError::Auth { kind: AuthErrorKind::CredentialExpired, failure: AuthFailure::Expired, .. });
+        core_error(OidcError::NoStoredGrant { host: "h.example.com".into() }) => (true, CoreError::Oidc { kind: OidcErrorKind::NoStoredGrant, failure: AuthFailure::SignInRequired, .. });
+        core_error(LinkError::HttpStatus { status: 401 }) => (true, CoreError::Link { kind: LinkErrorKind::HttpStatus, .. });
+        DatabricksError::CredentialsChanged.into() => (true, CoreError::Databricks { kind: DatabricksErrorKind::CredentialsChanged, .. });
+    }
     assert!(!CoreError::from(DatabricksError::Cancelled).requires_sign_in());
     assert!(!CoreError::invalid_state("x").requires_sign_in());
 }

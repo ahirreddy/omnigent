@@ -8,17 +8,8 @@ use super::session::SessionConfiguration;
 use crate::macros::{pub_enums, pub_structs};
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ApprovalRisk => "How much a mode lets the agent do without asking, lowest first." {
-        ReadOnly => "Reads and plans only.",
-        Ask => "Asks before edits and commands.",
-        AutoEdit => "Applies edits without asking.",
-        AutoApprove => "Runs what it judges safe without asking.",
-        FullAccess => "Runs everything without asking.",
-    }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum ApprovalModeField => "The `PATCH /v1/sessions/{id}` field that switches the mode." {
-        PermissionMode => "`permission_mode` (Claude Code, Devin).",
-        ApprovalMode => "`approval_mode` (Codex).",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ApprovalRisk { ReadOnly, Ask, AutoEdit, AutoApprove, FullAccess }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum ApprovalModeField { PermissionMode, ApprovalMode }
 }
 
 impl ApprovalModeField {
@@ -33,20 +24,8 @@ impl ApprovalModeField {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ApprovalModeOption => "One mode." {
-        pub value: String => "The wire value.",
-        pub title: String => "The clear name, for example `Ask first`.",
-        pub harness_title: String => "The harness's own name, for example `Manual`.",
-        pub description: String => "What it allows.",
-        pub risk: ApprovalRisk => "How much it allows.",
-        pub switchable: bool => "A running session can be switched into it.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct ApprovalModeMenu => "A session's approval modes and the current one." {
-        pub harness: String => "The harness display label, for example `Codex`.",
-        pub field: ApprovalModeField => "The field that switches it.",
-        pub options: Vec<ApprovalModeOption> => "The switchable modes in the harness's order, then the current mode when it is not switchable.",
-        pub selected: Option<String> => "The current wire value; `None` when the session has not reported it.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct ApprovalModeOption { pub value: String, pub title: String, pub harness_title: String, pub description: String, pub risk: ApprovalRisk, pub switchable: bool }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct ApprovalModeMenu { pub harness: String, pub field: ApprovalModeField, pub options: Vec<ApprovalModeOption>, pub selected: Option<String> }
 }
 
 impl ApprovalModeMenu {
@@ -82,13 +61,9 @@ pub(crate) const PERMISSION_MODE_LABEL: &str = "omnigent.claude_native.permissio
 pub(crate) const APPROVAL_MODE_LABEL: &str = "omnigent.codex_native.approval_mode";
 const PERMISSION_MODE_FLAG: &str = "--permission-mode";
 
-struct Mode {
-    value: &'static str,
-    title: &'static str,
-    harness_title: &'static str,
-    description: &'static str,
-    risk: ApprovalRisk,
-    switchable: bool,
+pub_structs! {
+    struct Mode { value: &'static str, title: &'static str, harness_title: &'static str, description: &'static str, risk: ApprovalRisk, switchable: bool }
+    struct Vocabulary { harness: &'static str, field: ApprovalModeField, label: &'static str, launch_flag: Option<&'static str>, modes: &'static [Mode] }
 }
 
 macro_rules! modes {
@@ -124,14 +99,6 @@ modes! {
         ("auto", "Ask first", "Normal", "Runs read-only tools; asks for anything else", Ask, false),
         ("bypass", "Full access", "Dangerous", "Runs every tool without asking", FullAccess, false),
     ];
-}
-
-struct Vocabulary {
-    harness: &'static str,
-    field: ApprovalModeField,
-    label: &'static str,
-    launch_flag: Option<&'static str>,
-    modes: &'static [Mode],
 }
 
 fn vocabulary(wrapper: Option<&str>) -> Option<Vocabulary> {

@@ -5,9 +5,7 @@ use std::collections::BTreeSet;
 use base64::Engine as _;
 use serde_json::{Value, json};
 
-use super::json::{
-    as_object, opt_array, opt_bool, opt_bool_or, opt_str, opt_str_non_empty, req_array, req_str,
-};
+use super::json::Obj;
 use super::requests::{
     acknowledgement, malformed, missing_session, page_query, refused_write, session_path,
     uncertain, validate_identifier,
@@ -27,75 +25,56 @@ pub const REWIND_PROMPT_PAGES: usize = 5;
 pub const REWIND_PROMPT_PAGE_SIZE: u32 = 200;
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RewindPrompt => "One of a session's prompts, as the `/rewind` picker lists it." {
-        pub item_id: String => "The prompt's item id.",
-        pub text: String => "Its text parts, joined by newlines; empty for a prompt of attachments only.",
-        pub created_at: Option<f64> => "When the server recorded it, in epoch seconds.",
+    #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RewindPrompt => "Prompt listed in the `/rewind` picker." {
+        pub item_id: String, pub text: String, pub created_at: Option<f64>,
     }
-    #[derive(Debug, Clone, Default, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RewindPrompts => "A batch of prompts, newest first." {
-        pub prompts: Vec<RewindPrompt> => "The prompts.",
-        pub older_cursor: Option<String> => "Pass back to read older prompts; `None` once none remain.",
+    #[derive(Debug, Clone, Default, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RewindPrompts => "Batch of prompts, newest first." {
+        pub prompts: Vec<RewindPrompt>, pub older_cursor: Option<String>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RewindAttachment => "A file the chosen prompt attached, as the rewound session holds it." {
-        pub is_image: bool => "An `input_image` rather than an `input_file`.",
-        pub file_id: Option<String> => "The rewound session's copy of the file; `None` for one carried inline.",
-        pub image_url: Option<String> => "An image carried inline, as a `data:image/...` URI.",
-        pub file_data: Option<String> => "A document carried inline, as a base64 `data:` URI.",
-        pub filename: String => "The attachment's name.",
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RewindAttachment => "Attachment carried from a rewound prompt." {
+        pub is_image: bool, pub file_id: Option<String>, pub image_url: Option<String>,
+        pub file_data: Option<String>, pub filename: String,
     }
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct Rewound => "What a rewind returned." {
-        pub session_id: String => "The new session that continues from just before the prompt.",
-        pub prompt: String => "The prompt's text, for the new session's composer.",
-        pub attachments: Vec<RewindAttachment> => "The prompt's attachments, in prompt order.",
-        pub attachments_incomplete: bool => "Some attachments could not be restored; the user attaches them again.",
-        #[cfg_attr(feature = "uniffi", uniffi(default = ""))] pub connection_scope: String => "The originating connection generation and account scope, for restoring this result.",
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct Rewound => "Result of rewinding a session." {
+        pub session_id: String, pub prompt: String, pub attachments: Vec<RewindAttachment>,
+        pub attachments_incomplete: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default = ""))] pub connection_scope: String,
     }
 }
 
 impl Rewound {
     /// Decodes a `POST .../rewind` answer.
-    /// # Errors
-    /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
-        let object = as_object(value, "rewind")?;
-        let attachments = opt_array(object, "attachments")?
-            .map(|rows| rows.iter().map(attachment_from).collect())
-            .transpose()?
-            .unwrap_or_default();
-        Ok(Self {
-            session_id: req_str(object, "session_id")?,
-            prompt: opt_str(object, "prompt")?.unwrap_or_default(),
-            attachments,
-            attachments_incomplete: opt_bool_or(object, "attachments_incomplete", false)?,
-            connection_scope: String::new(),
-        })
+        let obj = Obj::of(value, "rewind")?;
+        decode_obj! { obj => Self {
+            session_id: req_str, prompt: str_or, attachments: list("attachments", attachment_from),
+            attachments_incomplete: bool, connection_scope = String::new(),
+        }}
     }
 }
 
 fn attachment_from(value: &Value) -> Result<RewindAttachment, String> {
-    let object = as_object(value, "attachment")?;
-    let kind = req_str(object, "type")?;
+    let obj = Obj::of(value, "attachment")?;
+    let kind = obj.req_str("type")?;
     if kind != "input_file" && kind != "input_image" {
         return Err(format!("attachment `type` {kind:?} is not a file or image"));
     }
-    Ok(RewindAttachment {
-        is_image: kind == "input_image",
-        file_id: opt_str_non_empty(object, "file_id")?,
-        image_url: opt_str_non_empty(object, "image_url")?,
-        file_data: opt_str_non_empty(object, "file_data")?,
-        filename: req_str(object, "filename")?,
-    })
+    decode_obj! { obj => RewindAttachment {
+        is_image = kind == "input_image", file_id: non_empty, image_url: non_empty,
+        file_data: non_empty, filename: req_str,
+    }}
 }
 
 fn prompt_from(item: &Value) -> Result<Option<RewindPrompt>, String> {
-    let object = as_object(item, "item")?;
-    if opt_str(object, "type")?.as_deref() != Some("message")
-        || opt_str(object, "role")?.as_deref() != Some("user")
-        || opt_bool(object, "is_meta")? == Some(true)
+    let obj = Obj::of(item, "item")?;
+    if obj.str("type")?.as_deref() != Some("message")
+        || obj.str("role")?.as_deref() != Some("user")
+        || obj.opt_bool("is_meta")? == Some(true)
     {
         return Ok(None);
     }
-    let text = opt_array(object, "content")?
+    let text = obj
+        .opt_arr("content")?
         .into_iter()
         .flatten()
         .filter(|part| part.get("type").and_then(Value::as_str) == Some("input_text"))
@@ -103,16 +82,14 @@ fn prompt_from(item: &Value) -> Result<Option<RewindPrompt>, String> {
         .collect::<Vec<_>>()
         .join("\n");
     Ok(Some(RewindPrompt {
-        item_id: req_str(object, "id")?,
+        item_id: obj.req_str("id")?,
         text,
-        created_at: object.get("created_at").and_then(Value::as_f64),
+        created_at: obj.get("created_at").and_then(Value::as_f64),
     }))
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The session's prompts for the `/rewind` picker, newest first: up to [`REWIND_PROMPT_PAGES`] pages of its messages, from `after` (an earlier batch's `older_cursor`) or the newest.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] and [`SessionError::InvalidPagination`] before any request; [`SessionError::SessionNotFound`] for a `404`; the read errors; [`SessionError::MalformedResponse`]; [`SessionError::InvalidPagination`] for a cursor that repeats.
     pub async fn rewind_prompts(
         &self,
         session_id: &str,
@@ -131,15 +108,14 @@ impl<T: HttpTransport> ClientCore<T> {
                     .get_json(&path, &query)
                     .await
                     .map_err(missing_session(session_id))?;
-                let object = as_object(&page, "items page").map_err(&bad)?;
-                for item in req_array(object, "data").map_err(&bad)? {
-                    if let Some(prompt) = prompt_from(item).map_err(&bad)? {
-                        prompts.push(prompt);
-                    }
-                }
-                let has_more = opt_bool(object, "has_more").map_err(&bad)? == Some(true);
-                let last_id = opt_str_non_empty(object, "last_id").map_err(&bad)?;
-                let Some(next) = last_id.filter(|_| has_more) else {
+                let obj = Obj::of(&page, "items page").map_err(&bad)?;
+                prompts.extend(
+                    obj.req_list("data", prompt_from)
+                        .map_err(&bad)?
+                        .into_iter()
+                        .flatten(),
+                );
+                let Some(next) = obj.next_last_id().map_err(&bad)? else {
                     return Ok(RewindPrompts {
                         prompts,
                         older_cursor: None,
@@ -158,8 +134,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Continues a Claude session from just before its prompt `item_id`: the server forks the earlier history onto the same host and runner and links the source to the fork.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::ReadOnly`] when the cached row is read-only or the server answers `403` (rewinding needs the owner); [`SessionError::SessionNotFound`] for its `404`; the write errors (a `400` for a running turn or another harness, a `409` while the session is already moving); [`SessionError::DeliveryUncertain`] when the answer is unreadable, since the fork may exist.
     pub async fn rewind_session(
         &self,
         session_id: &str,
@@ -190,8 +164,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Puts a rewound prompt back in its new session's composer: the text, then each attachment it can read from the session or its inline `data:` URI.
-    /// # Errors
-    /// [`SessionError::NotConnected`].
     pub async fn restore_rewound_prompt(
         &self,
         rewound: &Rewound,
@@ -280,13 +252,11 @@ impl<T: HttpTransport> ClientCore<T> {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RestoredPrompt => "What [`ClientCore::restore_rewound_prompt`] put back." {
-        pub text_restored: bool => "The prompt's text went into the composer; `false` when a draft was already there.",
-        pub unrestored: Vec<UnrestoredAttachment> => "Attachments that could not be restored; the user attaches them again.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct RestoredPrompt => "Outcome of restoring a rewound prompt." {
+        pub text_restored: bool, pub unrestored: Vec<UnrestoredAttachment>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct UnrestoredAttachment => "An attachment of a rewound prompt that is not in the new composer." {
-        pub filename: String => "Its name.",
-        pub reason: String => "Why it could not be restored.",
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct UnrestoredAttachment => "Rewound attachment that could not be restored." {
+        pub filename: String, pub reason: String,
     }
 }
 

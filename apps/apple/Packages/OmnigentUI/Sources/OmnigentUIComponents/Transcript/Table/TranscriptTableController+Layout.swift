@@ -1,6 +1,5 @@
 #if os(macOS)
   import AppKit
-  import Observation
   import OmnigentCoreFFI
   import OmnigentPlatform
 
@@ -79,7 +78,7 @@
       case .disclosure(let kind): MacActivityDisclosureCell(kind, style: textStyle, folds: folds)
       case .activityMarker: MacActivityMarkerCell(style: textStyle)
       case .native(.header):
-        TranscriptTableHistoryCell(style: textStyle, cli: cli.style, folds: folds) { [weak self] in
+        TranscriptHistoryCell(style: textStyle, cli: cli.style, folds: folds) { [weak self] in
           self?.requestOlder()
         }
       case .native(.footer): TranscriptWorkingFooterView(style: textStyle)
@@ -95,7 +94,7 @@
     }
     func measuredHeight(of cell: any TranscriptTableCell, at index: Int) -> CGFloat {
       let height = cell.idealHeight
-      if index == 0, parkedHistoryHeight > 0, cell is TranscriptTableHistoryCell,
+      if index == 0, parkedHistoryHeight > 0, cell is TranscriptHistoryCell,
         case .header(let header) = model.rows[index].content, header.plan == nil
       {
         return max(height, parkedHistoryHeight)
@@ -241,20 +240,13 @@
       }
     }
     func watchEnvironment() {
-      guard !awaitsEnvironment else { return }
-      awaitsEnvironment = true
-      withObservationTracking {
+      guard !environmentObserver.isActive else { return }
+      environmentObserver.track {
         _ = environment.values
       } onChange: { [weak self] in
-        MainRunLoop.onMain { self?.environmentChanged() }
+        self?.watchEnvironment()
       }
-      let chat = textStyle.refresh()
-      let cliChanged = cli.style.refresh()
-      textStyleChanged(chat || cliChanged)
-    }
-    func environmentChanged() {
-      awaitsEnvironment = false
-      watchEnvironment()
+      textStyleChanged(textStyle.refresh() || cli.style.refresh())
     }
     func textStyleChanged(_ changed: Bool) {
       guard changed else { return }
@@ -286,7 +278,6 @@
       noteHeights(noted)
     }
   }
-
   extension TranscriptTableController {
     struct MiddleAnchor: Equatable {
       var id: String
@@ -419,8 +410,7 @@
     @discardableResult func syncWidth() -> Bool {
       let width = clipView.bounds.width
       guard width > 0, model.setWidth(width) else { return false }
-      column.width = width
-      prefetchCursor = nil
+      (column.width, prefetchCursor) = (width, nil)
       probe("transcript width", "\(width), \(follow)")
       return true
     }
@@ -532,7 +522,6 @@
       }
     }
   }
-
   extension TranscriptTableController {
     enum PrefetchStep {
       case next
@@ -815,7 +804,6 @@
       CLITextPrewarm.shared.prioritize(specs, at: places)
     }
   }
-
   @MainActor final class TranscriptTableCLIState {
     let style: TranscriptTableCLIStyle
     let expansions = CLIWorkExpansions()

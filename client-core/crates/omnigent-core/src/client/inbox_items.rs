@@ -6,14 +6,11 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use super::automations::{AutomationRunStatus, describe_run_failure};
-use super::json::{
-    as_object, opt_array, opt_bool_or, opt_str, opt_str_non_empty, opt_u64, put_opt, req_array,
-    req_str,
-};
-use super::requests::{invalid_identifier, uncertain_ack};
+use super::json::Obj;
+use super::requests::{cursor_query, invalid_identifier, uncertain_ack};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::pub_structs;
 
 const ITEMS_PATH: &str = "/v1/inbox/items";
 const AUTOMATION_INBOX_PATH: &str = "/v1/scheduled-tasks/inbox";
@@ -27,16 +24,13 @@ const MAX_CHART_MARKERS: usize = 3;
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct InboxLink => "A reference an agent attached to an item." {
-        pub target: Option<InboxLinkTarget> => "What the link opens; `None` for a reference this client cannot open.",
-        pub label: Option<String> => "The agent's label.",
-        pub reference: String => "The reference as written.",
+        pub target: Option<InboxLinkTarget>, pub label: Option<String>, pub reference: String,
     }
 }
 
-pub_enums! {
+client_enums! {
     #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)] pub enum InboxLinkTarget => "Where an item's link goes." {
-        Session(String) => "A session on this server, by id.",
-        Web(String) => "A plain web page (`pr` and `url` links).",
+        Session(String), Web(String),
     }
 }
 
@@ -53,37 +47,21 @@ impl InboxLink {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "InboxActionRecord"))] pub struct InboxAction => "A button an agent offers on its item: it opens a new session with `prompt` as the draft." {
-        pub label: String => "The button's label.",
-        pub prompt: String => "The new session's draft.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "InboxActionRecord"))] pub struct InboxAction => "Action button opening a session with a draft prompt." {
+        pub label: String, pub prompt: String,
     }
     #[derive(Debug, Clone, PartialEq)] pub struct InboxChart => "A line or bar chart an agent attached (the server's `InboxChartV1`)." {
-        pub is_bar: bool => "Bars rather than lines.",
-        pub title: String => "The caption.",
-        pub unit: Option<String> => "The values' unit, such as `ms` or `%`.",
-        pub labels: Vec<String> => "The x-axis labels, in order.",
-        pub series: Vec<InboxChartSeries> => "One to four series, each with one value (or a gap) per label.",
-        pub highlight: Option<(String, String)> => "A shaded band from one label to another.",
-        pub markers: Vec<(String, String)> => "Labelled vertical lines at a label.",
-        pub source: Option<(String, Option<String>)> => "Where the numbers come from: a label and a safe web link.",
+        pub is_bar: bool, pub title: String, pub unit: Option<String>, pub labels: Vec<String>,
+        pub series: Vec<InboxChartSeries>, pub highlight: Option<(String, String)>,
+        pub markers: Vec<(String, String)>, pub source: Option<(String, Option<String>)>,
     }
     #[derive(Debug, Clone, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "InboxChartSeriesRecord"))] pub struct InboxChartSeries => "One series of an [`InboxChart`]." {
-        pub name: String => "The legend's name.",
-        pub values: Vec<Option<f64>> => "One value per label; `None` is a gap.",
-        pub emphasis: bool => "Drawn heavier than the others.",
+        pub name: String, pub values: Vec<Option<f64>>, pub emphasis: bool,
     }
     #[derive(Debug, Clone, PartialEq)] pub struct AgentInboxItem => "An item an agent posted to its owner's Inbox." {
-        pub id: String => "Id.",
-        pub source_session_id: String => "The session whose agent posted it.",
-        pub agent_id: String => "That session's agent.",
-        pub kind: String => "`followup`, `info` or `reminder`.",
-        pub title: String => "Title.",
-        pub body_md: String => "The body, as Markdown.",
-        pub links: Vec<InboxLink> => "References, de-duplicated by where they go.",
-        pub actions: Vec<InboxAction> => "At most three actions, the first the primary one.",
-        pub charts: Vec<InboxChart> => "Charts this client can draw.",
-        pub status: String => "`unread`, `read`, `done` or `dismissed`.",
-        pub created_at: i64 => "Posted, Unix seconds.",
+        pub id: String, pub source_session_id: String, pub agent_id: String, pub kind: String,
+        pub title: String, pub body_md: String, pub links: Vec<InboxLink>,
+        pub actions: Vec<InboxAction>, pub charts: Vec<InboxChart>, pub status: String, pub created_at: i64,
     }
 }
 
@@ -103,32 +81,21 @@ impl AgentInboxItem {
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq)] pub struct AgentInboxPage => "One page of the caller's items, with the server's unread total." {
-        pub items: Vec<AgentInboxItem> => "Items, newest first.",
-        pub next_cursor: Option<String> => "The next page's cursor.",
-        pub unread_count: u64 => "Every unread item the caller has, up to the server's cap.",
-        pub unread_count_capped: bool => "The server stopped counting at its cap: show \"N+\".",
+        pub items: Vec<AgentInboxItem>, pub next_cursor: Option<String>,
+        pub unread_count: u64, pub unread_count_capped: bool,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "InboxReadBatchRecord"))] pub struct InboxReadBatch => "The exact changes made in one caller-scoped mark-read batch." {
-        pub marked_ids: Vec<String> => "Only the items the transaction changed from unread to read.",
-        pub next_cursor: Option<String> => "A cursor past the rows the server scanned, including nonmatching agents.",
-        pub unread_count: u64 => "The caller's unread total across all agents.",
-        #[serde(default)] pub unread_count_capped: bool => "Whether the server stopped counting at its cap.",
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "InboxReadBatchRecord"))] pub struct InboxReadBatch => "Changes made in one mark-read batch." {
+        pub marked_ids: Vec<String>, pub next_cursor: Option<String>,
+        pub unread_count: u64, #[serde(default)] pub unread_count_capped: bool,
     }
     #[derive(Debug, Clone, PartialEq)] pub struct AgentInboxUpdate => "The item after a change, with the server's new unread total." {
-        pub item: AgentInboxItem => "The item as the server now has it.",
-        pub unread_count: u64 => "Every unread item the caller has, up to the server's cap.",
-        pub unread_count_capped: bool => "The server stopped counting at its cap.",
+        pub item: AgentInboxItem, pub unread_count: u64, pub unread_count_capped: bool,
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum InboxResolution => "How an item is resolved: an action taken, or one of the Dismiss menu's reasons." {
-        ActionTaken(u32) => "The action at this index was taken.",
-        AlreadyDone => "\"Already done\".",
-        Useful => "\"Useful, no action needed\".",
-        NotRelevant => "\"Not relevant\".",
-        Incorrect => "\"Incorrect\".",
-        NotNow => "\"Not now\".",
+client_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum InboxResolution => "How an item is resolved." {
+        ActionTaken(u32), AlreadyDone, Useful, NotRelevant, Incorrect, NotNow,
     }
 }
 
@@ -142,41 +109,34 @@ impl InboxResolution {
         Self::NotNow,
     ];
 
+    const fn meta(self) -> (&'static str, &'static str) {
+        match self {
+            Self::ActionTaken(_) => ("action_taken", "Action taken"),
+            Self::AlreadyDone => ("already_done", "Already done"),
+            Self::Useful => ("useful", "Useful, no action needed"),
+            Self::NotRelevant => ("not_relevant", "Not relevant"),
+            Self::Incorrect => ("incorrect", "Incorrect"),
+            Self::NotNow => ("not_now", "Not now"),
+        }
+    }
+
     /// The server's value.
     #[must_use]
     pub const fn wire(self) -> &'static str {
-        match self {
-            Self::ActionTaken(_) => "action_taken",
-            Self::AlreadyDone => "already_done",
-            Self::Useful => "useful",
-            Self::NotRelevant => "not_relevant",
-            Self::Incorrect => "incorrect",
-            Self::NotNow => "not_now",
-        }
+        self.meta().0
     }
 
     /// The Dismiss menu's label; an action's own label names it instead.
     #[must_use]
     pub const fn label(self) -> &'static str {
-        match self {
-            Self::ActionTaken(_) => "Action taken",
-            Self::AlreadyDone => "Already done",
-            Self::Useful => "Useful, no action needed",
-            Self::NotRelevant => "Not relevant",
-            Self::Incorrect => "Incorrect",
-            Self::NotNow => "Not now",
-        }
+        self.meta().1
     }
 }
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct AutomationFailure => "The latest run of an automation that failed before it made a session." {
-        pub task_id: String => "The automation.",
-        pub task_name: String => "Its name.",
-        pub run_id: String => "The failed run, to mark it read.",
-        pub scheduled_at: i64 => "When it was due, Unix seconds.",
-        pub finished_at: Option<i64> => "When it ended, Unix seconds.",
-        pub error_code: Option<String> => "Why, from the scheduler.",
+        pub task_id: String, pub task_name: String, pub run_id: String,
+        pub scheduled_at: i64, pub finished_at: Option<i64>, pub error_code: Option<String>,
     }
 }
 
@@ -199,8 +159,7 @@ impl AutomationFailure {
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq)] pub struct AutomationFailurePage => "One page of automation failures." {
-        pub failures: Vec<AutomationFailure> => "Failures, one per automation.",
-        pub next_cursor: Option<String> => "The next page's cursor.",
+        pub failures: Vec<AutomationFailure>, pub next_cursor: Option<String>,
     }
 }
 
@@ -262,21 +221,20 @@ pub fn safe_web_link(reference: &str) -> Option<String> {
 }
 
 fn link_from(value: &Value) -> Result<InboxLink, String> {
-    let object = as_object(value, "link")?;
-    let kind = req_str(object, "type")?;
-    let reference = req_str(object, "ref")?;
+    let obj = Obj::of(value, "link")?;
+    let kind = obj.req_str("type")?;
+    let reference = obj.req_str("ref")?;
     let trimmed = reference.trim();
     let target = if trimmed.is_empty() {
         None
     } else if kind == "session" {
         Some(InboxLinkTarget::Session(trimmed.to_owned()))
     } else {
-        // Agents write these, so only plain web links open.
         safe_web_link(trimmed).map(InboxLinkTarget::Web)
     };
     Ok(InboxLink {
         target,
-        label: opt_str(object, "label")?,
+        label: obj.str("label")?,
         reference,
     })
 }
@@ -418,88 +376,52 @@ fn chart_markers(raw: &Map<String, Value>, labels: &[String]) -> Option<Vec<(Str
 }
 
 fn item_from(value: &Value) -> Result<AgentInboxItem, String> {
-    let object = as_object(value, "item")?;
-    let links = opt_array(object, "links")?
-        .map(|links| links.iter().map(link_from).collect::<Result<Vec<_>, _>>())
-        .transpose()?
-        .unwrap_or_default();
-    // As the web, an action without a string label and prompt is skipped.
-    let actions = opt_array(object, "actions")?
-        .map(|actions| {
-            actions
-                .iter()
-                .filter_map(|action| {
-                    let label = action.get("label")?.as_str()?;
-                    let prompt = action.get("prompt")?.as_str()?;
-                    Some(InboxAction {
-                        label: label.to_owned(),
-                        prompt: prompt.to_owned(),
-                    })
-                })
-                .collect()
+    let obj = Obj::of(value, "item")?;
+    let actions = obj
+        .opt_arr("actions")?
+        .into_iter()
+        .flatten()
+        .filter_map(|action| {
+            Some(InboxAction {
+                label: action.get("label")?.as_str()?.to_owned(),
+                prompt: action.get("prompt")?.as_str()?.to_owned(),
+            })
         })
-        .unwrap_or_default();
-    let charts = opt_array(object, "media")?
-        .map(|media| {
-            media
-                .iter()
-                .filter(|block| block.get("type").and_then(Value::as_str) == Some("chart"))
-                .filter_map(|block| block.get("chart").and_then(chart_from))
-                .collect()
-        })
-        .unwrap_or_default();
-    Ok(AgentInboxItem {
-        id: req_str(object, "id")?,
-        source_session_id: req_str(object, "source_session_id")?,
-        agent_id: opt_str(object, "agent_id")?.unwrap_or_default(),
-        kind: req_str(object, "kind")?,
-        title: req_str(object, "title")?,
-        body_md: req_str(object, "body_md")?,
-        links: unique_links(links),
-        actions,
-        charts,
-        status: req_str(object, "status")?,
-        created_at: object
-            .get("created_at")
-            .and_then(Value::as_i64)
-            .ok_or("`created_at` is not an integer")?,
-    })
+        .collect();
+    let charts = obj
+        .opt_arr("media")?
+        .into_iter()
+        .flatten()
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("chart"))
+        .filter_map(|block| block.get("chart").and_then(chart_from))
+        .collect();
+    decode_obj! { obj => AgentInboxItem {
+        id: req_str, source_session_id: req_str, agent_id: str_or, kind: req_str, title: req_str,
+        body_md: req_str, links = unique_links(obj.list("links", link_from)?),
+        = actions, = charts, status: req_str, created_at: req_i64,
+    }}
 }
 
-fn counts(object: &Map<String, Value>) -> Result<(u64, bool), String> {
-    Ok((
-        opt_u64(object, "unread_count")?.unwrap_or(0),
-        opt_bool_or(object, "unread_count_capped", false)?,
-    ))
+fn counts(obj: Obj<'_>) -> Result<(u64, bool), String> {
+    Ok((obj.u64("unread_count")?, obj.bool("unread_count_capped")?))
 }
 
 impl AgentInboxPage {
     /// Decodes `GET /v1/inbox/items`.
-    /// # Errors
-    /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
-        let object = as_object(value, ITEMS_PATH)?;
-        let items = req_array(object, "data")?
-            .iter()
-            .map(item_from)
-            .collect::<Result<Vec<_>, _>>()?;
-        let (unread_count, unread_count_capped) = counts(object)?;
-        Ok(Self {
-            items,
-            next_cursor: opt_str_non_empty(object, "next_cursor")?,
-            unread_count,
-            unread_count_capped,
-        })
+        let obj = Obj::of(value, ITEMS_PATH)?;
+        let (unread_count, unread_count_capped) = counts(obj)?;
+        decode_obj! { obj => Self {
+            items: req_list("data", item_from), next_cursor: non_empty,
+            = unread_count, = unread_count_capped,
+        }}
     }
 }
 
 impl AgentInboxUpdate {
     /// Decodes a `PATCH /v1/inbox/items/{id}` answer: the item's fields with the counts.
-    /// # Errors
-    /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
-        let object = as_object(value, ITEMS_PATH)?;
-        let (unread_count, unread_count_capped) = counts(object)?;
+        let (unread_count, unread_count_capped) = counts(Obj::of(value, ITEMS_PATH)?)?;
         Ok(Self {
             item: item_from(value)?,
             unread_count,
@@ -510,28 +432,20 @@ impl AgentInboxUpdate {
 
 impl AutomationFailurePage {
     /// Decodes `GET /v1/scheduled-tasks/inbox`.
-    /// # Errors
-    /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
-        let object = as_object(value, AUTOMATION_INBOX_PATH)?;
-        let failures = req_array(object, "data")?
-            .iter()
-            .map(|row| {
-                let row = as_object(row, "failure")?;
-                let time = |key: &str| row.get(key).and_then(Value::as_i64);
-                Ok(AutomationFailure {
-                    task_id: req_str(row, "task_id")?,
-                    task_name: req_str(row, "task_name")?,
-                    run_id: req_str(row, "run_id")?,
-                    scheduled_at: time("scheduled_at").ok_or("`scheduled_at` is missing")?,
-                    finished_at: time("finished_at"),
-                    error_code: opt_str(row, "error_code")?,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let obj = Obj::of(value, AUTOMATION_INBOX_PATH)?;
+        let failures = obj.req_list("data", |row| {
+            let row = Obj::of(row, "failure")?;
+            let time = |key: &str| row.get(key).and_then(Value::as_i64);
+            decode_obj! { row => AutomationFailure {
+                task_id: req_str, task_name: req_str, run_id: req_str,
+                scheduled_at = time("scheduled_at").ok_or("`scheduled_at` is missing")?,
+                finished_at = time("finished_at"), error_code: str,
+            }}
+        })?;
         Ok(Self {
             failures,
-            next_cursor: opt_str_non_empty(object, "next_cursor")?,
+            next_cursor: obj.non_empty("next_cursor")?,
         })
     }
 }
@@ -546,28 +460,17 @@ fn validate_item_id(item_id: &str) -> Result<(), SessionError> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// A page of the caller's open items (`GET /v1/inbox/items`, unread and read).
-    /// # Errors
-    /// The read errors (404 where the server does not offer them); [`SessionError::MalformedResponse`].
     pub async fn agent_inbox_items(
         &self,
         after: Option<&str>,
     ) -> Result<AgentInboxPage, SessionError> {
-        let mut query = vec![("limit", INBOX_PAGE_SIZE.to_string())];
-        query.extend(
-            OPEN_STATUSES
-                .iter()
-                .map(|status| ("status", (*status).to_owned())),
-        );
-        if let Some(after) = after {
-            query.push(("after", after.to_owned()));
-        }
+        let mut query = cursor_query(INBOX_PAGE_SIZE, after);
+        query.extend(OPEN_STATUSES.iter().map(|s| ("status", (*s).to_owned())));
         self.get_decoded(ITEMS_PATH, &query, AgentInboxPage::from_value)
             .await
     }
 
     /// Marks one bounded batch for the account whose Inbox initiated the action.
-    /// # Errors
-    /// Invalid agent id, a changed account, the write errors, or an unreadable receipt.
     pub async fn mark_inbox_read_batch(
         &self,
         account_id: &str,
@@ -575,25 +478,22 @@ impl<T: HttpTransport> ClientCore<T> {
         after: Option<&str>,
     ) -> Result<InboxReadBatch, SessionError> {
         const PATH: &str = "/v1/inbox/items/mark-read";
-        let mut body = Map::new();
         if let Some(id) = agent_id {
             validate_item_id(id)?;
             if id.bytes().any(|byte| byte.is_ascii_uppercase()) {
                 return Err(invalid_identifier(id));
             }
-            body.insert("agent_id".into(), json!(id));
         }
-        put_opt(&mut body, "after", after.map(|cursor| json!(cursor)));
-        let request = self.prepare("POST", PATH, &[], Some(&Value::Object(body)))?;
+        let body = json_map!(; "agent_id" => agent_id, "after" => after);
+        let request = self.prepare("POST", PATH, &[], Some(&body))?;
         {
             let state = super::lock(&self.state);
             if state.scope_id().as_deref() != Some(account_id) || state.epoch != request.epoch {
                 return Err(SessionError::NotConnected);
             }
         }
-        let response = self.write(request).await;
-        self.dispatch();
-        let value = super::requests::acknowledgement(PATH, &response?)?;
+        let response = dispatch!(self, self.write(request).await)?;
+        let value = super::requests::acknowledgement(PATH, &response)?;
         let uncertain = uncertain_ack(PATH);
         if value.get("next_cursor").is_none() {
             return Err(uncertain("missing next_cursor".into()));
@@ -611,8 +511,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Marks an open item read or unread (`PATCH /v1/inbox/items/{id}` with `status`).
-    /// # Errors
-    /// `InvalidIdentifier` before any request; the write errors; `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn mark_agent_inbox_item(
         &self,
         item_id: &str,
@@ -623,8 +521,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Resolves an item: an action taken, or dismissed for a reason (`PATCH` with `resolution`).
-    /// # Errors
-    /// `InvalidIdentifier` before any request; the write errors (400 for an action the item lacks); `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn resolve_agent_inbox_item(
         &self,
         item_id: &str,
@@ -655,19 +551,13 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// A page of the latest failed runs of automations that made no session (`GET /v1/scheduled-tasks/inbox`).
-    /// # Errors
-    /// The read errors; [`SessionError::MalformedResponse`].
     pub async fn automation_failures(
         &self,
         after: Option<&str>,
     ) -> Result<AutomationFailurePage, SessionError> {
-        let mut query = vec![("limit", INBOX_PAGE_SIZE.to_string())];
-        if let Some(after) = after {
-            query.push(("after", after.to_owned()));
-        }
         self.get_decoded(
             AUTOMATION_INBOX_PATH,
-            &query,
+            &cursor_query(INBOX_PAGE_SIZE, after),
             AutomationFailurePage::from_value,
         )
         .await

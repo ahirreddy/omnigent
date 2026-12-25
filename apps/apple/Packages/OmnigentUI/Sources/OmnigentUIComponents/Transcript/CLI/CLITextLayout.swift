@@ -15,14 +15,12 @@ nonisolated enum CLITextDecoration: Equatable, Sendable {
   case region(CGRect, String)
   static let morePrefix = "more:"
 }
-
 nonisolated struct CLITextOverflow: @unchecked Sendable {
   var frame: CGRect
   var text: NSAttributedString
   var contentWidth: CGFloat
   var rules: [CLITextDecoration]
 }
-
 nonisolated final class CLITextDocument: @unchecked Sendable {
   let text: MessageTextDocument
   let width: CGFloat
@@ -36,11 +34,10 @@ nonisolated final class CLITextDocument: @unchecked Sendable {
     decorations: [CLITextDecoration], overflows: [CLITextOverflow] = [],
     regionLabels: [String: String] = [:]
   ) {
-    self.text = text
-    (self.width, self.height, self.unwrappedWidth) = (width, height, unwrappedWidth)
-    self.decorations = decorations
-    self.overflows = overflows
-    self.regionLabels = regionLabels
+    (self.text, self.width, self.height, self.unwrappedWidth) = (
+      text, width, height, unwrappedWidth
+    )
+    (self.decorations, self.overflows, self.regionLabels) = (decorations, overflows, regionLabels)
   }
   static func make(
     _ spec: CLITextSpec, style: CLITextStyle, width: CGFloat, palette: MessageTextPalette
@@ -55,13 +52,11 @@ nonisolated final class CLITextDocument: @unchecked Sendable {
       decorations: laidOut.decorations, overflows: laidOut.overflows, regionLabels: build.labels)
   }
 }
-
 nonisolated struct CLITextKey: Hashable, Sendable {
   var spec: CLITextSpec
   var style: CLITextStyle
   var width: CGFloat
 }
-
 nonisolated final class CLITextDocuments: Sendable {
   static let shared = CLITextDocuments(limit: 1024)
   private struct State {
@@ -88,7 +83,6 @@ nonisolated final class CLITextDocuments: Sendable {
   }
   var count: Int { state.withLock { $0.entries.count } }
 }
-
 nonisolated enum CLITextLayout {
   struct LaidOut {
     var text: NSAttributedString
@@ -145,13 +139,7 @@ nonisolated enum CLITextLayout {
     #if os(macOS)
       naturalWidth = build.root.followsTextWidth ? 0 : nil
     #endif
-    let storage = NSTextContentStorage()
-    let manager = NSTextLayoutManager()
-    storage.addTextLayoutManager(manager)
-    let container = NSTextContainer(size: CGSize(width: width, height: 10_000_000))
-    container.lineFragmentPadding = 0
-    manager.textContainer = container
-    storage.textStorage?.setAttributedString(build.text)
+    let (storage, manager, _) = MessageTextKit2.makeStack(text: build.text, width: width)
     let start = manager.documentRange.location
     var unit = 0
     _ = manager.enumerateTextLayoutFragments(from: start, options: [.ensuresLayout]) { fragment in
@@ -179,14 +167,12 @@ nonisolated enum CLITextLayout {
     else { return (lines, nil) }
     return (lines, ceil(naturalWidth) + 1)
   }
-
   private struct WideTable {
     var rows: Range<Int>
     var frame: CGRect
     var contentWidth: CGFloat
     var rules: [CLITextDecoration]
   }
-
   private struct Geometry {
     let units: [CLITextUnit]
     let lines: [Int]
@@ -312,7 +298,6 @@ nonisolated enum CLITextLayout {
     }
   }
 }
-
 nonisolated final class CLITextPrewarm: Sendable {
   static let shared = CLITextPrewarm(limit: 256)
   struct Context: Sendable {
@@ -378,7 +363,6 @@ nonisolated final class CLITextPrewarm: Sendable {
     )
   }
 }
-
 final class NativeCLIText: NativeLayoutView {
   let markdown = MarkdownRenderMemo()
   private var stream = MarkdownStream(convert: SourceTinting.spans)
@@ -410,10 +394,10 @@ final class NativeCLIText: NativeLayoutView {
         source.command), in: context)
   }
   func show(_ spec: CLITextSpec, in context: NativeViewContext) {
-    self.spec = spec
-    self.context = context
-    style = context.cliTextStyle
-    palette = MessageTextPalette(MessageTextStyle(environment: context, code: MessageCodeFont()))
+    (self.spec, self.context, style, palette) = (
+      spec, context, context.cliTextStyle,
+      MessageTextPalette(MessageTextStyle(environment: context, code: MessageCodeFont()))
+    )
     invalidateMeasurement()
   }
   private func document(width: CGFloat) -> CLITextDocument? {
@@ -485,7 +469,6 @@ final class NativeCLIText: NativeLayoutView {
     }
   }
 }
-
 #if os(macOS)
   extension NativeCLIText: NSTextViewDelegate {
     fileprivate func makeOverflowView(_ overflow: CLITextOverflow, palette: MessageTextPalette)
@@ -494,8 +477,7 @@ final class NativeCLIText: NativeLayoutView {
       let view = MessageTextOverflowView(
         text: overflow.text, palette: palette, trailingPadding: 0,
         minimumWidth: overflow.contentWidth)
-      view.copyFileCitation = context.copyFileCitation
-      view.textView.delegate = self
+      (view.copyFileCitation, view.textView.delegate) = (context.copyFileCitation, self)
       view.place(in: overflow.frame)
       view.fit()
       view.textView.wantsLayer = true
@@ -529,7 +511,6 @@ final class NativeCLIText: NativeLayoutView {
     }
   }
 #endif
-
 nonisolated struct CLIWorkSpec: Hashable, Sendable { var cells: [CLIWorkCell] }
 nonisolated struct CLIWorkCell: Hashable, Sendable {
   var id: String
@@ -543,7 +524,6 @@ nonisolated struct CLIWorkCell: Hashable, Sendable {
     case small
   }
 }
-
 nonisolated enum CLIWorkDetail: Hashable, Sendable {
   case tree(CLIWorkTree)
   case commandLines([String], limit: Int, showsAll: Bool, action: String)
@@ -551,7 +531,6 @@ nonisolated enum CLIWorkDetail: Hashable, Sendable {
   case plan(note: String?, steps: [CLIPlanStep])
   case branch(CLILineText, isFirst: Bool, id: String, trees: [CLIWorkTree])
 }
-
 nonisolated struct CLIWorkTree: Hashable, Sendable {
   var text: String
   var color: SRGB
@@ -560,19 +539,16 @@ nonisolated struct CLIWorkTree: Hashable, Sendable {
   var action: String
   var indent = 0
 }
-
 @MainActor final class CLIWorkExpansions {
   private(set) var opened: Set<String> = []
   private(set) var collapsed: Set<String> = []
   private(set) var serial = 0
   func isOpen(_ id: String) -> Bool { opened.contains(id) }
   func isCollapsed(_ id: String) -> Bool { collapsed.contains(id) }
-  func toggle(_ id: String) {
-    if opened.remove(id) == nil { opened.insert(id) }
-    serial += 1
-  }
-  func toggleCollapsed(_ id: String) {
-    if collapsed.remove(id) == nil { collapsed.insert(id) }
+  func toggle(_ id: String) { toggle(id, in: &opened) }
+  func toggleCollapsed(_ id: String) { toggle(id, in: &collapsed) }
+  private func toggle(_ id: String, in set: inout Set<String>) {
+    if set.remove(id) == nil { set.insert(id) }
     serial += 1
   }
 }

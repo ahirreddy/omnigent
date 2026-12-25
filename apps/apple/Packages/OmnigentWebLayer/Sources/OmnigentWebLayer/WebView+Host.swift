@@ -8,14 +8,10 @@ extension WebView {
   func hostReady() {
     guard status != .closed else { return }
     (status, createdAt, sawFirstFrame, navigationPendingCreation) = (.creating, .now, false, false)
-    let target = url ?? requestedURL
-    var fields = geometryFields().u64(.profileID, profile.id).bool(.visible, isVisible)
-      .u64(.popupPolicy, popupPolicy.wire.rawValue)
+    var fields = geometryFields().u64(.profileID, profile.id).bool(.visible, isVisible).u64(.popupPolicy, popupPolicy.wire.rawValue)
     if let navigationRules { fields = fields.string(.rules, navigationRules.json) }
-    if let target { fields = fields.string(.URL, target.absoluteString) }
-    do { try session.post(.viewCreate, target: id, fields) } catch {
-      (status, lastError) = (.unavailable(error), error)
-    }
+    if let target = url ?? requestedURL { fields = fields.string(.URL, target.absoluteString) }
+    do { try session.post(.viewCreate, target: id, fields) } catch { (status, lastError) = (.unavailable(error), error) }
     changed()
   }
   func hostBecameUnavailable(_ error: WebLayerError?) {
@@ -24,16 +20,12 @@ extension WebView {
     isLoading = false
     finishFind(FindResult(matchCount: 0, activeMatch: nil))
     withdrawPrompts(reason: "The Chromium web host stopped.")
-    if let error { (status, lastError) = (.unavailable(error), error) } else {
-      status = .waitingForHost
-    }
+    if let error { (status, lastError) = (.unavailable(error), error) } else { status = .waitingForHost }
     changed()
   }
   func handleHostError(_ error: WebLayerError, code: UInt64) {
     lastError = error
-    if code == OWLHostErrorCode.viewCreateFailed.rawValue
-      || code == OWLHostErrorCode.unknownProfile.rawValue
-    { status = .unavailable(error) }
+    if code == OWLHostErrorCode.viewCreateFailed.rawValue || code == OWLHostErrorCode.unknownProfile.rawValue { status = .unavailable(error) }
     changed()
   }
   func handle(_ message: IncomingMessage) {
@@ -46,9 +38,8 @@ extension WebView {
       return
     }
     if handleRendering(kind, message) { return }
-    if handleNavigation(kind, message.fields) || handlePageEvent(kind, message.fields)
-      || handleBrowserUI(kind, message.fields) || handleBrowsing(kind, message.fields)
-      || handleSignIn(kind, message.fields) {
+    if handleNavigation(kind, message.fields) || handlePageEvent(kind, message.fields) || handleBrowserUI(kind, message.fields)
+      || handleBrowsing(kind, message.fields) || handleSignIn(kind, message.fields) {
       changed()
       return
     }
@@ -62,14 +53,9 @@ extension WebView {
     case .loadingState:
       let loading = fields.bool(.isLoading)
       if loading, !isLoading { lastError = nil }
-      (isLoading, canGoBack, canGoForward) = (
-        loading, fields.bool(.canGoBack), fields.bool(.canGoForward))
+      (isLoading, canGoBack, canGoForward) = (loading, fields.bool(.canGoBack), fields.bool(.canGoForward))
     case .loadProgress: estimatedProgress = fields.double(.progress) ?? 0
-    case .loadError:
-      let (failedURL, code) = (fields.url(.URL), Int(fields.i64(.errorCode) ?? 0))
-      if code == Self.netErrorAborted, case .navigationBlocked = lastError { return true }
-      lastError = code == Self.netErrorAborted ? .navigationCancelled(url: failedURL)
-        : .navigationFailed(url: failedURL, code: code, message: fields.string(.text) ?? "")
+    case .loadError: recordLoadError(fields)
     case .viewClosed:
       if status != .closed {
         status = .closed
@@ -79,33 +65,30 @@ extension WebView {
     }
     return true
   }
+  private func recordLoadError(_ fields: WireDecoder) {
+    let (failedURL, code) = (fields.url(.URL), Int(fields.i64(.errorCode) ?? 0))
+    if code == Self.netErrorAborted, case .navigationBlocked = lastError { return }
+    lastError = code == Self.netErrorAborted ? .navigationCancelled(url: failedURL) : .navigationFailed(url: failedURL, code: code, message: fields.string(.text) ?? "")
+  }
   private func handlePageEvent(_ kind: OWLMessageKind, _ fields: WireDecoder) -> Bool {
     switch kind {
     case .rendererGone:
-      let termination = RendererTermination(
-        status: fields.i64(.status) ?? 0, code: fields.i64(.errorCode) ?? 0,
-        hostMessage: fields.string(.message) ?? "")
-      Logger.view.error(
-        "View \(self.id)'s renderer ended: status \(termination.status), code \(termination.code).")
-      let detail = termination.summary
-      lastError = .rendererTerminated(detail)
-      onEvent?(.rendererTerminated(detail))
+      let term = RendererTermination(status: fields.i64(.status) ?? 0, code: fields.i64(.errorCode) ?? 0, hostMessage: fields.string(.message) ?? "")
+      Logger.view.error("View \(self.id)'s renderer ended: status \(term.status), code \(term.code).")
+      lastError = .rendererTerminated(term.summary)
+      onEvent?(.rendererTerminated(term.summary))
     case .downloadBlocked:
       let blocked = fields.url(.URL)
       lastError = .downloadBlocked(url: blocked)
       onEvent?(.downloadBlocked(blocked))
-    case .featureBlocked:
-      reportFeatureBlocked(
-        fields.string(.feature) ?? "A browser feature", detail: fields.string(.message) ?? "")
+    case .featureBlocked: reportFeatureBlocked(fields.string(.feature) ?? "A browser feature", detail: fields.string(.message) ?? "")
     case .cursorChanged: cursor = WebCursor(wire: fields.u64(.cursor) ?? 0)
     case .layerContext:
       guard let contextID = fields.u64(.contextID) else {
         lastError = .renderingUnavailable("LayerContext carried no context ID.")
         return true
       }
-      do throws(WebLayerError) {
-        try layerHost.attachRemoteContext(UInt32(truncatingIfNeeded: contextID))
-      } catch { lastError = error }
+      do throws(WebLayerError) { try layerHost.attachRemoteContext(UInt32(truncatingIfNeeded: contextID)) } catch { lastError = error }
     default: return false
     }
     return true
@@ -114,17 +97,13 @@ extension WebView {
     let fields = message.fields
     switch kind {
     case .frame: presentFrame(message)
-    case .presented:
-      let paint = fields.u64(.hostTimestampNanos) ?? 0
-      recordFrameMetrics(fields, presentedNanos: fields.u64(.presentedNanos) ?? paint)
+    case .presented: recordFrameMetrics(fields, presentedNanos: fields.u64(.presentedNanos) ?? fields.u64(.hostTimestampNanos) ?? 0)
     case .healthReport: session.noteHostReport(fields, view: self)
-    case .popupVisibility:
-      if let released = layerHost.setPopupVisible(fields.bool(.visible)) { acknowledge(released) }
+    case .popupVisibility: if let released = layerHost.setPopupVisible(fields.bool(.visible)) { acknowledge(released) }
     case .findResult:
       if fields.bool(.finalUpdate) {
         let count = Int(fields.i64(.count) ?? 0)
-        finishFind(
-          FindResult(matchCount: count, activeMatch: count > 0 ? Int(fields.i64(.activeMatch) ?? 0) : nil))
+        finishFind(FindResult(matchCount: count, activeMatch: count > 0 ? Int(fields.i64(.activeMatch) ?? 0) : nil))
       }
     case .keyUnhandled: renderer.handleUnhandledKey(fields)
     default: return false
@@ -146,8 +125,7 @@ extension WebView {
   }
   private func presentFrame(_ message: IncomingMessage) {
     let fields = message.fields
-    guard let port = message.port, let surfaceID = fields.u64(.surfaceIndex),
-      let width = fields.u64(.pixelWidth), let height = fields.u64(.pixelHeight) else {
+    guard let port = message.port, let surfaceID = fields.u64(.surfaceIndex), let width = fields.u64(.pixelWidth), let height = fields.u64(.pixelHeight) else {
       lastError = .renderingUnavailable("A frame arrived without its surface.")
       changed()
       return
@@ -157,37 +135,25 @@ extension WebView {
       changed()
       return
     }
-    let frame = SurfaceFrame(surface: surface, surfaceID: UInt32(truncatingIfNeeded: surfaceID),
-      layer: OWLLayer(rawValue: fields.u64(.layer) ?? 0) ?? .page,
-      pixelSize: CGSize(width: Double(width), height: Double(height)),
-      scale: fields.double(.scale) ?? scale,
-      popupOrigin: CGPoint(x: fields.double(.X) ?? 0, y: fields.double(.Y) ?? 0),
-      popupVisible: fields.bool(.visible))
+    let frame = SurfaceFrame(surface: surface, surfaceID: UInt32(truncatingIfNeeded: surfaceID), layer: OWLLayer(rawValue: fields.u64(.layer) ?? 0) ?? .page, pixelSize: CGSize(width: Double(width), height: Double(height)), scale: fields.double(.scale) ?? scale, popupOrigin: CGPoint(x: fields.double(.X) ?? 0, y: fields.double(.Y) ?? 0), popupVisible: fields.bool(.visible))
     for released in layerHost.present(frame) { acknowledge(released) }
     recordFrameMetrics(fields, presentedNanos: clock_gettime_nsec_np(CLOCK_UPTIME_RAW))
   }
   private func recordFrameMetrics(_ fields: WireDecoder, presentedNanos: UInt64) {
     let paint = fields.u64(.hostTimestampNanos) ?? presentedNanos
     if let total = fields.u64(.droppedFrames), total != statistics.framesDropped {
-      let added = total &- statistics.framesDropped
-      statistics.framesDropped = total
+      let added = total &- exchange(&statistics.framesDropped, total)
       let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
       if total > 0, now &- statistics.droppedFramesLoggedAt > 1_000_000_000 {
         statistics.droppedFramesLoggedAt = now
         Logger.view.notice("View \(self.id): the host dropped \(added) frame(s), \(total) in all.")
       }
     }
-    statistics.record(latency: Double(presentedNanos &- paint) / 1000,
-      copy: Double(fields.u64(.hostBlitNanos) ?? 0) / 1000)
+    statistics.record(latency: Double(presentedNanos &- paint) / 1000, copy: Double(fields.u64(.hostBlitNanos) ?? 0) / 1000)
     noteFrame()
-    if !sawFirstFrame {
-      sawFirstFrame = true
-      onEvent?(.firstFramePresented(ContinuousClock.now - createdAt))
-    }
+    if !exchange(&sawFirstFrame, true) { onEvent?(.firstFramePresented(ContinuousClock.now - createdAt)) }
   }
-  private func acknowledge(_ surfaceID: UInt32) {
-    sendIfLive(.frameAck, WireEncoder().u64(.surfaceIndex, UInt64(surfaceID)))
-  }
+  private func acknowledge(_ surfaceID: UInt32) { sendIfLive(.frameAck, WireEncoder().u64(.surfaceIndex, UInt64(surfaceID))) }
   func reportFeatureBlocked(_ feature: String, detail: String, eventDetail: String? = nil) {
     lastError = .featureBlocked(feature: feature, detail: detail)
     onEvent?(.featureBlocked(feature: feature, detail: eventDetail ?? detail))
@@ -203,67 +169,51 @@ extension WebView {
   private func handleBrowserUI(_ kind: OWLMessageKind, _ fields: WireDecoder) -> Bool {
     if handlePromptRequest(kind, fields) { return true }
     switch kind {
-    case .promptCancelled:
-      withdrawPrompt(
-        id: fields.u64(.promptID) ?? 0, reason: fields.string(.reason) ?? "Withdrawn by the host.")
+    case .promptCancelled: withdrawPrompt(id: fields.u64(.promptID) ?? 0, reason: fields.string(.reason) ?? "Withdrawn by the host.")
     case .downloadUpdated: session.downloads.update(fields)
-    case .popupBlocked:
-      let blocked = WebBlockedPopup(
-        url: fields.url(.URL), disposition: WebPopupDisposition(wire: fields.u64(.disposition) ?? 0),
-        userGesture: fields.bool(.userGesture),
-        reason: fields.string(.reason) ?? "Blocked by the popup policy.")
-      onEvent?(.popupBlocked(blocked))
-      if let uiDelegate { uiDelegate.webView(self, didBlock: blocked) } else {
-        lastError = .popupBlocked(url: blocked.url, reason: blocked.reason)
-      }
+    case .popupBlocked: recordPopupBlocked(fields)
     case .navigationBlocked:
-      let (url, reason) = (
-        fields.url(.URL), fields.string(.reason) ?? "Blocked by the navigation rules.")
+      let (url, reason) = (fields.url(.URL), fields.string(.reason) ?? "Blocked by the navigation rules.")
       lastError = .navigationBlocked(url: url, reason: reason)
       onEvent?(.navigationBlocked(url: url, reason: reason))
     case .imeCompositionChanged: compositionCharacterRects = Self.rects(fields.string(.rects) ?? "[]")
-    case .textSelectionChanged:
-      selectedText = fields.string(.text) ?? ""
-      let (start, end) = (Int(fields.i64(.rangeStart) ?? 0), Int(fields.i64(.rangeEnd) ?? 0))
-      let (length, overflowed) = end.subtractingReportingOverflow(start)
-      selectedRange = NSRange(location: start, length: end < start ? 0 : (overflowed ? .max : length))
+    case .textSelectionChanged: updateTextSelection(fields)
     case .startDrag: startDrag(fields)
     case .dragCursor: dragOperation = WebDragOperations(rawValue: fields.u64(.dragOperations) ?? 0)
     default: return false
     }
     return true
   }
+  private func recordPopupBlocked(_ fields: WireDecoder) {
+    let blocked = WebBlockedPopup(url: fields.url(.URL), disposition: WebPopupDisposition(wire: fields.u64(.disposition) ?? 0), userGesture: fields.bool(.userGesture), reason: fields.string(.reason) ?? "Blocked by the popup policy.")
+    onEvent?(.popupBlocked(blocked))
+    if let uiDelegate { uiDelegate.webView(self, didBlock: blocked) } else { lastError = .popupBlocked(url: blocked.url, reason: blocked.reason) }
+  }
+  private func updateTextSelection(_ fields: WireDecoder) {
+    selectedText = fields.string(.text) ?? ""
+    let (start, end) = (Int(fields.i64(.rangeStart) ?? 0), Int(fields.i64(.rangeEnd) ?? 0))
+    let (length, overflowed) = end.subtractingReportingOverflow(start)
+    selectedRange = NSRange(location: start, length: end < start ? 0 : (overflowed ? .max : length))
+  }
+  private static let promptMakers: [OWLMessageKind: @MainActor (UInt64, WebView, WireDecoder) throws(WebLayerError) -> WebPrompt] = [
+    .jsDialog: { .dialog(WebDialogRequest(id: $0, webView: $1, fields: $2)) },
+    .permissionRequest: { .permission(WebPermissionRequest(id: $0, webView: $1, fields: $2)) },
+    .fileChooser: { id, view, fields throws(WebLayerError) in .fileChooser(try WebFileChooserRequest(id: id, webView: view, fields: fields)) },
+    .downloadRequest: { .download(WebDownloadRequest(id: $0, webView: $1, fields: $2)) },
+    .authRequest: { .authentication(WebAuthRequest(id: $0, webView: $1, fields: $2)) },
+    .certificateError: { .certificateError(WebCertificateErrorRequest(id: $0, webView: $1, fields: $2)) },
+    .contextMenu: { id, view, fields throws(WebLayerError) in .contextMenu(try WebContextMenu(id: id, webView: view, fields: fields)) },
+    .colorChooser: { .color(WebColorRequest(id: $0, webView: $1, fields: $2)) },
+  ]
   private func handlePromptRequest(_ kind: OWLMessageKind, _ fields: WireDecoder) -> Bool {
-    let id = fields.u64(.promptID) ?? 0
+    guard let make = Self.promptMakers[kind] else { return false }
     do throws(WebLayerError) {
-      let prompt: WebPrompt
-      switch kind {
-      case .jsDialog: prompt = .dialog(WebDialogRequest(id: id, webView: self, fields: fields))
-      case .permissionRequest:
-        prompt = .permission(WebPermissionRequest(id: id, webView: self, fields: fields))
-      case .fileChooser:
-        prompt = .fileChooser(try WebFileChooserRequest(id: id, webView: self, fields: fields))
-      case .downloadRequest:
-        prompt = .download(WebDownloadRequest(id: id, webView: self, fields: fields))
-      case .authRequest:
-        prompt = .authentication(WebAuthRequest(id: id, webView: self, fields: fields))
-      case .certificateError:
-        prompt = .certificateError(WebCertificateErrorRequest(id: id, webView: self, fields: fields))
-      case .contextMenu:
-        prompt = .contextMenu(try WebContextMenu(id: id, webView: self, fields: fields))
-      case .colorChooser: prompt = .color(WebColorRequest(id: id, webView: self, fields: fields))
-      default: return false
-      }
+      let prompt = try make(fields.u64(.promptID) ?? 0, self, fields)
       pendingPrompts.append(prompt)
-      if let uiDelegate {
-        uiDelegate.webView(self, didRequest: prompt)
-      } else {
-        reportFeatureBlocked(
-          prompt.denyByDefault(), detail: "No WebViewUIDelegate is set for view \(self.id).")
-      }
+      if let uiDelegate { uiDelegate.webView(self, didRequest: prompt) }
+      else { reportFeatureBlocked(prompt.denyByDefault(), detail: "No WebViewUIDelegate is set for view \(self.id).") }
     } catch {
-      Logger.view.error(
-        "View \(self.id) got a malformed prompt \(kind.rawValue): \(error.localizedDescription, privacy: .public)")
+      Logger.view.error("View \(self.id) got a malformed prompt \(kind.rawValue): \(error.localizedDescription, privacy: .public)")
       lastError = error
     }
     return true
@@ -278,9 +228,7 @@ extension WebView {
     pendingPrompts.removeAll { $0.id == id }
     uiDelegate?.webView(self, didCancel: prompt, reason: reason)
   }
-  func withdrawPrompts(reason: String) {
-    for prompt in pendingPrompts { withdrawPrompt(id: prompt.id, reason: reason) }
-  }
+  func withdrawPrompts(reason: String) { for prompt in pendingPrompts { withdrawPrompt(id: prompt.id, reason: reason) } }
   func sendPolicies() {
     guard status == .live, session.supportsBrowserUI else { return }
     send(.setPopupPolicy, WireEncoder().u64(.popupPolicy, popupPolicy.wire.rawValue))
@@ -289,98 +237,66 @@ extension WebView {
   func didOpen(_ popup: WebPopup) {
     guard let uiDelegate else {
       popup.webView.close()
-      reportFeatureBlocked("Popup", detail:
-          "No WebViewUIDelegate adopted the popup for \(popup.targetURL?.absoluteString ?? "a page").")
+      reportFeatureBlocked("Popup", detail: "No WebViewUIDelegate adopted the popup for \(popup.targetURL?.absoluteString ?? "a page").")
       return
     }
     uiDelegate.webView(self, didOpen: popup)
   }
   private func startDrag(_ fields: WireDecoder) {
     let data: WebDragData
-    do throws(WebLayerError) {
-      data = try WireJSON.decode(
-        WebDragData.self, fields.string(.dragData) ?? "{}", field: "DragData")
-    } catch {
+    do throws(WebLayerError) { data = try WireJSON.decode(WebDragData.self, fields.string(.dragData) ?? "{}", field: "DragData") } catch {
       lastError = error
       renderer.dragSourceEnded(at: .zero, operation: [])
       return
     }
-    let start = WebDragStart(
-      data: data, operations: WebDragOperations(rawValue: fields.u64(.dragOperations) ?? 0),
-      location: CGPoint(x: fields.double(.X) ?? 0, y: fields.double(.Y) ?? 0),
-      image: fields.data(.image))
+    let start = WebDragStart(data: data, operations: WebDragOperations(rawValue: fields.u64(.dragOperations) ?? 0), location: CGPoint(x: fields.double(.X) ?? 0, y: fields.double(.Y) ?? 0), image: fields.data(.image))
     onEvent?(.dragStarted(data))
-    if let onStartDrag { onStartDrag(start) } else {
-      renderer.dragSourceEnded(at: start.location, operation: [])
-    }
+    if let onStartDrag { onStartDrag(start) } else { renderer.dragSourceEnded(at: start.location, operation: []) }
   }
   private static func rects(_ json: String) -> [CGRect] {
-    do {
-      return try JSONDecoder().decode([[Double]].self, from: Data(json.utf8)).compactMap {
-        $0.count == 4 ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : nil
-      }
-    } catch {
-      Logger.view.error(
-        "ImeCompositionChanged carried malformed Rects \(json, privacy: .public): \(error.localizedDescription, privacy: .public)")
+    do { return try JSONDecoder().decode([[Double]].self, from: Data(json.utf8)).compactMap { $0.count == 4 ? CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) : nil } }
+    catch {
+      Logger.view.error("ImeCompositionChanged carried malformed Rects \(json, privacy: .public): \(error.localizedDescription, privacy: .public)")
       return []
     }
   }
-  func noteInput(_ input: OWLInputClass) {
-    freeze.noteInput(input, sent: status == .live, now: session.uptimeNanos())
-  }
+  func noteInput(_ input: OWLInputClass) { freeze.noteInput(input, sent: status == .live, now: session.uptimeNanos()) }
   func noteInputDelivery(happened: TimeInterval) {
     guard happened > 0, happened < 1e9 else { return }
     let now = session.uptimeNanos()
     guard let late = freeze.noteDelivery(happened: UInt64(happened * 1e9), now: now) else { return }
-    session.logFreeze("kind=client-input-late view=\(id) late_ms=\(late.milliseconds) "
-        + "late_inputs=\(late.count) worst_ms=\(late.worstMilliseconds) "
-        + session.freezeStateText(now: now))
+    session.logFreeze("kind=client-input-late view=\(id) late_ms=\(late.milliseconds) late_inputs=\(late.count) worst_ms=\(late.worstMilliseconds) " + session.freezeStateText(now: now))
   }
   func noteFrame() { freeze.noteFrame(now: session.uptimeNanos()) }
   func freezeTick(now: UInt64) {
     switch freeze.tick(now: now) {
     case .quiet: break
-    case .stalled(let milliseconds, let line):
-      session.logFreeze("kind=client-stall view=\(id) stalled_ms=\(milliseconds) line=\(line) "
-          + freezeStateText(now: now) + " " + session.freezeStateText(now: now))
-    case .recovered(let milliseconds):
-      session.logFreeze(
-        "kind=client-recovered view=\(id) stalled_ms=\(milliseconds) frames=\(freeze.frames)")
+    case .stalled(let millis, let line): session.logFreeze("kind=client-stall view=\(id) stalled_ms=\(millis) line=\(line) " + freezeStateText(now: now) + " " + session.freezeStateText(now: now))
+    case .recovered(let millis): session.logFreeze("kind=client-recovered view=\(id) stalled_ms=\(millis) frames=\(freeze.frames)")
     }
     guard !rendersOffscreen else { return }
     switch freeze.tickUnseen(now: now, showable: layerHost.isShowable && surfaceState?().inWindow == true) {
     case .quiet: break
-    case .stalled(let milliseconds, _):
-      session.logFreeze("kind=client-frames-unseen view=\(id) unseen_ms=\(milliseconds) "
-          + "layer=\(layerHost.stateText) " + freezeStateText(now: now))
-    case .recovered(let milliseconds):
-      session.logFreeze("kind=client-frames-seen view=\(id) unseen_ms=\(milliseconds)")
+    case .stalled(let millis, _): session.logFreeze("kind=client-frames-unseen view=\(id) unseen_ms=\(millis) layer=\(layerHost.stateText) " + freezeStateText(now: now))
+    case .recovered(let millis): session.logFreeze("kind=client-frames-seen view=\(id) unseen_ms=\(millis)")
     }
   }
   func freezeStateText(now: UInt64) -> String {
-    let report = lastHostReport.map {
-      "\($0.kindName),age_ms:\(Self.ageMilliseconds(now, $0.receivedNanos))"
-    }
+    let report = lastHostReport.map { "\($0.kindName),age_ms:\(Self.ageMilliseconds(now, $0.receivedNanos))" }
     return [
-      "waiting=\(freeze.waitingText)", "sent=\(freeze.inputsSent)", "unsent=\(freeze.inputsUnsent)",
-      "frames=\(freeze.frames)", "frame_age_ms=\(Self.ageMilliseconds(now, freeze.lastFrameNanos))",
-      "input_age_ms=\(Self.ageMilliseconds(now, freeze.lastInputNanos))", "status=\(freezeStatusName)",
-      "told_host=visible:\(isVisible ? 1 : 0),focused:\(isFocused ? 1 : 0)",
-      "loading=\(isLoading ? 1 : 0)", "prompts=\(pendingPrompts.count)",
-      "size=\(Int(size.width))x\(Int(size.height))@\(scale)", "site=\(freezeSite)",
-      "mode=\(layerHost.mode?.rawValue ?? "none")", "surface=\(surfaceState?().text ?? "none")",
-      "view_report=\(report ?? "none")"].joined(separator: " ")
+      "waiting=\(freeze.waitingText)", "sent=\(freeze.inputsSent)", "unsent=\(freeze.inputsUnsent)", "frames=\(freeze.frames)",
+      "frame_age_ms=\(Self.ageMilliseconds(now, freeze.lastFrameNanos))", "input_age_ms=\(Self.ageMilliseconds(now, freeze.lastInputNanos))",
+      "status=\(freezeStatusName)", "told_host=visible:\(isVisible ? 1 : 0),focused:\(isFocused ? 1 : 0)", "loading=\(isLoading ? 1 : 0)",
+      "prompts=\(pendingPrompts.count)", "size=\(Int(size.width))x\(Int(size.height))@\(scale)", "site=\(freezeSite)",
+      "mode=\(layerHost.mode?.rawValue ?? "none")", "surface=\(surfaceState?().text ?? "none")", "view_report=\(report ?? "none")",
+    ].joined(separator: " ")
   }
-  nonisolated static func ageMilliseconds(_ now: UInt64, _ then: UInt64) -> Int64 {
-    then == 0 ? -1 : (now > then ? Int64((now - then) / 1_000_000) : 0)
-  }
+  nonisolated static func ageMilliseconds(_ now: UInt64, _ then: UInt64) -> Int64 { then == 0 ? -1 : (now > then ? Int64((now - then) / 1_000_000) : 0) }
   private var freezeSite: String {
     guard let url else { return "-" }
-    let site = url.host() ?? url.scheme.map { "\($0):" } ?? "-"
-    return String(site.unicodeScalars.filter { Self.siteCharacters.contains($0) }.prefix(63))
+    return String((url.host() ?? url.scheme.map { "\($0):" } ?? "-").unicodeScalars.filter { Self.siteCharacters.contains($0) }.prefix(63))
   }
-  private nonisolated static let siteCharacters = CharacterSet(
-    charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:_[]")
+  private nonisolated static let siteCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:_[]")
   private var freezeStatusName: String {
     switch status {
     case .waitingForHost: "waiting-for-host"
@@ -390,38 +306,21 @@ extension WebView {
     case .closed: "closed"
     }
   }
-  func logFreezeTransition(_ what: String) {
-    session.logFreeze("kind=client-\(what) view=\(id) status=\(freezeStatusName) "
-        + "surface=\(surfaceState?().text ?? "none")")
-  }
+  func logFreezeTransition(_ what: String) { session.logFreeze("kind=client-\(what) view=\(id) status=\(freezeStatusName) surface=\(surfaceState?().text ?? "none")") }
 }
 extension WebPrompt {
   fileprivate func denyByDefault() -> String {
-    switch self {
-    case .dialog(let request):
-      request.cancel()
-      return "JavaScript dialog"
-    case .permission(let request):
-      request.deny()
-      return "Permission prompt"
-    case .fileChooser(let request):
-      request.cancel()
-      return "File chooser"
-    case .download(let request):
-      request.cancel()
-      return "Download"
-    case .authentication(let request):
-      request.cancel()
-      return "HTTP authentication"
-    case .certificateError(let request):
-      request.cancel()
-      return "Certificate error"
-    case .contextMenu(let request):
-      request.dismiss()
-      return "Context menu"
-    case .color(let request):
-      request.cancel()
-      return "Color chooser"
+    let (name, deny): (String, () -> Void) = switch self {
+    case .dialog(let req): ("JavaScript dialog", req.cancel)
+    case .permission(let req): ("Permission prompt", req.deny)
+    case .fileChooser(let req): ("File chooser", req.cancel)
+    case .download(let req): ("Download", req.cancel)
+    case .authentication(let req): ("HTTP authentication", req.cancel)
+    case .certificateError(let req): ("Certificate error", req.cancel)
+    case .contextMenu(let req): ("Context menu", req.dismiss)
+    case .color(let req): ("Color chooser", req.cancel)
     }
+    deny()
+    return name
   }
 }

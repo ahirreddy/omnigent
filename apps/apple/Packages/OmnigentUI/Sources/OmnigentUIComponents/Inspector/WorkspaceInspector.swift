@@ -9,7 +9,6 @@ import OmnigentWorkspaceUI
 #else
   public import UIKit
 #endif
-
 extension NativeView {
   func addSubviews(_ views: [NativeView]) { for view in views { addSubview(view) } }
   func placeDirected(_ rect: CGRect, in width: CGFloat, inset: CGFloat = 0, rtl: Bool) {
@@ -42,8 +41,8 @@ extension CGContext {
 func directedFrame(_ rect: CGRect, in width: CGFloat, inset: CGFloat = 0, rtl: Bool) -> CGRect {
   let span = max(0, rect.width)
   return CGRect(
-    x: inset + (rtl ? width - rect.minX - span : rect.minX), y: rect.minY,
-    width: span, height: max(0, rect.height))
+    x: inset + (rtl ? width - rect.minX - span : rect.minX), y: rect.minY, width: span,
+    height: max(0, rect.height))
 }
 func copyPathListAction(_ path: String) -> [NativeListAction] {
   [
@@ -73,7 +72,9 @@ class InspectorAutoRow: InspectorMeasuredRow {
     let width = limit.width ?? bounds.width
     return CGSize(width: width, height: width > 1 ? rowHeight(for: width) : defaultRowHeight)
   }
-  func measure(width: CGFloat) { if width > 1 { setMeasuredHeight(rowHeight(for: width)) } }
+  override func measure(width: CGFloat) {
+    if width > 1 { setMeasuredHeight(rowHeight(for: width)) }
+  }
   func refreshRow(width: CGFloat) {
     measure(width: width)
     invalidateMeasurement()
@@ -180,9 +181,8 @@ private final class InspectorPanelView: NativeLayoutView {
     }
     requestLayout()
   }
-  private func show(
-    _ tab: InspectorTab, source: WorkspaceInspector, in context: NativeViewContext
-  ) {
+  private func show(_ tab: InspectorTab, source: WorkspaceInspector, in context: NativeViewContext)
+  {
     let (slots, state, actions) = (source.slots, source.state, source.actions)
     switch tab {
     case .files:
@@ -330,9 +330,8 @@ final class InspectorChrome: NativeLayoutView {
   #if os(macOS)
     let split: BoundControl<MacInspectorSplit>
     private let escape = FullScreenEscapeWatcher.WatcherView()
-    init(
-      content: NativeView, model: WorkspaceInspectorPresentation, in context: NativeViewContext
-    ) {
+    init(content: NativeView, model: WorkspaceInspectorPresentation, in context: NativeViewContext)
+    {
       (self.model, self.context) = (model, context)
       split = MacInspectorSplit(content: content).makeView(in: context)
       super.init(frame: .zero)
@@ -401,14 +400,12 @@ final class InspectorChrome: NativeLayoutView {
     let conversation: UIView
     let divider = contentDivider(vertical: true)
     var sheet: InspectorSheet?
-    init(
-      content: NativeView, model: WorkspaceInspectorPresentation, in context: NativeViewContext
-    ) {
+    init(content: NativeView, model: WorkspaceInspectorPresentation, in context: NativeViewContext)
+    {
       (self.model, self.context, conversation) = (model, context, content)
       super.init(frame: .zero)
       addSubviews([conversation, divider])
-      registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (view: Self, _) in
-        view.refresh()
+      registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (view: Self, _) in view.refresh()
       }
       attachmentDidChange = { [weak self] _ in self?.refresh() }
       show(model, in: context)
@@ -618,8 +615,8 @@ struct SessionInspectorFact: Identifiable, Equatable {
     add("status", String(localized: "Status"), status.label, .status(status))
     if let settings = header.settings {
       add(
-        "harness", String(localized: "Harness"),
-        HarnessAppearance(harness: settings.harness).label, .harness(settings.harness))
+        "harness", String(localized: "Harness"), HarnessAppearance(harness: settings.harness).label,
+        .harness(settings.harness))
       add("model", String(localized: "Model"), settings.modelLabel)
       add(
         "reasoning", String(localized: "Reasoning"),
@@ -726,9 +723,7 @@ struct SessionInspectorResource: Equatable {
   }
 }
 nonisolated enum SectionReading {
-  enum TodoState: Hashable {
-    case pending, inProgress, completed
-  }
+  enum TodoState: Hashable { case pending, inProgress, completed }
   struct Todo: Hashable, Identifiable {
     let id: String
     let state: TodoState
@@ -764,8 +759,8 @@ nonisolated enum SectionReading {
     let isIdle: Bool
     var initials: String {
       let local = name.split(separator: "@").first.map(String.init) ?? name
-      return local.split(whereSeparator: { " ._-+".contains($0) })
-        .prefix(2).compactMap(\.first).map(String.init).joined().uppercased()
+      return local.split(whereSeparator: { " ._-+".contains($0) }).prefix(2).compactMap(\.first)
+        .map(String.init).joined().uppercased()
     }
   }
   static func todos(_ section: EventSection) -> [Todo] {
@@ -827,8 +822,8 @@ public struct SessionHeaderView {
     }
     let status = SessionStatusLine(state)
     row.append(
-      inspectorBadge(status.text, symbol: status.systemImage, tint: status.tint, in: context)
-        .named("session-status-line"), share: showsTitle ? 0 : 1)
+      inspectorBadge(status.text, symbol: status.systemImage, tint: status.tint, in: context).named(
+        "session-status-line"), share: showsTitle ? 0 : 1)
     if state.header.readOnly { row.append(inspectorBadge("Read only", symbol: "eye", in: context)) }
     if state.header.archived {
       row.append(inspectorBadge("Archived", symbol: "archivebox", in: context))
@@ -931,12 +926,12 @@ private final class SessionHeaderContent: NativeLayoutView {
       let (leading, trailing) = (min(available, first.width), min(available, second.width))
       primary.place(
         x: margin + (rtl ? available - leading : 0),
-        y: inset + (stacked ? 0 : (height - first.height) / 2), width: leading,
-        height: first.height)
+        y: inset + (stacked ? 0 : (height - first.height) / 2), width: leading, height: first.height
+      )
       secondary.place(
         x: margin + (rtl == stacked ? available - trailing : 0),
-        y: inset + (stacked ? first.height + inset : (height - second.height) / 2),
-        width: trailing, height: second.height)
+        y: inset + (stacked ? first.height + inset : (height - second.height) / 2), width: trailing,
+        height: second.height)
     }
     return CGSize(width: available + 2 * margin, height: height + 2 * inset)
   }
@@ -1005,9 +1000,9 @@ nonisolated public struct SessionStatusLine: Hashable, Sendable {
       (kind, text) = (.finished, changed ?? "Finished")
     }
   }
-  private static func activity(
-    _ state: ConversationViewState, _ transcript: TranscriptStatus
-  ) -> String? {
+  private static func activity(_ state: ConversationViewState, _ transcript: TranscriptStatus)
+    -> String?
+  {
     if let todos = state.section("todos"),
       let task = SectionReading.todos(todos).first(where: { $0.state == .inProgress }),
       !task.text.isEmpty

@@ -31,18 +31,16 @@ const REASONING_SUMMARY_CHARS: usize = 180;
 const SKILLS_EVENT: &str = "session.skills";
 const DEVTOOLS_ACTION_PREFIX: &str = "devtools.";
 
-fn changed() -> Effects {
-    Effects {
-        changed: true,
-        ..Effects::default()
-    }
-}
-
-fn reconcile() -> Effects {
-    Effects {
-        changed: true,
-        reconcile: true,
-        ..Effects::default()
+fn browser_request(
+    session_id: &str,
+    request: &BrowserActionRequestEvent,
+    action: String,
+) -> super::live::BrowserActionRequest {
+    super::live::BrowserActionRequest {
+        session_id: session_id.to_owned(),
+        action_id: request.action_id.clone(),
+        action,
+        args: request.args.clone(),
     }
 }
 
@@ -137,7 +135,7 @@ impl LiveReducer {
                 Self::browser_devtools(&self.snap.header.id, request)
             }
             E::SessionBtwSidechat(sidechat) => self.sidechat(sidechat),
-            E::Unknown { event_type, .. } if event_type == SKILLS_EVENT => reconcile(),
+            E::Unknown { event_type, .. } if event_type == SKILLS_EVENT => Effects::reconcile(),
             E::Unknown { event_type, raw } => self.present_unknown(event_type, raw),
             other => self.apply_metadata_event(other),
         }
@@ -146,25 +144,16 @@ impl LiveReducer {
     fn apply_metadata_event(&mut self, event: &ServerStreamEvent) -> Effects {
         use ServerStreamEvent as E;
         match event {
-            E::SessionUsage(usage) => self.usage(usage),
-            E::SessionTodos(todos) => {
-                self.state().todos = Some(todos.valid_todos());
-                changed()
-            }
-            E::SessionPresence(presence) => {
-                self.state().viewers = Some(presence.viewers.clone());
-                changed()
-            }
+            E::SessionUsage(usage) => return self.usage(usage),
+            E::SessionTodos(todos) => self.state().todos = Some(todos.valid_todos()),
+            E::SessionPresence(presence) => self.state().viewers = Some(presence.viewers.clone()),
             E::SessionMcpStartup(startup) => {
                 let mut servers = startup.servers.clone();
-                servers
-                    .retain(|_, server| !matches!(server.status, McpStartupStatus::Unknown { .. }));
+                servers.retain(|_, s| !matches!(s.status, McpStartupStatus::Unknown { .. }));
                 self.state().mcp_startup = Some(servers);
-                changed()
             }
             E::SessionTerminalPending(pending) => {
                 self.state().terminal_pending = Some(pending.pending);
-                changed()
             }
             E::SessionSandboxStatus(sandbox) => {
                 if matches!(sandbox.stage, SandboxStage::Unknown { .. }) {
@@ -177,39 +166,34 @@ impl LiveReducer {
                     details: sandbox.details.clone(),
                 });
                 // The session's row learns the stage from the read this asks for.
-                reconcile()
+                return Effects::reconcile();
             }
             E::SessionCollaborationMode(mode) => {
                 self.state().collaboration_mode = Some(mode.mode.clone());
-                changed()
             }
             E::SessionPermissionMode(mode) => {
                 self.state().permission_mode = Some(mode.permission_mode.clone());
-                changed()
             }
             // The count is authoritative and carries its detail, as on a `session.status` edge.
             E::SessionBackgroundTasks(tasks) => {
                 let state = self.state();
                 state.background_task_count = Some(tasks.background_task_count);
                 state.background_tasks = Some(tasks.background_tasks.clone());
-                changed()
             }
-            // The Tasks tab adds the entry to the journal it read; the transcript's task markers
-            // arrive as items.
-            E::SessionJournalAppended(appended) => Effects {
-                journal_entry: Some(appended.entry.to_value()),
-                ..Effects::default()
-            },
+            // The Tasks tab adds the entry to the journal it read; transcript markers arrive as items.
+            E::SessionJournalAppended(appended) => {
+                return Effects {
+                    journal_entry: Some(appended.entry.to_value()),
+                    ..Effects::default()
+                };
+            }
             E::SessionCodexApprovalMode(mode) => {
                 self.state().approval_mode = Some(mode.approval_mode.as_str().to_owned());
-                changed()
             }
-            E::SessionTitle(title) => {
-                self.snap.header.title.clone_from(&title.title);
-                changed()
-            }
-            other => self.apply_resource_event(other),
+            E::SessionTitle(title) => self.snap.header.title.clone_from(&title.title),
+            other => return self.apply_resource_event(other),
         }
+        Effects::changed()
     }
 
     fn apply_resource_event(&mut self, event: &ServerStreamEvent) -> Effects {
@@ -222,7 +206,7 @@ impl LiveReducer {
                 if let Some(terminals) = &mut state.terminal_activity {
                     terminals.remove(&deleted.resource_id);
                 }
-                reconcile()
+                Effects::reconcile()
             }
             E::SessionTerminalActivity(activity) => {
                 if !activity.terminal_id.is_empty() {
@@ -231,7 +215,7 @@ impl LiveReducer {
                         .get_or_insert_with(Default::default)
                         .insert(activity.terminal_id.clone());
                 }
-                changed()
+                Effects::changed()
             }
             E::SessionCreated(created) => self.child_created(created),
             E::SessionChildSessionUpdated(updated) => self.child_updated(updated),
@@ -240,16 +224,15 @@ impl LiveReducer {
                     return Effects::default();
                 }
                 self.state().superseded_by = Some(superseded.target_conversation_id.clone());
-                reconcile()
+                Effects::reconcile()
             }
             E::SessionChangedFilesInvalidated(invalidated) => {
                 let environment = invalidated.environment_id().to_owned();
                 if environment.is_empty() {
                     return Effects::default();
                 }
-                let state = self.state();
                 update_record(
-                    &mut state.changed_files,
+                    &mut self.state().changed_files,
                     &environment,
                     Some(ChangedFiles::Loading),
                 );
@@ -259,8 +242,7 @@ impl LiveReducer {
                     ..Effects::default()
                 }
             }
-            // Heartbeats, UI hints, turn edges; lifecycle, text, commits and decisions are
-            // handled by `dispatch`.
+            // Heartbeats, UI hints, turn edges; lifecycle, text, commits and decisions are handled by `dispatch`.
             _ => Effects::default(),
         }
     }
@@ -294,7 +276,7 @@ impl LiveReducer {
         if usage.cost_hidden == Some(true) {
             state.hide_costs();
         }
-        changed()
+        Effects::changed()
     }
 
     fn resource_created(&mut self, created: &SessionResourceCreatedEvent) -> Effects {
@@ -307,9 +289,12 @@ impl LiveReducer {
         {
             return Effects::default();
         }
-        let state = self.state();
-        update_record(&mut state.resources, &id, Some(created.resource.clone()));
-        reconcile()
+        update_record(
+            &mut self.state().resources,
+            &id,
+            Some(created.resource.clone()),
+        );
+        Effects::reconcile()
     }
 
     fn child_created(&mut self, created: &SessionCreatedEvent) -> Effects {
@@ -339,7 +324,7 @@ impl LiveReducer {
             .unwrap_or_default();
         child.extend(update);
         update_record(&mut state.children, id, Some(child));
-        changed()
+        Effects::changed()
     }
 
     fn tool_output_delta(&mut self, delta: &ToolOutputDeltaEvent) -> Effects {
@@ -380,7 +365,7 @@ impl LiveReducer {
         .streaming();
         update.call_id = Some(delta.call_id.clone());
         self.upsert_activity(update);
-        changed()
+        Effects::changed()
     }
 
     fn reasoning_delta(
@@ -456,7 +441,7 @@ impl LiveReducer {
                 .details(details)
                 .streaming(),
         );
-        changed()
+        Effects::changed()
     }
 
     fn output_file(&mut self, file: &OutputFileDoneEvent) -> Effects {
@@ -481,7 +466,7 @@ impl LiveReducer {
         .status("completed");
         update.attachments = Some(vec![attachment]);
         self.upsert_activity(update);
-        changed()
+        Effects::changed()
     }
 
     fn retry(&mut self, retry: &RetryEvent) -> Effects {
@@ -515,7 +500,7 @@ impl LiveReducer {
                 .status("retrying")
                 .details(vec![DetailSection::new("error", "Cause", cause, false)]),
         );
-        changed()
+        Effects::changed()
     }
 
     fn response_error(&mut self, error: &ErrorEvent) -> Effects {
@@ -527,9 +512,8 @@ impl LiveReducer {
         self.present_error(&message, Some(&error.error.code), source.as_deref());
         self.snap.header.failure_message = Some(message.clone());
         Effects {
-            changed: true,
             error: Some(message),
-            ..Effects::default()
+            ..Effects::changed()
         }
     }
 
@@ -553,10 +537,8 @@ impl LiveReducer {
         );
         self.snap.header.failure_message = Some(reason.clone());
         Effects {
-            changed: true,
-            reconcile: true,
             error: Some(reason),
-            ..Effects::default()
+            ..Effects::reconcile()
         }
     }
 
@@ -623,7 +605,7 @@ impl LiveReducer {
         )]);
         update.call_id.clone_from(&cancel.call_id);
         self.upsert_activity(update);
-        changed()
+        Effects::changed()
     }
 
     fn browser(&mut self, request: &BrowserActionRequestEvent) -> Effects {
@@ -640,24 +622,22 @@ impl LiveReducer {
             .details(vec![DetailSection::new("request", "Request", args, false)]),
         );
         Effects {
-            browser_action: Some(super::live::BrowserActionRequest {
-                session_id: self.snap.header.id.clone(),
-                action_id: request.action_id.clone(),
-                action: request.action.clone(),
-                args: request.args.clone(),
-            }),
-            ..changed()
+            browser_action: Some(browser_request(
+                &self.snap.header.id,
+                request,
+                request.action.clone(),
+            )),
+            ..Effects::changed()
         }
     }
 
     fn browser_devtools(session_id: &str, request: &BrowserActionRequestEvent) -> Effects {
         Effects {
-            browser_action: Some(super::live::BrowserActionRequest {
-                session_id: session_id.to_owned(),
-                action_id: request.action_id.clone(),
-                action: format!("{DEVTOOLS_ACTION_PREFIX}{}", request.action),
-                args: request.args.clone(),
-            }),
+            browser_action: Some(browser_request(
+                session_id,
+                request,
+                format!("{DEVTOOLS_ACTION_PREFIX}{}", request.action),
+            )),
             ..Effects::default()
         }
     }
@@ -668,7 +648,7 @@ impl LiveReducer {
             answer: display::safe_display_str(&sidechat.answer),
             truncated: sidechat.truncated,
         });
-        changed()
+        Effects::changed()
     }
 
     fn present_unknown(&mut self, event_type: &str, raw: &Value) -> Effects {
@@ -710,7 +690,7 @@ impl LiveReducer {
         {
             self.remove_row(*first);
         }
-        changed()
+        Effects::changed()
     }
 
     pub(super) fn present_error(
@@ -817,9 +797,6 @@ enum ReasoningInput<'a> {
     Summary(&'a str),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Compaction {
-    InProgress,
-    Completed,
-    Failed,
+crate::macros::pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] enum Compaction { InProgress, Completed, Failed }
 }

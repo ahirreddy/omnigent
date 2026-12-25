@@ -20,7 +20,7 @@ use super::{
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport, TransportError};
 use crate::server_url;
 
-use crate::macros::pub_structs;
+use crate::macros::{pub_enums, pub_structs};
 pub use omnigent_protocol::manifest::IOS_NATIVE_REDIRECT_URI;
 
 /// Longest session lifetime accepted from the server: the 400-day cookie cap of RFC 6265bis.
@@ -28,12 +28,13 @@ pub const MAX_SESSION_LIFETIME_MS: u64 = 400 * 24 * 3_600_000;
 /// Version of the stored grant record.
 pub const GRANT_RECORD_VERSION: u64 = 1;
 
-/// A server URL resolved to its credential origin, host label and mount-aware endpoints.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OidcServer {
-    url: Url,
-    origin: String,
-    host: String,
+pub_structs! {
+    /// A server URL resolved to its credential origin, host label and mount-aware endpoints.
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct OidcServer { url: Url, origin: String, host: String }
+    /// A redirect URI the native sign-in delivers its code to: a private-use scheme (`ai.omnigent.ios:/oauth/callback`) or an RFC 8252 loopback URI.
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct NativeRedirect { uri: String, url: Url }
+    /// One sign-in in progress. `Debug` is redacted: the state and verifier are secrets.
+    #[derive(Clone, PartialEq, Eq)] pub struct OidcSignInAttempt { server: OidcServer, redirect: NativeRedirect, state: SecretString, pkce: PkcePair, authorize_url: String }
 }
 
 impl OidcServer {
@@ -96,13 +97,6 @@ impl OidcServer {
     }
 }
 
-/// A redirect URI the native sign-in delivers its code to: a private-use scheme (`ai.omnigent.ios:/oauth/callback`) or an RFC 8252 loopback URI.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NativeRedirect {
-    uri: String,
-    url: Url,
-}
-
 impl NativeRedirect {
     /// Validates `uri`'s shape.
     #[must_use]
@@ -148,16 +142,6 @@ impl NativeRedirect {
             && callback.username().is_empty()
             && callback.password().is_none()
     }
-}
-
-/// One sign-in in progress. `Debug` is redacted: the state and verifier are secrets.
-#[derive(Clone, PartialEq, Eq)]
-pub struct OidcSignInAttempt {
-    server: OidcServer,
-    redirect: NativeRedirect,
-    state: SecretString,
-    pkce: PkcePair,
-    authorize_url: String,
 }
 
 impl std::fmt::Debug for OidcSignInAttempt {
@@ -328,14 +312,16 @@ fn form_post(
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct OidcSession => "A session token minted by sign-in or refresh. `Debug` is redacted." {
-        pub token: SecretString => "The session JWT: `Authorization: Bearer` or the session cookie value.",
-        pub expires_at_ms: Option<u64> => "When the server said it expires, measured from the request time; `None` when unsaid.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct OidcSession { pub token: SecretString, pub expires_at_ms: Option<u64> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct OidcGrant { pub refresh_token: SecretString, pub user_id: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SignedIn { pub session: OidcSession, pub user_id: Option<String>, pub stale_grant_error: Option<SecureStoreError> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PendingRevocation { server: OidcServer, grant: OidcGrant }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ForgottenGrant { pub revocation: Option<PendingRevocation>, pub load_error: Option<OidcError>, pub delete_error: Option<OidcError> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SignOutReport { pub revocation: Option<RevokeOutcome>, pub load_error: Option<OidcError>, pub delete_error: Option<OidcError> }
 }
 
 impl OidcSession {
-    /// When to renew: see [`super::renewal_delay_ms`]. `None` without a known expiry.
+    /// Renewal delay per [`super::renewal_delay_ms`], or `None` if expiry is unknown.
     #[must_use]
     pub fn renewal_delay_ms(&self, now_ms: u64) -> Option<u64> {
         self.expires_at_ms
@@ -343,15 +329,8 @@ impl OidcSession {
     }
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct OidcGrant => "A stored refresh grant." {
-        pub refresh_token: SecretString => "The refresh token.",
-        pub user_id: Option<String> => "The server's user id at sign-in, when it said.",
-    }
-}
-
 impl OidcGrant {
-    /// The versioned record, byte-compatible with the web shell's Keychain item: `{"version":1,"refreshToken":"…","userID":"…"?}`.
+    /// Encodes the versioned JSON grant record.
     #[must_use]
     pub fn to_record(&self) -> Vec<u8> {
         let mut record = Map::new();
@@ -363,7 +342,7 @@ impl OidcGrant {
         Value::Object(record).to_string().into_bytes()
     }
 
-    /// Decodes a record.
+    /// Decodes a stored grant record.
     #[must_use]
     pub fn from_record(bytes: &[u8]) -> Option<Self> {
         let value: Value = serde_json::from_slice(bytes).ok()?;
@@ -373,7 +352,7 @@ impl OidcGrant {
         let refresh_token = value
             .get("refreshToken")
             .and_then(Value::as_str)
-            .filter(|token| !token.is_empty())?;
+            .filter(|t| !t.is_empty())?;
         let user_id = match value.get("userID") {
             None | Some(Value::Null) => None,
             Some(Value::String(id)) => Some(id.clone()),
@@ -383,28 +362,6 @@ impl OidcGrant {
             refresh_token: SecretString::new(refresh_token),
             user_id,
         })
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SignedIn => "A completed sign-in." {
-        pub session: OidcSession => "The new session.",
-        pub user_id: Option<String> => "The server's user id.",
-        pub stale_grant_error: Option<SecureStoreError> => "The server issued no refresh grant, and forgetting an older one for this origin failed.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PendingRevocation => "A grant forgotten locally and still to be revoked on the server. `Debug` is redacted." {
-        server: OidcServer,
-        grant: OidcGrant,
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct ForgottenGrant => "The local half of a sign-out." {
-        pub revocation: Option<PendingRevocation> => "The grant to revoke, when one was stored and readable.",
-        pub load_error: Option<OidcError> => "Reading the stored grant failed, so it cannot be revoked (it is still deleted).",
-        pub delete_error: Option<OidcError> => "Deleting the stored grant failed: it may still be used. The sign-out is incomplete.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SignOutReport => "What a whole sign-out did." {
-        pub revocation: Option<RevokeOutcome> => "`None` when there was nothing to revoke.",
-        pub load_error: Option<OidcError> => "See [`ForgottenGrant::load_error`].",
-        pub delete_error: Option<OidcError> => "See [`ForgottenGrant::delete_error`].",
     }
 }
 
@@ -425,28 +382,14 @@ pub enum SessionPresentation<'a> {
     Bearer,
 }
 
-/// The OIDC credential manager for every server, over the host transport and secure store.
-#[derive(Debug)]
-pub struct OidcCredentials<T, S> {
-    transport: T,
-    store: S,
-    flights: Mutex<HashMap<String, Arc<Flight>>>,
-    next_flight: AtomicU64,
-    sign_outs: Mutex<SignOutGenerations>,
+pub_structs! {
+    /// The OIDC credential manager for every server, over the host transport and secure store.
+    #[derive(Debug)] pub struct OidcCredentials<T, S> { transport: T, store: S, flights: Mutex<HashMap<String, Arc<Flight>>>, next_flight: AtomicU64, sign_outs: Mutex<SignOutGenerations> }
+    #[derive(Debug)] struct Flight { id: u64, cancelled: AtomicBool, state: Mutex<FlightState> }
 }
 
-#[derive(Debug)]
-struct Flight {
-    id: u64,
-    cancelled: AtomicBool,
-    state: Mutex<FlightState>,
-}
-
-#[derive(Debug)]
-enum FlightState {
-    Running(Vec<Waker>),
-    Done(Result<OidcSession, OidcError>),
-    Abandoned,
+pub_enums! {
+    #[derive(Debug)] enum FlightState { Running(Vec<Waker>), Done(Result<OidcSession, OidcError>), Abandoned }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

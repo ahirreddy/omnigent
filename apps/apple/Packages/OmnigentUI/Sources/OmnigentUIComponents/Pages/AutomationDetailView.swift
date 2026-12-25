@@ -7,7 +7,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// The automation, launch configuration, and run history.
 public struct AutomationDetailView {
   fileprivate let state: AutomationDetailState
@@ -138,9 +137,7 @@ public struct AutomationDetailView {
       field in
       let item = vCol(
         Theme.Spacing.tiny,
-        [
-          context.formDetail(field.label), reviewText(field.value, font: context.font(.body)),
-        ])
+        [context.formDetail(field.label), reviewText(field.value, font: context.font(.body))])
       item.describeContent("\(field.label), \(field.value)")
       return item.named("automation-detail-config-\(field.label)")
     }
@@ -220,8 +217,7 @@ final class AutomationRunContent: NativeSlot {
   override init(frame: CGRect) {
     super.init(frame: frame)
     let background = NativeLayoutView(frame: .zero)
-    background.addSubview(highlight)
-    background.addSubview(hover)
+    background.addSubviews([highlight, hover])
     (body.backdrop, content, hover.isHidden) = (background, body, true)
     hoverTracker = onHover { [weak self] inside in
       guard let self else { return }
@@ -308,8 +304,7 @@ final class AutomationRunContent: NativeSlot {
   }
   private func summary(_ run: AutomationRunRow, in context: NativeViewContext) -> NativeView {
     let values: [NativeView] = [
-      context.text(run.timestamp, style: .callout),
-      run.duration.map { context.muted($0) },
+      context.text(run.timestamp, style: .callout), run.duration.map { context.muted($0) },
       run.sessionCost.map { context.muted($0).named("automation-run-cost-\(run.id)") },
       !run.needsApproval ? run.statusLabel.map { context.muted($0) } : nil,
     ].compactMap(\.self)
@@ -476,8 +471,8 @@ private final class AutomationShareContent: NativeSlot {
       [weak self] in self?.submit()
     }
     sheet.fields.set([
-      descriptionBox,
-      context.cardSection("People", [people, NativeStack.spread(field, [button])]), error,
+      descriptionBox, context.cardSection("People", [people, NativeStack.spread(field, [button])]),
+      error,
     ])
     (editor, add) = (field, button)
   }
@@ -512,8 +507,8 @@ private final class AutomationShareContent: NativeSlot {
   }
 }
 struct AutomationCardRegion: NativeControlConfiguration {
-  typealias Coordinator = Void
   typealias Control = AutomationCards
+  typealias Coordinator = Void
   let rows: [AutomationRow]
   let actions: (AutomationRow) -> AutomationCardActions
   func makeControl(context: Context) -> AutomationCards { AutomationCards() }
@@ -526,16 +521,15 @@ struct AutomationCardRegion: NativeControlConfiguration {
     proposal.width.map {
       CGSize(
         width: $0,
-        height: CGFloat(rows.count) * AutomationCardView.height
-          + CGFloat(max(0, rows.count - 1)) * Theme.Spacing.small)
+        height: CGFloat(rows.count) * AutomationCardView.height + CGFloat(max(0, rows.count - 1))
+          * Theme.Spacing.small)
     }
   }
 }
 final class AutomationCards: NativeLayoutView {
   private var region: AutomationCardRegion?
   private var environment = NativeViewContext()
-  private var hosts: [String: AutomationCardView] = [:]
-  private var drawnRange: Range<Int>?
+  private var (hosts, drawnRange): ([String: AutomationCardView], Range<Int>?) = ([:], nil)
   private var drawnSize: CGSize = .zero
   func show(_ next: AutomationCardRegion, environment: NativeViewContext) {
     (region, self.environment) = (next, environment)
@@ -777,8 +771,8 @@ final class AutomationCardView: NativeBlurSurface {
       mac: .systemFont(ofSize: 11, weight: .medium), ios: .preferredFont(forTextStyle: .caption1))
   }
   static var height: CGFloat {
-    max(Theme.Control.target, titleFont.lineHeight + Theme.Spacing.tiny + detailFont.lineHeight)
-      + 2 * Theme.Spacing.medium
+    max(Theme.Control.target, titleFont.lineHeight + Theme.Spacing.tiny + detailFont.lineHeight) + 2
+      * Theme.Spacing.medium
   }
   init(frame: CGRect = .zero) {
     super.init(style: .popover, cornerRadius: AutomationStyle.cardRadius)
@@ -800,8 +794,6 @@ final class AutomationCardView: NativeBlurSurface {
     onAppearanceChange { [weak self] in self?.applyColors() }
     applyColors()
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   func show(row: AutomationRow, actions: AutomationCardActions, rightToLeft: Bool) {
     self.actions = actions
     let changed = self.row != row || self.rightToLeft != rightToLeft
@@ -829,8 +821,7 @@ final class AutomationCardView: NativeBlurSurface {
   private var primaryAction: (@MainActor () -> Void)? {
     actions.open ?? (row?.isReadOnly == false ? actions.edit : nil)
   }
-  @discardableResult
-  private func invokePrimary() -> Bool {
+  @discardableResult private func invokePrimary() -> Bool {
     guard let primaryAction else { return false }
     primaryAction()
     return true

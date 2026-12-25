@@ -15,10 +15,8 @@ pub const IDLE_BODY: &str = "Agent finished and is ready for your input.";
 pub const ELICITATION_BODY: &str = "Agent is asking for your input.";
 
 pub_structs! {
-    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ViewContext => "What the user is looking at." {
-        pub active_session_id: Option<String> => "The open session, if a session is open.",
-        pub window_focused: bool => "The app window has focus (and, on mobile, the app is in the foreground).",
-    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct ViewContext { pub active_session_id: Option<String>, pub window_focused: bool }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AttentionNotification { pub session_id: String, pub kind: NotificationKind, pub title: Option<String> }
 }
 
 impl ViewContext {
@@ -26,14 +24,6 @@ impl ViewContext {
     #[must_use]
     pub fn is_viewing(&self, session_id: &str) -> bool {
         self.window_focused && self.active_session_id.as_deref() == Some(session_id)
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AttentionNotification => "A notification to show now." {
-        pub session_id: String => "The session to open on tap.",
-        pub kind: NotificationKind => "What happened: `Approval`, `Completed` or `Failed`.",
-        pub title: Option<String> => "The session title, when known; the host falls back to its own label.",
     }
 }
 
@@ -48,21 +38,14 @@ impl AttentionNotification {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DeferredTurnEnd {
-    due_ms: u64,
-    notification: AttentionNotification,
-}
-
-/// Turn-end and elicitation transitions across session-list snapshots.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AttentionTracker {
-    statuses: BTreeMap<String, SessionStatus>,
-    turns_started: BTreeMap<String, u64>,
-    elicitations: BTreeMap<String, u64>,
-    deferred: BTreeMap<String, DeferredTurnEnd>,
-    notified: BTreeSet<String>,
-    runner_offline: BTreeSet<String>,
+crate::macros::pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] struct DeferredTurnEnd { due_ms: u64, notification: AttentionNotification }
+    /// Turn-end and elicitation transitions across session-list snapshots.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)] pub struct AttentionTracker {
+        statuses: BTreeMap<String, SessionStatus>, turns_started: BTreeMap<String, u64>,
+        elicitations: BTreeMap<String, u64>, deferred: BTreeMap<String, DeferredTurnEnd>,
+        notified: BTreeSet<String>, runner_offline: BTreeSet<String>,
+    }
 }
 
 fn is_archived(row: &SessionListItem) -> bool {

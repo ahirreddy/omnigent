@@ -3,20 +3,24 @@
 use super::{Harness, decode_items, fixture, render, sse_data};
 use crate::reconcile::{ConversationSync, header_from_snapshot, history_rows, history_snapshot};
 use crate::reducer::{ActivityKind, ChangeSet, Row, RowRole, TurnStatus};
+use crate::testing::{asserts, eqs};
 use omnigent_protocol::{ConversationItem, FromWire, SessionSnapshot};
 const SESSION: &str = "facbcc05b00f4321b98b1929d217abc5";
 fn recorded_snapshot() -> SessionSnapshot {
-    let env = fixture("items/recorded-session-snapshot-after-turn.json");
-    SessionSnapshot::from_value(env["response"].clone()).expect("snapshot decodes")
+    SessionSnapshot::from_value(
+        fixture("items/recorded-session-snapshot-after-turn.json")["response"].clone(),
+    )
+    .expect("snapshot decodes")
 }
 fn kinds(rows: &[Row]) -> Vec<&'static str> {
-    let k = |r: &Row| match (r.role, r.activity_kind()) {
-        (RowRole::User, _) => "user",
-        (_, Some(ActivityKind::ToolCall | ActivityKind::ToolResult)) => "tool",
-        (RowRole::Assistant, None) => "text",
-        _ => "other",
-    };
-    rows.iter().map(k).collect()
+    rows.iter()
+        .map(|r| match (r.role, r.activity_kind()) {
+            (RowRole::User, _) => "user",
+            (_, Some(ActivityKind::ToolCall | ActivityKind::ToolResult)) => "tool",
+            (RowRole::Assistant, None) => "text",
+            _ => "other",
+        })
+        .collect()
 }
 fn replay_sse(name: &str) -> Harness {
     let mut h = Harness::new(SESSION);
@@ -27,7 +31,7 @@ fn replay_sse(name: &str) -> Harness {
 #[test]
 fn recorded_turn_with_tool_call_folds_into_rows() {
     let h = replay_sse("recorded-turn-text-tool-completion.jsonl");
-    assert!(h.status() == TurnStatus::Idle && !h.any_streaming());
+    asserts! { h.status() == TurnStatus::Idle; !h.any_streaming(); }
     insta::assert_snapshot!("recorded-turn-text-tool-completion", render(h.snapshot()));
 }
 
@@ -35,25 +39,34 @@ fn recorded_turn_with_tool_call_folds_into_rows() {
 fn recorded_reconnect_turn_folds_into_a_fresh_reducer() {
     let h = replay_sse("recorded-reconnect-last-event-id-turn2.jsonl");
     assert_eq!(h.last().text, "Second turn streams its answer in deltas.");
-    let out = render(h.snapshot());
-    insta::assert_snapshot!("recorded-reconnect-last-event-id-turn2", out);
+    insta::assert_snapshot!(
+        "recorded-reconnect-last-event-id-turn2",
+        render(h.snapshot())
+    );
 }
 
 #[test]
 fn recorded_history_pages_and_snapshot_items_project_identically() {
     let session = recorded_snapshot();
-    let page = |p| {
-        let env = fixture(&format!("items/recorded-items-page-{p}.json"));
-        decode_items(env["response"]["data"].as_array().unwrap())
-    };
-    let pages: Vec<ConversationItem> = (1..=3).flat_map(page).collect();
-    let (a, b) = (
+    let pages: Vec<ConversationItem> = (1..=3)
+        .flat_map(|p| {
+            decode_items(
+                fixture(&format!("items/recorded-items-page-{p}.json"))["response"]["data"]
+                    .as_array()
+                    .unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
         history_rows(&pages).unwrap(),
-        history_rows(&session.items).unwrap(),
+        history_rows(&session.items).unwrap()
     );
-    assert_eq!(a, b);
-    let hdr = header_from_snapshot(&session, None).unwrap();
-    let snap = history_snapshot(&session, &session.items, hdr).unwrap();
+    let snap = history_snapshot(
+        &session,
+        &session.items,
+        header_from_snapshot(&session, None).unwrap(),
+    )
+    .unwrap();
     insta::assert_snapshot!("recorded-session-history", render(&snap));
 }
 
@@ -66,21 +79,21 @@ fn recorded_live_turns_reconcile_with_history_without_duplicates() {
     let history = history_rows(&session.items).unwrap();
     let mut sync = ConversationSync::new(SESSION);
     let req = sync.open_stream();
-    for name in
-        "recorded-turn-text-tool-completion.jsonl recorded-reconnect-last-event-id-turn2.jsonl"
-            .split(' ')
-    {
+    for name in [
+        "recorded-turn-text-tool-completion.jsonl",
+        "recorded-reconnect-last-event-id-turn2.jsonl",
+    ] {
         for ev in sse_data(name) {
             sync.handle_event(ev).unwrap();
         }
     }
-    assert_eq!(sync.published().unwrap().rows.len(), history.len());
+    let pre_len = sync.published().unwrap().rows.len();
     let upd = sync
         .finish_hydration(&req, &session, &session.items)
         .unwrap();
     let rows = &sync.published().unwrap().rows;
-    assert_eq!(ids(rows), ids(&history));
-    assert!(!rows.iter().any(|r| r.is_streaming) && upd.changes != ChangeSet::default());
+    eqs! { pre_len => history.len(); ids(rows) => ids(&history); }
+    asserts! { !rows.iter().any(|r| r.is_streaming); upd.changes != ChangeSet::default(); }
 }
 
 #[test]
@@ -108,11 +121,9 @@ fn mid_turn_hydration_keeps_streaming_answer_below_tool_rows() {
         feed(&mut sync, &events[split..first + 2]);
         sync.finish_hydration(&req, &session, &items).unwrap();
         let rows = &sync.published().unwrap().rows;
-        assert_eq!(kinds(rows), ["user", "tool", "tool", "text"]);
-        assert_eq!(rows.last().unwrap().text, "The command ");
+        eqs! { kinds(rows) => ["user", "tool", "tool", "text"]; rows.last().unwrap().text => "The command "; }
         feed(&mut sync, &events[first + 2..]);
         let fin = &sync.published().unwrap().rows;
-        assert_eq!(kinds(fin), ["user", "tool", "tool", "text"]);
-        assert!(!fin.iter().any(|r| r.is_streaming));
+        eqs! { kinds(fin) => ["user", "tool", "tool", "text"]; fin.iter().any(|r| r.is_streaming) => false; }
     }
 }

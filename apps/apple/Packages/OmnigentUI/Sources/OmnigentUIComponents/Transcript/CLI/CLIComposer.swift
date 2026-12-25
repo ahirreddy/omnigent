@@ -18,8 +18,7 @@ struct TranscriptComposer {
   private func composer(in context: NativeViewContext) -> ComposerView {
     var composer = ComposerView(
       draft: draft.binding, state: state, actions: actions, focusRequest: focusRequest)
-    composer.isCLI = context.transcriptAppearance.isCLI
-    composer.hasTextChanged = hasTextChanged
+    (composer.isCLI, composer.hasTextChanged) = (context.transcriptAppearance.isCLI, hasTextChanged)
     return composer
   }
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -29,7 +28,6 @@ struct TranscriptComposer {
     composer(in: context).update(view, in: context)
   }
 }
-
 nonisolated enum ComposerDraftText {
   static func hasText(_ text: String) -> Bool {
     !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -39,7 +37,6 @@ nonisolated enum ComposerDraftText {
 /// Full-width CLI composer band with prompt, status line, and trailing controls.
 public struct CLIComposer {
   private let composer: ComposerView
-
   /// Binds the CLI editor to a conversation draft, actions and focus requests.
   public init(
     draft: NativeValue<String>, state: ComposerViewState, actions: ComposerActions,
@@ -50,18 +47,15 @@ public struct CLIComposer {
     content.isCLI = true
     composer = content
   }
-
   /// Builds a terminal-style composer with the conversation's native text editor.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     composer.makeView(in: context)
   }
-
   /// Refreshes state without remounting the text editor.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     composer.update(view, in: context)
   }
 }
-
 struct CLIStatusLine {
   let state: ComposerViewState
   let actions: ComposerActions
@@ -139,8 +133,7 @@ struct CLIStatusLine {
     } else if let info = state.context, info.host != nil {
       append(
         ExecutionContextRow(
-          context: info,
-          bindings: state.isReadOnly ? nil : controls.menus,
+          context: info, bindings: state.isReadOnly ? nil : controls.menus,
           labelStyle: .host(showsName: !compact)
         ).makeView(in: context))
     }
@@ -161,7 +154,6 @@ struct CLIStatusLine {
     }
     return row
   }
-
   #if os(iOS)
     static func model(_ menu: ConfigurationMenu, in context: NativeViewContext) -> NativeView {
       let configuration = menu.configuration
@@ -171,13 +163,11 @@ struct CLIStatusLine {
       let text = contentLabel(
         title, font: values.cliFont(), color: values.cliPalette.strong.color, lines: 1)
       let button = contentMenu(
-        "Agent, model and effort, \(configuration.title)", symbol: nil,
-        in: values
+        "Agent, model and effort, \(configuration.title)", symbol: nil, in: values
       ) { menu.menuContent }
       return ComposerMenuFace(text, trigger: button.named("composer-configuration"))
     }
   #endif
-
   private func indicators(_ controls: ComposerStatus, in context: NativeViewContext) -> NativeView?
   {
     var tray = state.tray ?? ComposerTray()

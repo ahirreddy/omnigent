@@ -1,23 +1,16 @@
 //! Session client REST tests: changed files, message/reply/interrupt/upload/decision wire
 //! contracts, pagination, auth revocation, readiness, bearer rotation, and `/v1/info` coalescing.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::events::{ChangedFile, ChangedFilesUpdate, SendPayload};
 use super::sessions::{SessionChange, SessionSummary, SummaryStatus};
-use super::test_support::{
-    MOUNT, Reply, RouteTransport, body_json, cache_row, connected, connected_hosted, core,
-    envelopes, fixture_lines, header, json_str, lines_after_connect, live, path_of, record, run,
-    still_pending,
-};
-use super::{ClientCore, ClientEvent, SessionError as E};
+use super::test_support::prelude::*;
 use crate::attachments::{DraftError, UploadError, UploadFile, UploadedAttachment};
 use crate::auth::SecretString;
 use crate::decisions::{DecisionError, DecisionResponse};
 use crate::http::TransportError;
 use crate::realtime::WatchSet;
-use crate::testing::{asserts, chk, eqs, for_cases};
+use SessionError as E;
 use omnigent_protocol::ItemData;
-use serde_json::Value;
 use std::pin::pin;
 type Core = ClientCore<RouteTransport>;
 const SESSIONS: &str = "sessions/LocalServerSessionClient--";
@@ -323,7 +316,7 @@ fn bearer_rotation_attachments_decisions_and_info_coalescing() {
     let gone = dec("gone");
     dec("ask1").unwrap();
     cache_row(&cd, &row_of("child1", 1));
-    let ci = connected(RouteTransport::local());
+    let ci = core_local();
     ci.transport().ok(
         "/v1/info",
         r#"{"remote_browser":true,"session_event_types":["clear"]}"#,

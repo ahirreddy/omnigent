@@ -7,13 +7,8 @@ import QuartzCore
 #if os(macOS)
   import AppKit
   typealias TranscriptTableFoldCell = TranscriptFoldCell
-  typealias TranscriptFoldHeaderButton = TranscriptTableFoldButton
-  typealias TranscriptTableHistoryCell = TranscriptHistoryCell
 #else
   import UIKit
-  typealias TranscriptCollectionFoldView = TranscriptFoldCell
-  typealias TranscriptFoldHeaderButton = UIButton
-  typealias TranscriptCollectionHistoryView = TranscriptHistoryCell
 #endif
 
 final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
@@ -34,9 +29,8 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
   var kind: TranscriptTableCellKind? { .native(.worked) }
   fileprivate let hostedDetails = TranscriptHostedContent()
   #if os(iOS)
-    fileprivate var reasoning: MobileReasoningFold?
+    fileprivate var reasoning: TranscriptReasoningFold?
   #endif
-
   init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures) {
     (self.style, self.disclosures) = (style, disclosures)
     super.init(frame: .zero)
@@ -136,6 +130,35 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
     detachView(&toolItems)
   }
   fileprivate var detailsTop: CGFloat { divider.frame.maxY + (expanded ? Theme.Spacing.small : 0) }
+  fileprivate var contentHeight: CGFloat {
+    detailsTop
+      + (expanded
+        ? platformExtraDetailHeight ?? toolItems?.group.idealHeight ?? mixed?.height
+          ?? hostedDetails.height
+        : 0)
+  }
+  fileprivate func placeDetails(refreshMixed: Bool = true) {
+    let (origin, width) = (CGPoint(x: divider.frame.minX, y: detailsTop), divider.frame.width)
+    if expanded {
+      if placePlatformExtraDetail(at: origin, width: width) {
+      } else if let toolItems, let toolRow, let shown {
+        if refreshMixed || forcesToolGroupRefresh {
+          toolItems.show(toolRow, version: shown.version, width: width, rightToLeft: rtl)
+        }
+        toolItems.frame = CGRect(
+          origin: origin, size: CGSize(width: width, height: toolItems.group.idealHeight))
+      } else if let mixed, let shown {
+        if refreshMixed {
+          _ = mixed.show(
+            items, id: shown.id, version: shown.version, width: width, rightToLeft: rtl)
+        }
+        mixed.frame = CGRect(origin: origin, size: CGSize(width: width, height: mixed.height))
+      } else {
+        hostedDetails.place(at: origin, width: width)
+      }
+    }
+    updateIdealHeight()
+  }
   fileprivate func updateIdealHeight() {
     idealHeight = (contentHeight + Theme.Spacing.row).rounded(.up)
     if flashingRowID != nil { flashView?.frame = flashFrame }
@@ -148,7 +171,6 @@ final class TranscriptFoldCell: TranscriptNativeCellView, TranscriptFlashRow {
     super.didLeaveScreen()
   }
 }
-
 final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRowProtocol {
   fileprivate typealias History = TranscriptTableHeader.History
   fileprivate let style: TranscriptNativeTextStyle
@@ -182,7 +204,6 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
       super.init(frame: .zero)
     }
   #endif
-
   required init?(coder: NSCoder) { nil }
   func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
     guard case .header(let header) = row.content, canShowHeader(header) else { return }
@@ -222,7 +243,6 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
   @objc fileprivate func requestPage() { if history == .offersOlder { loadOlder() } }
   override func attachmentChanged() { updateAnimation() }
 }
-
 #if os(macOS)
   extension TranscriptFoldCell {
     static let dividerHeight: CGFloat = 1
@@ -280,26 +300,9 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
       removeToolItems()
       showHostedDetails(id: id, width: width)
     }
-    fileprivate func placeDetails(refreshMixed: Bool = true) {
-      let (origin, width) = (CGPoint(x: divider.frame.minX, y: detailsTop), divider.frame.width)
-      if expanded, let toolItems, let toolRow, let shown {
-        if refreshMixed { toolItems.show(toolRow, version: shown.version, width: width) }
-        toolItems.frame = CGRect(
-          origin: origin, size: CGSize(width: width, height: toolItems.group.idealHeight))
-      } else if expanded, let mixed, let shown {
-        if refreshMixed {
-          _ = mixed.show(items, id: shown.id, version: shown.version, width: width)
-        }
-        mixed.frame = CGRect(origin: origin, size: CGSize(width: width, height: mixed.height))
-      } else if expanded {
-        hostedDetails.place(at: origin, width: width)
-      }
-      updateIdealHeight()
-    }
-    fileprivate var contentHeight: CGFloat {
-      detailsTop
-        + (expanded ? toolItems?.group.idealHeight ?? mixed?.height ?? hostedDetails.height : 0)
-    }
+    fileprivate var forcesToolGroupRefresh: Bool { false }
+    fileprivate var platformExtraDetailHeight: CGFloat? { nil }
+    fileprivate func placePlatformExtraDetail(at _: CGPoint, width _: CGFloat) -> Bool { false }
     fileprivate func clearPlatformDetails() { hostedDetails.close() }
     fileprivate func showPlatformFlash() {}
     fileprivate func finishToggle(previousHeight: CGFloat) {
@@ -307,7 +310,6 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
       if abs(previousHeight - idealHeight) >= 0.5 { notifyRowSizeChanged() }
     }
   }
-
   extension TranscriptHistoryCell {
     fileprivate func canShowHeader(_ header: TranscriptTableHeader) -> Bool { true }
     fileprivate func headerStyleSerial(_ header: TranscriptTableHeader) -> Int {
@@ -385,7 +387,6 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
       }
     }
   }
-
   extension TranscriptTableRow {
     nonisolated var usesNativeCell: Bool {
       switch content {
@@ -398,7 +399,6 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
       }
     }
   }
-
   @MainActor final class TranscriptTableFolds {
     let disclosures: TranscriptDisclosures
     init(disclosures: TranscriptDisclosures = TranscriptDisclosures()) {
@@ -409,7 +409,6 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
       disclosures.choice(key).isExpanded = isExpanded
     }
   }
-
   final class TranscriptTableFoldButton: NSView {
     static let labelInset: CGFloat = 2
     private static let labelColor = NSColor(name: nil) { _ in
@@ -545,7 +544,6 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
       return true
     }
   }
-
   final class TranscriptTableSpacerCell: NSView, TranscriptTableCell {
     private(set) var shown: TranscriptTableShown?
     private(set) var kind: TranscriptTableCellKind?
@@ -565,7 +563,6 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
     func settle() {}
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
   }
-
   @MainActor struct TranscriptHistoryProgress {
     let indicator = NSProgressIndicator()
     let label = NativeLabel("", secondary: true)
@@ -605,7 +602,6 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
       return stack
     }
   }
-
   struct TranscriptTableCaptionLabel {
     static let font = NSFont.preferredFont(forTextStyle: .caption1)
     static let textHeight = ceil(font.ascender - font.descender + font.leading)
@@ -686,7 +682,7 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
         hostedDetails.close()
         removeToolItems()
         let thought = mount(&reasoning) {
-          let view = MobileReasoningFold(
+          let view = TranscriptReasoningFold(
             style: style, disclosures: disclosures, showsLeadingRule: true)
           view.changed = { [weak self] in
             self?.placeDetails()
@@ -710,42 +706,22 @@ final class TranscriptHistoryCell: TranscriptNativeCellView, TranscriptNativeRow
         showHostedDetails(id: id, width: width)
       }
     }
+    fileprivate var forcesToolGroupRefresh: Bool { true }
+    fileprivate var platformExtraDetailHeight: CGFloat? { reasoning?.height }
+    fileprivate func placePlatformExtraDetail(at origin: CGPoint, width: CGFloat) -> Bool {
+      guard let reasoning else { return false }
+      reasoning.frame = CGRect(origin: origin, size: CGSize(width: width, height: reasoning.height))
+      return true
+    }
     fileprivate func clearPlatformDetails() {
       detachView(&reasoning)
       hostedDetails.close()
-    }
-    fileprivate func placeDetails(refreshMixed: Bool = true) {
-      let (origin, width) = (CGPoint(x: divider.frame.minX, y: detailsTop), divider.frame.width)
-      if expanded, let reasoning {
-        reasoning.frame = CGRect(
-          origin: origin, size: CGSize(width: width, height: reasoning.height))
-      } else if expanded, let mixed, let shown {
-        if refreshMixed {
-          _ = mixed.show(
-            items, id: shown.id, version: shown.version, width: width, rightToLeft: rtl)
-        }
-        mixed.frame = CGRect(origin: origin, size: CGSize(width: width, height: mixed.height))
-      } else if expanded, let toolItems, let toolRow, let shown {
-        toolItems.show(toolRow, version: shown.version, width: width, rightToLeft: rtl)
-        toolItems.frame = CGRect(
-          origin: origin, size: CGSize(width: width, height: toolItems.group.idealHeight))
-      } else {
-        hostedDetails.place(at: origin, width: width)
-      }
-      updateIdealHeight()
-    }
-    fileprivate var contentHeight: CGFloat {
-      detailsTop
-        + (expanded
-          ? reasoning?.height ?? mixed?.height ?? toolItems?.frame.height ?? hostedDetails.height
-          : 0)
     }
     fileprivate func showPlatformFlash() {
       showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
     }
     fileprivate func finishToggle(previousHeight _: CGFloat) { notifyRowSizeChanged() }
   }
-
   extension TranscriptHistoryCell {
     fileprivate func canShowHeader(_ header: TranscriptTableHeader) -> Bool {
       header.usesNativeCollectionHeader

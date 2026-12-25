@@ -3,31 +3,20 @@
 use super::*;
 use crate::creation::{CreationCapabilities, CreationHost, HarnessReadiness};
 use crate::session_families::SiblingDestinations;
+use crate::testing::{asserts, chk, eqs, for_cases};
 use serde_json::{Value, json};
 fn host(id: &str, sandbox: Option<&str>) -> CreationHost {
-    let map = std::iter::once(("codex-native".into(), HarnessReadiness::Ready)).collect();
     CreationHost {
         host_id: id.into(),
         name: id.into(),
         status: "online".into(),
         sandbox_provider: sandbox.map(str::to_owned),
-        configured_harnesses: Some(map),
+        configured_harnesses: Some(
+            std::iter::once(("codex-native".into(), HarnessReadiness::Ready)).collect(),
+        ),
     }
 }
 fn catalog(policy: SiblingDestinations, sandboxes: bool) -> CreationCatalog {
-    let ag = CreationAgent {
-        id: "ag_codex".into(),
-        name: "Codex".into(),
-        harness: Some("codex-native".into()),
-        ..CreationAgent::default()
-    };
-    let cap = CreationCapabilities {
-        managed_sandboxes: sandboxes,
-        default_sandbox_provider: Some("modal".into()),
-        sibling_sessions: true,
-        sibling_destinations: policy,
-        ..CreationCapabilities::default()
-    };
     CreationCatalog {
         hosts: vec![
             host("mac", None),
@@ -35,8 +24,19 @@ fn catalog(policy: SiblingDestinations, sandboxes: bool) -> CreationCatalog {
             host("sbx_source", Some("modal")),
             host("sbx_other", Some("modal")),
         ],
-        agents: vec![ag],
-        capabilities: cap,
+        agents: vec![CreationAgent {
+            id: "ag_codex".into(),
+            name: "Codex".into(),
+            harness: Some("codex-native".into()),
+            ..CreationAgent::default()
+        }],
+        capabilities: CreationCapabilities {
+            managed_sandboxes: sandboxes,
+            default_sandbox_provider: Some("modal".into()),
+            sibling_sessions: true,
+            sibling_destinations: policy,
+            ..CreationCapabilities::default()
+        },
     }
 }
 fn sel(host_id: &str) -> CreationSelection {
@@ -59,51 +59,30 @@ fn req() -> NestedRequest {
 fn destination_policy_host_choices_and_validation() {
     use NestedDestination::{Host, NewSandbox};
     use SiblingDestinations::{AnyHost, CurrentHost, CurrentHostOrNewSandbox};
-    for (pol, dest, src, ok) in [
-        (CurrentHost, Host("mac"), Some("mac"), true),
-        (CurrentHost, Host("box"), Some("mac"), false),
-        (CurrentHost, NewSandbox, Some("mac"), false),
-        (CurrentHostOrNewSandbox, NewSandbox, Some("mac"), true),
-        (CurrentHostOrNewSandbox, Host("box"), Some("mac"), false),
-        (AnyHost, Host("box"), None, true),
-    ] {
-        assert_eq!(destination_refusal(pol, src, dest).is_none(), ok);
-    }
-    let any_cat = catalog(AnyHost, true);
-    let any = NestedHostChoices::new(&any_cat, Some("sbx_source"));
-    assert_eq!(any.host_ids, ["mac", "box", "sbx_source"]);
-    assert!(any.offers_new_sandbox && any.allows_host("box") && !any.allows_host("sbx_other"));
-    let cur = NestedHostChoices::new(&catalog(CurrentHost, true), Some("sbx_source"));
-    assert!(cur.host_ids == ["sbx_source"] && !cur.offers_new_sandbox);
-    assert_eq!(
-        any_cat.validate_nested(&sel("sbx_source"), &[], Some("sbx_source")),
-        Ok(())
+    for_cases! { (pol, dest, src, ok) in {
+        (CurrentHost, Host("mac"), Some("mac"), true); (CurrentHost, Host("box"), Some("mac"), false);
+        (CurrentHost, NewSandbox, Some("mac"), false); (CurrentHostOrNewSandbox, NewSandbox, Some("mac"), true);
+        (CurrentHostOrNewSandbox, Host("box"), Some("mac"), false); (AnyHost, Host("box"), None, true);
+    } { assert_eq!(destination_refusal(pol, src, dest).is_none(), ok); } }
+    let (any_cat, cur_cat, sbx) = (
+        catalog(AnyHost, true),
+        catalog(CurrentHost, true),
+        SandboxTarget::default(),
     );
-    assert!(
-        any_cat
-            .nested_unavailable_reason("ag_codex", "sbx_other", Some("sbx_source"))
-            .is_some()
+    let (any, cur) = (
+        NestedHostChoices::new(&any_cat, Some("sbx_source")),
+        NestedHostChoices::new(&cur_cat, Some("sbx_source")),
     );
-    let cur_cat = catalog(CurrentHost, true);
-    let sbx = SandboxTarget::default();
-    assert!(matches!(
-        cur_cat.validate_nested(&sel("box"), &[], Some("mac")),
-        Err(CreationError::Unavailable(_))
-    ));
-    assert!(matches!(
-        cur_cat.validate_nested_sandbox(&sel("mac"), &sbx, Some("mac")),
-        Err(CreationError::Unavailable(_))
-    ));
-    assert_eq!(
-        catalog(CurrentHostOrNewSandbox, true).validate_nested_sandbox(&sel("mac"), &sbx, None),
-        Ok(())
-    );
-    let mut off = any_cat;
+    let mut off = any_cat.clone();
     off.capabilities.sibling_sessions = false;
-    assert_eq!(
-        off.validate_nested(&sel("mac"), &[], Some("mac")),
-        Err(CreationError::Unavailable(NESTED_AGENTS_UNAVAILABLE.into()))
-    );
+    eqs! {
+        any.host_ids => ["mac", "box", "sbx_source"];
+        any_cat.validate_nested(&sel("sbx_source"), &[], Some("sbx_source")) => Ok(());
+        catalog(CurrentHostOrNewSandbox, true).validate_nested_sandbox(&sel("mac"), &sbx, None) => Ok(());
+        off.validate_nested(&sel("mac"), &[], Some("mac")) => Err(CreationError::Unavailable(NESTED_AGENTS_UNAVAILABLE.into()));
+    }
+    chk! { cur_cat.validate_nested(&sel("box"), &[], Some("mac")) => Err(CreationError::Unavailable(_)); cur_cat.validate_nested_sandbox(&sel("mac"), &sbx, Some("mac")) => Err(CreationError::Unavailable(_)); }
+    asserts! { any.offers_new_sandbox; any.allows_host("box"); !any.allows_host("sbx_other"); cur.host_ids == ["sbx_source"]; !cur.offers_new_sandbox; any_cat.nested_unavailable_reason("ag_codex", "sbx_other", Some("sbx_source")).is_some(); }
 }
 
 #[test]
@@ -112,41 +91,20 @@ fn creation_bodies_and_server_rejection_messages() {
     let mut filed = sel("mac");
     filed.project_id = Some("proj_1".into());
     let body = nested_creation_body(&filed, "", &agent, None, &req());
-    assert!(body["sibling_source_id"] == "conv_source" && body["host_type"] == "external");
-    assert_eq!(
-        body["labels"][CLIENT_CREATE_TOKEN_LABEL],
-        "0123456789abcdef0123456789abcdef"
-    );
-    assert!(
-        ["project_id", "initial_items", "parent_session_id", "title"]
-            .iter()
-            .all(|k| body.get(k).is_none())
-    );
     let tgt = SandboxTarget {
         provider: Some("modal".into()),
         ..SandboxTarget::default()
     };
     let sbx = nested_sandbox_creation_body(&filed, &tgt, "", &agent, &req());
-    assert!(sbx["host_type"] == "managed" && sbx["workspace"] == Value::Null);
-    assert_eq!(
-        with_sibling_fields(json!("bad"), &req(), &filed, &agent),
-        json!("bad")
-    );
-    for (raw, status, expected) in [
-        ("Nested agents are disabled", 403, NESTED_AGENTS_UNAVAILABLE),
-        (
-            "Sibling source is no longer available",
-            409,
-            "The source session is no longer available. Nothing was created.",
-        ),
-        (
-            "A family supports up to 100 sessions",
-            400,
-            "A family supports up to 100 sessions",
-        ),
-    ] {
-        let p = format!(r#"{{"error":{{"code":"forbidden","message":"{raw}"}}}}"#);
-        assert_eq!(nested_rejection(p.as_bytes(), status), expected, "{raw}");
+    for_cases! { (raw, status, expected) in {
+        ("Nested agents are disabled", 403, NESTED_AGENTS_UNAVAILABLE);
+        ("Sibling source is no longer available", 409, "The source session is no longer available. Nothing was created.");
+        ("A family supports up to 100 sessions", 400, "A family supports up to 100 sessions");
+    } { assert_eq!(nested_rejection(format!(r#"{{"error":{{"code":"forbidden","message":"{raw}"}}}}"#).as_bytes(), status), expected, "{raw}"); } }
+    eqs! { body["labels"][CLIENT_CREATE_TOKEN_LABEL] => "0123456789abcdef0123456789abcdef"; with_sibling_fields(json!("bad"), &req(), &filed, &agent) => json!("bad"); }
+    asserts! {
+        body["sibling_source_id"] == "conv_source"; body["host_type"] == "external";
+        ["project_id", "initial_items", "parent_session_id", "title"].iter().all(|k| body.get(k).is_none());
+        sbx["host_type"] == "managed"; sbx["workspace"] == Value::Null; nested_rejection(b"<html>", 409).contains("HTTP 409");
     }
-    assert!(nested_rejection(b"<html>", 409).contains("HTTP 409"));
 }

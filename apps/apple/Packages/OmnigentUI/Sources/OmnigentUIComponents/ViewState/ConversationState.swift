@@ -68,14 +68,14 @@ nonisolated public struct ConversationViewState: Hashable, Sendable {
   public var browserTarget: BrowserTargetState?
   /// Creates conversation view state.
   public init(
-    revision: UInt64 = 0, header: SessionHeader, rows: [Row] = [],
-    decisions: [DecisionCard] = [], decisionPhases: [String: DecisionPhase] = [:],
-    sections: [EventSection] = [], hasMoreHistory: Bool = false, isLoadingHistory: Bool = false,
-    errorMessage: String? = nil, connectionStatus: String? = nil, terminal: TerminalStatus = .none,
+    revision: UInt64 = 0, header: SessionHeader, rows: [Row] = [], decisions: [DecisionCard] = [],
+    decisionPhases: [String: DecisionPhase] = [:], sections: [EventSection] = [],
+    hasMoreHistory: Bool = false, isLoadingHistory: Bool = false, errorMessage: String? = nil,
+    connectionStatus: String? = nil, terminal: TerminalStatus = .none,
     timestamps: [String: Date] = [:], turnDurations: [String: TimeInterval] = [:],
     summary: SessionSummary? = nil, projectName: String? = nil, isShared: Bool = false,
-    viewerName: String? = nil, pullRequests: [PullRequestSummary] = [],
-    agentInfo: AgentInfo? = nil, shareUnavailableReason: String? = nil, turnStartedAt: Date? = nil
+    viewerName: String? = nil, pullRequests: [PullRequestSummary] = [], agentInfo: AgentInfo? = nil,
+    shareUnavailableReason: String? = nil, turnStartedAt: Date? = nil
   ) {
     (self.revision, self.header, self.rows, self.decisions) = (revision, header, rows, decisions)
     (self.decisionPhases, self.sections) = (decisionPhases, sections)
@@ -235,9 +235,8 @@ public struct ConversationActions {
     openAttachment: (@MainActor (Attachment) -> Void)? = nil,
     openURL: (@MainActor (URL) -> Void)? = nil,
     respond: (@MainActor (DecisionCard, DecisionResponse) -> Void)? = nil,
-    validateForm:
-      (@MainActor (DecisionCard, [String: ElicitationValue]) -> DecisionFormProblem?)? = nil,
-    dismissError: (@MainActor () -> Void)? = nil, retry: (@MainActor () -> Void)? = nil,
+    validateForm: (@MainActor (DecisionCard, [String: ElicitationValue]) -> DecisionFormProblem?)? =
+      nil, dismissError: (@MainActor () -> Void)? = nil, retry: (@MainActor () -> Void)? = nil,
     forkFrom: (@MainActor (Row) -> Void)? = nil, messageURL: (@MainActor (Row) -> URL?)? = nil,
     resume: (@MainActor () -> Void)? = nil, share: (@MainActor () -> Void)? = nil
   ) {
@@ -334,9 +333,9 @@ nonisolated extension OmnigentCoreFFI.SessionSettings {
       agentId: agentId, harness: harness, wrapper: wrapper, modelOverride: modelOverride,
       baseModel: baseModel, reasoningEffort: reasoningEffort, reportedReasoningEffort: nil,
       modelOptions: modelOptions.map(\.core), hostId: hostId, hostOnline: hostOnline,
-      runnerOnline: runnerOnline, runnerBound: runnerBound, hostResumable: nil,
-      parentId: parentId, sideChatSourceId: sideChatSourceId, routingMode: routingMode,
-      sideChatAllowed: nil, sandboxProfile: nil, isSideChat: false, closed: false)
+      runnerOnline: runnerOnline, runnerBound: runnerBound, hostResumable: nil, parentId: parentId,
+      sideChatSourceId: sideChatSourceId, routingMode: routingMode, sideChatAllowed: nil,
+      sandboxProfile: nil, isSideChat: false, closed: false)
   }
   var terminalModelLabel: String? {
     guard usesHarnessModelReport(harness: harness, wrapper: wrapper) else { return nil }
@@ -419,9 +418,7 @@ public typealias SandboxLaunchNote = OmnigentCoreFFI.SandboxLaunch
 public typealias HostMoveRepoProblem = OmnigentCoreFFI.SandboxRepoProblem
 nonisolated extension SandboxLaunch {
   /// Whether the launch is progressing, waiting on the user, or failed.
-  public enum Standing: Hashable, Sendable {
-    case progress, waiting, failed
-  }
+  public enum Standing: Hashable, Sendable { case progress, waiting, failed }
   /// Human-readable stage label.
   public var label: String { sandboxLaunchLabel(stage: stage) }
   /// Launch standing derived from ``stage``.
@@ -443,8 +440,7 @@ nonisolated public enum SessionLiveness: Hashable, Sendable {
   case hostOffline(isOwner: Bool)
   case stranded, unknown
   /// Signals feeding liveness derivation, backed by ``SandboxSignals``.
-  @dynamicMemberLookup
-  public struct Signals: Hashable, Sendable, CoreRecordWrapping {
+  @dynamicMemberLookup public struct Signals: Hashable, Sendable, CoreRecordWrapping {
     /// Core runner, host, and launch signals.
     public var sandbox: SandboxSignals
     /// Whether this is a sub-agent session.
@@ -531,8 +527,8 @@ nonisolated public struct SessionLivenessNotice: Hashable, Sendable {
     return failedLaunch.map { "\($0.line). \(advice)" } ?? advice
   }
   static let nativeAgents = [
-    "claude", "codex", "opencode", "devin", "cursor", "pi", "kiro", "antigravity", "goose",
-    "qwen", "kimi", "hermes",
+    "claude", "codex", "opencode", "devin", "cursor", "pi", "kiro", "antigravity", "goose", "qwen",
+    "kimi", "hermes",
   ]
   static func nativeAgent(wrapper: String?, harness: String?) -> String? {
     if let wrapper {
@@ -593,9 +589,7 @@ nonisolated public enum SessionLivenessSheet: String, Hashable, Sendable, Identi
   public var id: String { rawValue }
 }
 /// Observable presenter tracking which liveness sheet is open.
-@MainActor
-@Observable
-public final class SessionLivenessSheets {
+@MainActor @Observable public final class SessionLivenessSheets {
   /// Currently shown sheet, if any.
   public var shown: SessionLivenessSheet? {
     didSet { if shown == nil { sendsDraftOnResume = false } }
@@ -742,8 +736,7 @@ nonisolated public enum HostMoveRules {
     guard let trimmed = typed.trimmedNonEmpty else { return nil }
     if trimmed.hasPrefix("/") { return stripped(trimmed) }
     guard let home, trimmed == "~" || trimmed.hasPrefix("~/") else { return nil }
-    let rest = trimmed.dropFirst(trimmed == "~" ? 1 : 2)
-    let base = stripped(home)
+    let (rest, base) = (trimmed.dropFirst(trimmed == "~" ? 1 : 2), stripped(home))
     return rest.isEmpty ? base : stripped(base == "/" ? "/\(rest)" : "\(base)/\(rest)")
   }
   private static func stripped(_ path: String) -> String {
@@ -832,5 +825,4 @@ nonisolated public struct ExecutionContext: Hashable, Sendable {
       nil
     #endif
   }
-}
-// swiftlint:enable discouraged_optional_boolean
+}  // swiftlint:enable discouraged_optional_boolean

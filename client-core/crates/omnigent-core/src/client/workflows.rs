@@ -1,8 +1,9 @@
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::automations::AutomationGrant;
 use super::requests::{
-    invalid_input, malformed, rejection_message, session_path, uncertain_ack, validate_identifier,
+    cursor_query, invalid_input, malformed, rejected, rejection_message, resource_path,
+    session_path, uncertain_ack, validate_identifier, validate_ids,
 };
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
@@ -22,8 +23,7 @@ const RUN_STEPS_PAGES: usize = 2;
 const MAX_CLONE_NAMES: u32 = 100;
 
 fn workflow_path(id: &str) -> Result<String, SessionError> {
-    validate_identifier(id)?;
-    Ok(format!("/v1/workflows/{id}"))
+    resource_path("/v1/workflows", id, "")
 }
 
 fn detail_from(path: &str, value: &Value) -> Result<WorkflowDetail, SessionError> {
@@ -67,16 +67,12 @@ fn checked_text(value: &str, what: &str, limit: usize) -> Result<String, Session
 
 impl<T: HttpTransport> ClientCore<T> {
     /// One page of the caller's workflows by name, drafts included (`GET /v1/workflows`).
-    /// # Errors
-    /// The read errors (`404` while the server has workflows off); [`SessionError::MalformedResponse`].
     pub async fn workflows(&self, after: Option<&str>) -> Result<WorkflowPage, SessionError> {
         self.workflow_page("/v1/workflows", OWNED_PAGE_SIZE, after, false)
             .await
     }
 
     /// One page of the workflows other people shared with the caller, by id (`GET /v1/workflows/shared`).
-    /// # Errors
-    /// The read errors; [`SessionError::MalformedResponse`].
     pub async fn shared_workflows(
         &self,
         after: Option<&str>,
@@ -92,11 +88,7 @@ impl<T: HttpTransport> ClientCore<T> {
         after: Option<&str>,
         shared: bool,
     ) -> Result<WorkflowPage, SessionError> {
-        let mut query = vec![("limit", limit.to_string())];
-        if let Some(after) = after {
-            query.push(("after", after.to_owned()));
-        }
-        self.get_decoded(path, &query, |value| {
+        self.get_decoded(path, &cursor_query(limit, after), |value| {
             if shared {
                 WorkflowPage::from_shared_value(value)
             } else {
@@ -107,8 +99,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// A workflow with its steps (`GET /v1/workflows/{id}`), the caller's or one shared with them.
-    /// # Errors
-    /// `InvalidIdentifier`; the read errors, `HttpStatus` `404` for a workflow that is gone or not the caller's to read; [`SessionError::MalformedResponse`].
     pub async fn workflow(&self, id: &str) -> Result<WorkflowDetail, SessionError> {
         let path = workflow_path(id)?;
         self.get_decoded(&path, &[], WorkflowDetail::from_value)
@@ -116,8 +106,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Saves a draft with no steps (`POST /v1/workflows`), before its planning chat starts.
-    /// # Errors
-    /// `InvalidInput` for a blank or too long name or description, before any request; the write errors (`Rejected` `409` for a name the caller already uses).
     pub async fn create_workflow_draft(
         &self,
         name: &str,
@@ -131,8 +119,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Copies a workflow's saved plan into a new one of the caller's, without its planning chat or runs, named "Name (copy)" or the next free "(copy N)".
-    /// # Errors
-    /// The read and write errors; `Rejected` `409` once no free name was found.
     pub async fn clone_workflow(&self, id: &str) -> Result<WorkflowDetail, SessionError> {
         dispatched!(self, {
             let path = workflow_path(id)?;
@@ -152,16 +138,14 @@ impl<T: HttpTransport> ClientCore<T> {
                     return detail_from("/v1/workflows", &saved);
                 }
             }
-            Err(SessionError::Rejected {
-                status: 409,
-                message: "Every copy name is taken. Rename a copy and try again.".to_owned(),
-            })
+            Err(rejected(
+                409,
+                "Every copy name is taken. Rename a copy and try again.",
+            ))
         })
     }
 
     /// Applies a reviewed proposal: its steps and, when it has one, the description the user chose (`PATCH /v1/workflows/{id}`).
-    /// # Errors
-    /// `InvalidIdentifier`; the write errors.
     pub async fn save_workflow_plan(
         &self,
         id: &str,
@@ -170,20 +154,13 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<WorkflowDetail, SessionError> {
         dispatched!(self, {
             let path = workflow_path(id)?;
-            let mut body = Map::new();
-            body.insert("steps".to_owned(), steps_json(steps));
-            if let Some(write) = description {
-                body.insert("description".to_owned(), json!(write.description));
-                body.insert(
-                    "expected_description".to_owned(),
-                    json!(write.expected_description),
-                );
-                body.insert(
-                    "description_source".to_owned(),
-                    json!(write.description_source),
-                );
-            }
-            let prepared = self.prepare("PATCH", &path, &[], Some(&Value::Object(body)))?;
+            let body = json_map!(
+                "steps" => steps_json(steps);
+                "description" => description.map(|w| &w.description),
+                "expected_description" => description.map(|w| &w.expected_description),
+                "description_source" => description.map(|w| &w.description_source),
+            );
+            let prepared = self.prepare("PATCH", &path, &[], Some(&body))?;
             let response = self.write_allowing(prepared, Some(422)).await?;
             if response.status == 422 {
                 if description.is_some() && refuses_expected_description(&response.body) {
@@ -191,10 +168,7 @@ impl<T: HttpTransport> ClientCore<T> {
                     let value = self.write_json("PATCH", &path, &steps_only).await?;
                     return detail_from(&path, &value);
                 }
-                return Err(SessionError::Rejected {
-                    status: 422,
-                    message: rejection_message(&response.body, 422),
-                });
+                return Err(rejected(422, rejection_message(&response.body, 422)));
             }
             let value = super::requests::acknowledgement(&path, &response)?;
             detail_from(&path, &value)
@@ -212,8 +186,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Replaces the description with the user's own wording, which clears its source.
-    /// # Errors
-    /// `InvalidIdentifier` and `InvalidInput` before any request; the write errors.
     pub async fn save_workflow_description(
         &self,
         id: &str,
@@ -225,8 +197,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Keeps `session_id` as the workflow's planning chat, so it reopens on any device.
-    /// # Errors
-    /// `InvalidIdentifier`; the write errors.
     pub async fn set_workflow_planning_session(
         &self,
         id: &str,
@@ -238,22 +208,18 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Deletes one of the caller's workflows; its runs' sessions stay.
-    /// # Errors
-    /// `InvalidIdentifier`; the write errors.
     pub async fn delete_workflow(&self, id: &str) -> Result<(), SessionError> {
-        self.write_empty("DELETE", &workflow_path(id)?, None).await
+        self.delete(&workflow_path(id)?).await
     }
 
     /// One page of the sessions that ran a workflow, newest first, before `before`; only `session_id`'s runs when given (`GET /v1/workflows/{id}/runs`).
-    /// # Errors
-    /// `InvalidIdentifier`; the read errors; [`SessionError::MalformedResponse`].
     pub async fn workflow_runs(
         &self,
         id: &str,
         before: Option<&str>,
         session_id: Option<&str>,
     ) -> Result<WorkflowRunPage, SessionError> {
-        let path = format!("{}/runs", workflow_path(id)?);
+        let path = resource_path("/v1/workflows", id, "/runs")?;
         let mut query = vec![("limit", RUNS_PAGE_SIZE.to_string())];
         if let Some(before) = before {
             query.push(("before", before.to_owned()));
@@ -267,8 +233,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The workflow runs below run `run_id` of session `session_id`, after `after` (`GET /v1/workflows/{id}/runs/{run_id}/descendant_runs`).
-    /// # Errors
-    /// `InvalidIdentifier`; the read errors; [`SessionError::MalformedResponse`].
     pub async fn workflow_run_descendants(
         &self,
         workflow_id: &str,
@@ -276,33 +240,25 @@ impl<T: HttpTransport> ClientCore<T> {
         session_id: &str,
         after: Option<&str>,
     ) -> Result<WorkflowRunPage, SessionError> {
-        validate_identifier(run_id)?;
-        validate_identifier(session_id)?;
-        let path = format!(
-            "{}/runs/{run_id}/descendant_runs",
-            workflow_path(workflow_id)?
-        );
-        let mut query = vec![
-            ("session_id", session_id.to_owned()),
-            ("limit", RUNS_PAGE_SIZE.to_string()),
-        ];
-        if let Some(after) = after {
-            query.push(("after", after.to_owned()));
-        }
+        validate_ids(&[run_id, session_id])?;
+        let path = resource_path(
+            "/v1/workflows",
+            workflow_id,
+            &format!("/runs/{run_id}/descendant_runs"),
+        )?;
+        let mut query = cursor_query(RUNS_PAGE_SIZE, after);
+        query.push(("session_id", session_id.to_owned()));
         self.get_decoded(&path, &query, WorkflowRunPage::from_value)
             .await
     }
 
     /// The plans the newest runs of automation `id` follow (`GET /v1/scheduled-tasks/{id}/run-steps`), two pages of 50 runs at most, as many as its history shows.
-    /// # Errors
-    /// `InvalidIdentifier`; the read errors; [`SessionError::MalformedResponse`].
     pub async fn automation_run_steps(
         &self,
         id: &str,
     ) -> Result<Vec<AutomationRunSteps>, SessionError> {
         dispatched!(self, {
-            validate_identifier(id)?;
-            let path = format!("/v1/scheduled-tasks/{id}/run-steps");
+            let path = resource_path("/v1/scheduled-tasks", id, "/run-steps")?;
             let query = [("limit", RUN_STEPS_PAGE_SIZE.to_string())];
             self.collect_pages(&path, &query, RUN_STEPS_PAGES, |value, after| {
                 let (page, next) = run_steps_page(value).map_err(malformed(&path))?;
@@ -313,8 +269,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Where journal entry `entry_id` sits in session `session_id`'s journal: just after the entry before it, or first; `None` when the journal doesn't hold it (the server refuses it as a cursor).
-    /// # Errors
-    /// `InvalidIdentifier`; the other read errors; [`SessionError::MalformedResponse`].
     pub async fn journal_entry_position(
         &self,
         session_id: &str,
@@ -342,37 +296,40 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Everyone a workflow is shared with, at read access; only its owner may list them.
-    /// # Errors
-    /// `InvalidIdentifier`; the read errors; `MalformedResponse` and `InvalidPagination`.
     pub async fn workflow_grants(&self, id: &str) -> Result<Vec<AutomationGrant>, SessionError> {
-        let path = format!("{}/permissions", workflow_path(id)?);
-        let result = self.read_grants(&path).await;
-        self.dispatch();
-        result
+        dispatch!(
+            self,
+            self.read_grants(&resource_path("/v1/workflows", id, "/permissions")?)
+                .await
+        )
     }
 
     /// Shares a workflow with `user_id`, who may view, run and copy it.
-    /// # Errors
-    /// `InvalidIdentifier` before any request; the write errors (`Rejected` with the server's reason, `Forbidden`).
     pub async fn grant_workflow_access(&self, id: &str, user_id: &str) -> Result<(), SessionError> {
-        let path = format!("{}/permissions", workflow_path(id)?);
-        let result = self.grant_read_access(&path, user_id).await;
-        self.dispatch();
-        result
+        dispatch!(
+            self,
+            self.grant_read_access(
+                &resource_path("/v1/workflows", id, "/permissions")?,
+                user_id
+            )
+            .await
+        )
     }
 
     /// Stops sharing a workflow with `user_id`.
-    /// # Errors
-    /// `InvalidIdentifier` before any request; the write errors.
     pub async fn revoke_workflow_access(
         &self,
         id: &str,
         user_id: &str,
     ) -> Result<(), SessionError> {
-        let path = format!("{}/permissions", workflow_path(id)?);
-        let result = self.revoke_access(&path, user_id).await;
-        self.dispatch();
-        result
+        dispatch!(
+            self,
+            self.revoke_access(
+                &resource_path("/v1/workflows", id, "/permissions")?,
+                user_id
+            )
+            .await
+        )
     }
 }
 

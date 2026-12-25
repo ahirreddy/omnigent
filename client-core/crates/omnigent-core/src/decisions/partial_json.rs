@@ -1,13 +1,7 @@
 //! A JSON reader for previews the server cut off at a fixed length.
 
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum Json {
-    Null,
-    Bool(bool),
-    Number(String),
-    String(String),
-    Array(Vec<Self>, bool),
-    Object(Vec<(String, Self)>, bool),
+crate::macros::pub_enums! {
+    #[derive(Debug, Clone, PartialEq)] pub(super) enum Json { Null, Bool(bool), Number(String), String(String), Array(Vec<Self>, bool), Object(Vec<(String, Self)>, bool) }
 }
 
 impl Json {
@@ -334,31 +328,37 @@ impl Reader<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{chk, eqs};
 
     #[test]
     fn complete_escapes_numbers_malformed_and_depth_limit() {
-        let s = |v: &str| Json::String(v.into());
-        let n = |v: &str| Json::Number(v.into());
-        let b = Json::Array(vec![n("1"), Json::Bool(true), Json::Null], false);
+        let (s, n) = (
+            |v: &str| Json::String(v.into()),
+            |v: &str| Json::Number(v.into()),
+        );
         let obj = Json::Object(
             vec![
                 ("a".into(), s("x\n\u{e9}\u{1f600}")),
-                ("b".into(), b),
+                (
+                    "b".into(),
+                    Json::Array(vec![n("1"), Json::Bool(true), Json::Null], false),
+                ),
                 ("c".into(), Json::Object(Vec::new(), false)),
             ],
             false,
         );
-        assert_eq!(
-            parse(r#"{"a": "x\né😀", "b": [1, true, null], "c": {}}"#),
-            Ok(obj)
-        );
-        let esc = r#""\" \\ \/ \b \f \n \r \t \u00e9 \ud83d\ude00""#;
-        assert_eq!(
-            parse(esc),
-            Ok(s("\" \\ / \u{8} \u{c} \n \r \t \u{e9} \u{1f600}"))
-        );
-        assert_eq!(parse("[1e999]"), Ok(Json::Array(vec![n("1e999")], false)));
-        assert_eq!(parse("[7]").unwrap().get("a"), None);
+        let ok_d = format!("{}{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
+        let bad_d = format!("{}{}", "[".repeat(MAX_DEPTH + 1), "]".repeat(MAX_DEPTH + 1));
+        eqs! {
+            parse(r#"{"a": "x\né😀", "b": [1, true, null], "c": {}}"#) => Ok(obj);
+            parse(r#""\" \\ \/ \b \f \n \r \t \u00e9 \ud83d\ude00""#) => Ok(s("\" \\ / \u{8} \u{c} \n \r \t \u{e9} \u{1f600}"));
+            parse("[1e999]") => Ok(Json::Array(vec![n("1e999")], false));
+            parse("[7]").unwrap().get("a") => None;
+            parse(&"[".repeat(2_000_000)) => Err(NotJson);
+            parse(&r#"{"a":"#.repeat(2_000_000)) => Err(NotJson);
+            parse(&bad_d) => Err(NotJson);
+        }
+        chk! { parse(&ok_d) => Ok(Json::Array(_, false)); }
         for bad in [
             "[] x",
             "Edit({})",
@@ -380,12 +380,6 @@ mod tests {
         ] {
             assert_eq!(parse(bad), Err(NotJson), "{bad}");
         }
-        assert_eq!(parse(&"[".repeat(2_000_000)), Err(NotJson));
-        assert_eq!(parse(&r#"{"a":"#.repeat(2_000_000)), Err(NotJson));
-        let ok_d = format!("{}{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
-        assert!(matches!(parse(&ok_d), Ok(Json::Array(_, false))));
-        let bad_d = format!("{}{}", "[".repeat(MAX_DEPTH + 1), "]".repeat(MAX_DEPTH + 1));
-        assert_eq!(parse(&bad_d), Err(NotJson));
     }
 
     #[test]
@@ -393,19 +387,20 @@ mod tests {
         let Ok(Json::Array(items, true)) = parse("[\"a\"  ") else {
             panic!("cut array")
         };
-        assert_eq!(items.len(), 1);
-        let raw = r#"{"file_path": "/repo/a.rs", "edits": [{"old_string": "a", "new_st"#;
-        let cut = parse(raw).unwrap();
-        assert!(cut.is_cut() && cut.text(&["file_path"]) == Some("/repo/a.rs"));
+        let cut =
+            parse(r#"{"file_path": "/repo/a.rs", "edits": [{"old_string": "a", "new_st"#).unwrap();
         let Some(Json::Array(edits, true)) = cut.get("edits") else {
             panic!("{cut:?}")
         };
-        let ed = Json::Object(vec![("old_string".into(), Json::String("a".into()))], true);
-        assert_eq!(edits, &[ed]);
-        assert_eq!(
-            parse(r#"{"file_path": "/repo/sr"#),
-            Ok(Json::Object(Vec::new(), true))
-        );
+        let kept = parse(r#"{"a": "b", "#).unwrap();
+        let n1 = Json::Number("1".into());
+        eqs! {
+            (items.len(), cut.is_cut(), cut.text(&["file_path"]), kept.is_cut(), kept.text(&["a"])) => (1, true, Some("/repo/a.rs"), true, Some("b"));
+            edits => &[Json::Object(vec![("old_string".into(), Json::String("a".into()))], true)];
+            parse(r#"{"file_path": "/repo/sr"#) => Ok(Json::Object(Vec::new(), true));
+            parse("[1,") => Ok(Json::Array(vec![n1.clone()], true));
+            parse(r#"{"a":1 "#) => Ok(Json::Object(vec![("a".into(), n1)], true));
+        }
         for prefix in [
             r#"{"a": tr"#,
             r#"{"a": 12"#,
@@ -417,9 +412,6 @@ mod tests {
             let p = parse(prefix).unwrap();
             assert!(p.is_cut() && p.get("a").is_none(), "{prefix}");
         }
-        let kept = parse(r#"{"a": "b", "#).unwrap();
-        assert!(kept.is_cut() && kept.text(&["a"]) == Some("b"));
-        let empty_arr = Ok(Json::Array(Vec::new(), true));
         for u in [
             r#"["ab\u00"#,
             r#"["ab\ud83d"#,
@@ -429,13 +421,7 @@ mod tests {
             "[1",
             "[",
         ] {
-            assert_eq!(parse(u), empty_arr, "{u}");
+            assert_eq!(parse(u), Ok(Json::Array(Vec::new(), true)), "{u}");
         }
-        let n1 = Json::Number("1".into());
-        assert_eq!(parse("[1,"), Ok(Json::Array(vec![n1.clone()], true)));
-        assert_eq!(
-            parse(r#"{"a":1 "#),
-            Ok(Json::Object(vec![("a".into(), n1)], true))
-        );
     }
 }

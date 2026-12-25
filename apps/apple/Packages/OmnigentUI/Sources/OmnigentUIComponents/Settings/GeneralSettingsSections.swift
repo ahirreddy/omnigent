@@ -11,7 +11,6 @@ import UniformTypeIdentifiers
 #else
   public import UIKit
 #endif
-
 /// Settings > General > Composer preferences.
 public struct ComposerSettingsSection: SettingsContent {
   /// Creates the section.
@@ -82,55 +81,64 @@ struct SettingsSwitchGroup {
           title: title, detail: detail, identifier: "settings." + id,
           isOn: store.setting(key, default: fallback))
       }
-      switch self {
-      case .composer:
-        let submit = store.setting(ComposerPreferences.submitWithCommandReturnKey, default: false)
-        return SettingsSwitchGroup(
-          title: "Composer",
-          rows: [
-            SettingsSwitchRow(
-              title: "Send with Command-Return",
-              detail: submit.value
-                ? "Return inserts a new line; Command-Return sends."
-                : "Return sends; Shift-Return or Option-Return inserts a new line.",
-              identifier: "settings.submit-with-command-return", isOn: submit),
-            row(
-              "Always steer",
-              "Send follow-ups straight into the running turn instead of queuing them. The agent folds each one into its current work where the harness supports it.",
-              "always-steer", ComposerPreferences.alwaysSteerKey, true),
-          ])
-      case .projects:
-        return SettingsSwitchGroup(
-          title: "Projects",
-          rows: [
-            row(
-              "Kanban board views",
-              "Monitor a project's agents in one view and respond the moment one needs you.",
-              "project-kanban-board", InterfacePreferences.projectBoardKey, true)
-          ])
-      case .sessions:
-        return SettingsSwitchGroup(
-          title: "Sessions",
-          rows: [
-            row(
-              "Automatically name new sessions",
-              "Generate a concise title in the background after the first message. Turn this off to keep the default session name.",
-              "background-session-titles", SessionSettingsSection.backgroundTitlesKey, true)
-          ])
-      case .links:
-        return SettingsSwitchGroup(
-          title: "Links and Sub-agents",
-          rows: [
-            row(
-              "Open links in the in-app browser",
-              "Open web links from chat and terminals inside Omnigent.", "open-links-in-app",
-              InterfacePreferences.openLinksInAppKey, true),
-            row(
-              "Open sub-agents in a new window",
-              "On: a sub-agent opens in a window of its own, beside this one. Off: it opens in a tab beside its session's chat. On iPhone, sub-agents always open in a tab.",
-              "open-subagents-in-panel", InterfacePreferences.openSubagentsInPanelKey),
-          ])
-      }
+      let spec: (LocalizedStringResource, [SettingsSwitchRow]) =
+        switch self {
+        case .composer:
+          {
+            let submit = store.setting(
+              ComposerPreferences.submitWithCommandReturnKey, default: false)
+            return (
+              "Composer",
+              [
+                SettingsSwitchRow(
+                  title: "Send with Command-Return",
+                  detail: submit.value
+                    ? "Return inserts a new line; Command-Return sends."
+                    : "Return sends; Shift-Return or Option-Return inserts a new line.",
+                  identifier: "settings.submit-with-command-return", isOn: submit),
+                row(
+                  "Always steer",
+                  "Send follow-ups straight into the running turn instead of queuing them. The agent folds each one into its current work where the harness supports it.",
+                  "always-steer", ComposerPreferences.alwaysSteerKey, true),
+              ]
+            )
+          }()
+        case .projects:
+          (
+            "Projects",
+            [
+              row(
+                "Kanban board views",
+                "Monitor a project's agents in one view and respond the moment one needs you.",
+                "project-kanban-board", InterfacePreferences.projectBoardKey, true)
+            ]
+          )
+        case .sessions:
+          (
+            "Sessions",
+            [
+              row(
+                "Automatically name new sessions",
+                "Generate a concise title in the background after the first message. Turn this off to keep the default session name.",
+                "background-session-titles", SessionSettingsSection.backgroundTitlesKey, true)
+            ]
+          )
+        case .links:
+          (
+            "Links and Sub-agents",
+            [
+              row(
+                "Open links in the in-app browser",
+                "Open web links from chat and terminals inside Omnigent.", "open-links-in-app",
+                InterfacePreferences.openLinksInAppKey, true),
+              row(
+                "Open sub-agents in a new window",
+                "On: a sub-agent opens in a window of its own, beside this one. Off: it opens in a tab beside its session's chat. On iPhone, sub-agents always open in a tab.",
+                "open-subagents-in-panel", InterfacePreferences.openSubagentsInPanelKey),
+            ]
+          )
+        }
+      return SettingsSwitchGroup(title: spec.0, rows: spec.1)
     }
   }
 }
@@ -206,11 +214,9 @@ public struct InterfaceAppearanceSections: SettingsContent {
         let src = ctx.pickerVisibilitySource
         visibility.isHidden = src == nil
         if let src {
-          if let ctrls = visibility.content as? PickerVisibilityControls {
-            ctrls.update(src, in: ctx)
-          } else {
-            visibility.content = PickerVisibilityControls(source: src, in: ctx)
-          }
+          visibility.mountOrUpdate(
+            make: { PickerVisibilityControls(source: src, in: ctx) },
+            update: { ($0 as? PickerVisibilityControls)?.update(src, in: ctx) })
         } else {
           visibility.content = nil
         }
@@ -305,8 +311,7 @@ final class PickerVisibilityControls: NativeSlot {
   private let actions: NativeStack
   private let monitor = SettingsDefaultsMonitor()
   private var ctx: NativeViewContext
-  private var source: PickerVisibilitySource?
-  private var entries: [PickerVisibilityEntry] = []
+  private var (source, entries): (PickerVisibilitySource?, [PickerVisibilityEntry]) = (nil, [])
   private var isLoaded = false
   private var (failure, task): (String?, Task<Void, Never>?) = (nil, nil)
   init(source: PickerVisibilitySource, in ctx: NativeViewContext) {
@@ -458,9 +463,8 @@ public struct SettingsDataSection: SettingsContent {
       let count = SettingsPortability.apply(
         try SettingsPortability.settings(in: Data(contentsOf: url)), to: defaults)
       return .imported("Imported \(count) setting\(count == 1 ? "" : "s").")
-    } catch let error as SettingsPortability.ImportError {
-      return .failed(error.description)
-    } catch { return .failed("Could not read the file: \(error.localizedDescription)") }
+    } catch let error as SettingsPortability.ImportError { return .failed(error.description) } catch
+    { return .failed("Could not read the file: \(error.localizedDescription)") }
   }
 }
 @MainActor @Observable final class SettingsDataFlow {
@@ -541,8 +545,8 @@ private final class SettingsDataControls: NativeSlot {
         guard let self else { return }
         _ = ctx.setting(\.presentationAnchor, self).confirm(
           "Reset appearance?",
-          message: "This will reset every appearance choice back to its default.",
-          accept: "Reset", destructive: true, action: flow.resetAppearance)
+          message: "This will reset every appearance choice back to its default.", accept: "Reset",
+          destructive: true, action: flow.resetAppearance)
       },
     ]
     content = ctx.group(

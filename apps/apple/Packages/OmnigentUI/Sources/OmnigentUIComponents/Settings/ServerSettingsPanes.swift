@@ -8,7 +8,6 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 struct MCPPane: SettingsPane {
   let services: [MCPServiceRow]
   let actions: ServerSettingsActions
@@ -96,8 +95,7 @@ struct MCPPane: SettingsPane {
   static func cleanedToken(_ typed: String) -> String { typed.trimmed }
   static func detail(_ service: MCPServiceRow, testResult: String?) -> String {
     if service.isConnected, let testResult { return testResult }
-    let status = service.isConnected ? "Connected" : "Not connected"
-    let count = service.tools.count
+    let (status, count) = (service.isConnected ? "Connected" : "Not connected", service.tools.count)
     let tools = count == 0 ? "" : " \u{00B7} \(count) \(count == 1 ? "tool" : "tools")"
     return service.detail.isEmpty ? status + tools : "\(service.detail) \u{00B7} \(status)\(tools)"
   }
@@ -231,10 +229,9 @@ struct SharingPane: SettingsPane {
           "Maximum public permission",
           detail:
             "The maximum access a public link can grant. Lowering this to Read also limits existing public Edit grants. Raising it does not upgrade Read grants."
-            + managedNote(sharing.publicLevelEditable),
-          id: "settings.sharing.public-permission", value: level,
-          choices: sharing.publicLevelChoices, editable: sharing.publicLevelEditable, in: ctx,
-          actions: actions, change: SharingChange.publicLevel))
+            + managedNote(sharing.publicLevelEditable), id: "settings.sharing.public-permission",
+          value: level, choices: sharing.publicLevelChoices, editable: sharing.publicLevelEditable,
+          in: ctx, actions: actions, change: SharingChange.publicLevel))
     }
     if let visibility = sharing.defaultPublic, !sharing.defaultPublicChoices.isEmpty {
       let blocked =
@@ -246,8 +243,8 @@ struct SharingPane: SettingsPane {
           "Share new sessions by default",
           detail: blocked
             ?? "New sessions start with public read access for anyone with the link who can sign in. Owners can revoke it in Share. Existing sessions are unchanged."
-            + managedNote(sharing.defaultPublicEditable),
-          id: "settings.sharing.default", value: visibility, choices: sharing.defaultPublicChoices,
+            + managedNote(sharing.defaultPublicEditable), id: "settings.sharing.default",
+          value: visibility, choices: sharing.defaultPublicChoices,
           editable: sharing.defaultPublicEditable && blocked == nil, in: ctx, actions: actions,
           change: SharingChange.defaultPublic))
     }
@@ -284,8 +281,8 @@ struct AdminGeneralPane: SettingsPane {
             "Nested agents start on", detail: description(destinations),
             id: "settings-nested-agent-destinations", value: destinations,
             choices: sharing.nestedAgentDestinationChoices,
-            editable: sharing.nestedAgentDestinationsEditable,
-            in: ctx, actions: input.value.actions, change: SharingChange.nestedAgentDestinations)
+            editable: sharing.nestedAgentDestinationsEditable, in: ctx,
+            actions: input.value.actions, change: SharingChange.nestedAgentDestinations)
         ])
     }
     let advisor = ObservedContent(

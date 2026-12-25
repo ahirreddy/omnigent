@@ -3,8 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use futures::StreamExt;
-use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use futures::channel::mpsc::{self, UnboundedSender};
 use omnigent_core::realtime::{AttemptId, SplitMix64};
 use omnigent_core::terminal as core;
 pub use omnigent_core::terminal::{
@@ -19,10 +18,11 @@ use crate::errors::{CoreError, error_kind_map};
 use crate::events::CoreEvent;
 use crate::host::WebSocketTransport;
 use crate::macros::{
-    debug_name, enum_from, export_impl, ffi_enums, ffi_records, map_vec, session_methods,
-    struct_from, u64_of,
+    enum_from, export_impl, ffi_enums, ffi_records, map_vec, session_methods, struct_from, u64_of,
 };
-use crate::runtime::{AttachMsg, Sessions, SocketIo, abort_opt, post, socket_callbacks};
+use crate::runtime::{
+    AttachMsg, Sessions, SocketIo, abort_opt, attach_driver, post, run_attach, socket_callbacks,
+};
 
 const TERMINAL_EVENTS: [&str; 4] = [
     "session.resource.created",
@@ -34,7 +34,6 @@ const TERMINAL_EVENTS: [&str; 4] = [
 pub(crate) type TerminalView = (Vec<core::TerminalRow>, HarnessTerminal);
 
 error_kind_map! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
     pub enum TerminalErrorKind => terminal_kind(&core::TerminalError) {
         NotConnected, InvalidIdentifier { .. }, InvalidRequest { .. }, Unauthorized { .. },
         Forbidden { .. }, NotFound { .. }, RunnerUnavailable { .. }, Rejected { .. },
@@ -81,36 +80,40 @@ ffi_enums! {
     }
 }
 
-struct_from!(core::TerminalResource => TerminalResource {
-    same: [id, session_id, terminal_name, session_key, running, environment, direct_attach_url],
-    pre(r): { is_agent_terminal: r.is_agent_terminal(), display_label: r.display_label() },
-});
-struct_from!(core::TerminalRow => TerminalRow {
-    same: [status], set(r): { terminal: r.resource.into() },
-});
-enum_from!(core::HarnessTerminal => HarnessTerminal {
-    unit: [NotTerminalFirst, StartingUp, Unavailable],
-    S::Ready { terminal } => Self::Ready { terminal: terminal.into() },
-});
-enum_from!(core::AttachFailure => TerminalAttachFailure {
-    unit: [WrongReplica],
-    S::AuthenticationRequired { detail } => Self::AuthenticationRequired { detail },
-    S::AccessDenied { detail, read_only } => Self::AccessDenied { detail, read_only },
-    S::ServerError { reason } => Self::ServerError { reason },
-    S::ReconnectBudgetExhausted { last, attempts } => Self::ReconnectBudgetExhausted { last: last.into(), attempts },
-    S::Unrecoverable(error) => Self::Unrecoverable { error: error.into() },
-});
-enum_from!(core::AttachState => TerminalAttachState {
-    unit: [Idle, Connecting, Stopped],
-    S::Attached { read_only } => Self::Attached { read_only },
-    S::Reconnecting { reason, failures, delay_ms } => Self::Reconnecting { reason: reason.into(), failures, delay_ms },
-    S::Closed { reason } => Self::Closed { reason },
-    S::Failed { error } => Self::Failed {
-        message: error.to_string(),
-        requires_sign_in: error.requires_sign_in(),
-        failure: error.into(),
-    },
-});
+struct_from! {
+    core::TerminalResource => TerminalResource {
+        same: [id, session_id, terminal_name, session_key, running, environment, direct_attach_url],
+        pre(r): { is_agent_terminal: r.is_agent_terminal(), display_label: r.display_label() },
+    };
+    core::TerminalRow => TerminalRow {
+        same: [status], set(r): { terminal: r.resource.into() },
+    };
+}
+enum_from! {
+    core::HarnessTerminal => HarnessTerminal {
+        unit: [NotTerminalFirst, StartingUp, Unavailable],
+        S::Ready { terminal } => Self::Ready { terminal: terminal.into() },
+    };
+    core::AttachFailure => TerminalAttachFailure {
+        unit: [WrongReplica],
+        S::AuthenticationRequired { detail } => Self::AuthenticationRequired { detail },
+        S::AccessDenied { detail, read_only } => Self::AccessDenied { detail, read_only },
+        S::ServerError { reason } => Self::ServerError { reason },
+        S::ReconnectBudgetExhausted { last, attempts } => Self::ReconnectBudgetExhausted { last: last.into(), attempts },
+        S::Unrecoverable(error) => Self::Unrecoverable { error: error.into() },
+    };
+    core::AttachState => TerminalAttachState {
+        unit: [Idle, Connecting, Stopped],
+        S::Attached { read_only } => Self::Attached { read_only },
+        S::Reconnecting { reason, failures, delay_ms } => Self::Reconnecting { reason: reason.into(), failures, delay_ms },
+        S::Closed { reason } => Self::Closed { reason },
+        S::Failed { error } => Self::Failed {
+            message: error.to_string(),
+            requires_sign_in: error.requires_sign_in(),
+            failure: error.into(),
+        },
+    };
+}
 
 #[uniffi::export(with_foreign)]
 pub trait TerminalAttachListener: Send + Sync {
@@ -136,19 +139,6 @@ struct AttachLoop {
 }
 
 impl AttachLoop {
-    async fn run(mut self, mut rx: UnboundedReceiver<TermMsg>) {
-        while let Some(msg) = rx.next().await {
-            match msg {
-                AttachMsg::Input(input) => self.handle(input),
-                AttachMsg::Shutdown => {
-                    self.handle(core::AttachInput::Stop);
-                    self.io.clear_timers();
-                    return;
-                }
-            }
-        }
-    }
-
     fn handle(&mut self, input: core::AttachInput) {
         match &input {
             core::AttachInput::Ended { attempt, .. } => self.io.ended(*attempt),
@@ -187,14 +177,12 @@ impl AttachLoop {
                     .listener
                     .on_notice(format!("a clipboard write was not UTF-8 text: {e}")),
             },
-            O::UnknownFrame { frame_type, .. } => {
-                self.listener
-                    .on_notice(format!("unknown terminal frame {frame_type:?}"));
-            }
-            O::FrameRejected { error } => {
-                self.listener
-                    .on_notice(format!("unreadable terminal frame: {error}"));
-            }
+            O::UnknownFrame { frame_type, .. } => self
+                .listener
+                .on_notice(format!("unknown terminal frame {frame_type:?}")),
+            O::FrameRejected { error } => self
+                .listener
+                .on_notice(format!("unreadable terminal frame: {error}")),
             O::InputDropped { len, reason } => self.listener.on_input_dropped(u64_of(len), reason),
         }
     }
@@ -234,33 +222,27 @@ impl AttachLoop {
     }
 }
 
-#[derive(uniffi::Object)]
-pub struct TerminalAttachDriver {
-    tx: UnboundedSender<TermMsg>,
-}
+attach_driver!(TerminalAttachDriver, TermMsg);
 
-debug_name!(TerminalAttachDriver);
-
-impl Drop for TerminalAttachDriver {
-    fn drop(&mut self) {
-        post(&self.tx, AttachMsg::Shutdown);
+impl TerminalAttachDriver {
+    fn send(&self, input: core::AttachInput) {
+        post(&self.tx, AttachMsg::Input(input));
     }
 }
 
-export_impl!(TerminalAttachDriver {
-    fn start() -> () => |this| post(&this.tx, AttachMsg::Input(core::AttachInput::Start));
-    fn stop() -> () => |this| post(&this.tx, AttachMsg::Input(core::AttachInput::Stop));
-    fn foreground() -> () => |this| post(&this.tx, AttachMsg::Input(core::AttachInput::Foreground));
-    fn send_input(bytes: Vec<u8>) -> () => |this|
-        post(&this.tx, AttachMsg::Input(core::AttachInput::Input { bytes }));
+export_impl! { TerminalAttachDriver {
+    fn start() -> () => |this| this.send(core::AttachInput::Start);
+    fn stop() -> () => |this| this.send(core::AttachInput::Stop);
+    fn foreground() -> () => |this| this.send(core::AttachInput::Foreground);
+    fn send_input(bytes: Vec<u8>) -> () => |this| this.send(core::AttachInput::Input { bytes });
     fn resize(cols: u16, rows: u16) -> Result<(), CoreError> => |this| {
         let size = core::GridSize::new(cols, rows).ok_or_else(|| {
             CoreError::invalid_state(format!("{cols}x{rows} is not a usable terminal size"))
         })?;
-        post(&this.tx, AttachMsg::Input(core::AttachInput::Resize { size }));
+        this.send(core::AttachInput::Resize { size });
         Ok(())
     };
-});
+} }
 
 session_methods! {
     fwd declared_terminal_names(session_id: String = r) -> Option<Vec<String>>;
@@ -300,7 +282,13 @@ session_methods! {
             transport: this.inner.sockets.clone(),
             listener, session_id, terminal_id, tx: tx.clone(),
         };
-        host.spawn(attach.run(rx));
+        host.spawn(run_attach(
+            rx,
+            attach,
+            || core::AttachInput::Stop,
+            AttachLoop::handle,
+            |a| a.io.clear_timers(),
+        ));
         Arc::new(TerminalAttachDriver { tx })
     };
 }
@@ -377,8 +365,7 @@ impl Engine {
         }
         let id = session_id.to_owned();
         self.spawn_msg(move |sessions| async move {
-            let res = sessions.list_terminals(&id).await;
-            Msg::TerminalsListed(id, res)
+            Msg::TerminalsListed(id.clone(), sessions.list_terminals(&id).await)
         });
     }
 

@@ -9,59 +9,22 @@ use super::{
 use crate::macros::{pub_enums, pub_structs};
 
 pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum StepState => "Where a task stands." {
-        Waiting => "Waits for the steps it depends on.",
-        Ready => "Can start.",
-        Running => "Started while the session works.",
-        Stopped => "Started, but the session stopped.",
-        NeedsInput => "Waits for the user.",
-        Done => "Done.",
-        Failed => "Failed.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum StepState { Waiting, Ready, Running, Stopped, NeedsInput, Done, Failed }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum NativeTaskStatus { Pending, InProgress, Completed }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum PausedLabel { Stopped, RunEnded }
 }
 
-impl StepState {
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct NativeTask { pub id: String, pub content: String, pub status: NativeTaskStatus, pub active_form: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct StepProgress { pub step: PlanStep, pub state: StepState, pub status: Option<JournalEntry>, pub started_at: Option<i64>, pub native: bool, pub active_form: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SessionTaskList { pub plan: Option<JournalEntry>, pub progress: Vec<StepProgress>, pub native: bool }
+}
+
+crate::macros::enum_table! {
+    impl StepState;
     /// The web's `STATE_LABELS`.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Waiting => "Not started",
-            Self::Ready => "Ready",
-            Self::Running => "Running",
-            Self::Stopped => "Stopped",
-            Self::NeedsInput => super::WAITING_FOR_YOU,
-            Self::Done => "Done",
-            Self::Failed => "Failed",
-        }
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct NativeTask => "An item of the agent's own task list, as its harness reports it." {
-        pub id: String => "The task's id (Claude's task ids), else `task-<n>` by its place in the list.",
-        pub content: String => "What it is.",
-        pub status: NativeTaskStatus => "Where it stands.",
-        pub active_form: Option<String> => "What the agent says it is doing while in progress.",
-    }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum NativeTaskStatus => "Where an item of the agent's own list stands." {
-        Pending => "Not started.",
-        InProgress => "In progress.",
-        Completed => "Completed.",
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct StepProgress => "One task and where it stands." {
-        pub step: PlanStep => "The step, or the agent's task as one.",
-        pub state: StepState => "Where it stands.",
-        pub status: Option<JournalEntry> => "Its newest status; `None` until it has one.",
-        pub started_at: Option<i64> => "When its current attempt started, in epoch seconds, if it wrote a start.",
-        pub native: bool => "An item of the agent's own list, which has no history.",
-        pub active_form: Option<String> => "What the agent says it is doing while an item of its own list is in progress.",
-    }
+    #[must_use] pub const fn label;
+    { Waiting => "Not started", Ready => "Ready", Running => "Running", Stopped => "Stopped", NeedsInput => "Waiting for you", Done => "Done", Failed => "Failed" }
 }
 
 fn attempt_start<'a>(statuses: &[&'a JournalEntry]) -> Option<&'a JournalEntry> {
@@ -326,14 +289,6 @@ pub fn native_task_progress(
         .collect()
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct SessionTaskList => "A session's tasks: its plan's steps when it has a plan, otherwise the agent's own list." {
-        pub plan: Option<JournalEntry> => "The plan the tasks come from; `None` for the agent's own list.",
-        pub progress: Vec<StepProgress> => "The tasks.",
-        pub native: bool => "The tasks are the agent's own list.",
-    }
-}
-
 /// The tasks to show (`sessionTaskList`).
 #[must_use]
 pub fn session_task_list(
@@ -358,22 +313,11 @@ pub fn session_task_list(
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum PausedLabel => "Why an idle list is not moving." {
-        Stopped => "The agent stopped with tasks left.",
-        RunEnded => "An automation run wrote the newest entry and ended.",
-    }
-}
-
-impl PausedLabel {
+crate::macros::enum_table! {
+    impl PausedLabel;
     /// What the list says.
-    #[must_use]
-    pub const fn text(self) -> &'static str {
-        match self {
-            Self::Stopped => "Stopped",
-            Self::RunEnded => "Run ended",
-        }
-    }
+    #[must_use] pub const fn text;
+    { Stopped => "Stopped", RunEnded => "Run ended" }
 }
 
 /// What an idle list says when it has tasks the agent could run and none waits for the user (`pausedLabel`); `None` while the session works.
@@ -448,14 +392,13 @@ pub fn task_preview_text(
     if !live_prompt && is_plan_complete(progress, revision) {
         return Some(finished);
     }
-    let order = [
+    for state in [
         StepState::NeedsInput,
         StepState::Running,
         StepState::Stopped,
         StepState::Ready,
         StepState::Waiting,
-    ];
-    for state in order {
+    ] {
         let Some(item) = progress.iter().find(|item| item.state == state) else {
             continue;
         };

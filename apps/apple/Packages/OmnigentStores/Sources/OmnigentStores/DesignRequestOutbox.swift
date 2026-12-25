@@ -179,35 +179,34 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
   private func drain(_ sessionID: String) {
     guard draining.insert(sessionID).inserted else { return }
     Task {
-      await sendWaiting(in: sessionID)
-      draining.remove(sessionID)
-    }
-  }
-  private func sendWaiting(in sessionID: String) async {
-    while let next = requests.first(where: { $0.sessionID == sessionID && $0.status == .waiting }) {
-      guard await wait(until: { !self.isRunning(sessionID) && self.owner() != nil }) else { return }
-      guard let index = requests.firstIndex(where: { $0.id == next.id && $0.status == .waiting }),
-        let signedIn = owner()
-      else { continue }
-      if let made = requests[index].owner, made != signedIn {
-        fail(next.id, Copy.accountChanged, canRetry: true)
-        continue
-      }
-      (requests[index].owner, requests[index].status) = (signedIn, .sending)
-      persisted(next.id)
-      switch await attempt(requests[index]) {
-      case .sent:
-        requests.removeAll { $0.id == next.id }
+      defer { draining.remove(sessionID) }
+      while let next = requests.first(where: { $0.sessionID == sessionID && $0.status == .waiting })
+      {
+        guard await wait(until: { !self.isRunning(sessionID) && self.owner() != nil })
+        else { return }
+        guard let index = requests.firstIndex(where: { $0.id == next.id && $0.status == .waiting }),
+          let signedIn = owner()
+        else { continue }
+        if let made = requests[index].owner, made != signedIn {
+          fail(next.id, Copy.accountChanged, canRetry: true)
+          continue
+        }
+        (requests[index].owner, requests[index].status) = (signedIn, .sending)
         persisted(next.id)
-        outcomes.removeValue(forKey: next.id)?(.sent)
-      case .failed(let error):
-        let failure = Self.failure(error)
-        fail(next.id, failure.message, canRetry: failure.canRetry)
-        continue
-      case .stalled: fail(next.id, Copy.stalled, canRetry: true)
+        switch await attempt(requests[index]) {
+        case .sent:
+          requests.removeAll { $0.id == next.id }
+          persisted(next.id)
+          outcomes.removeValue(forKey: next.id)?(.sent)
+        case .failed(let error):
+          let failure = Self.failure(error)
+          fail(next.id, failure.message, canRetry: failure.canRetry)
+          continue
+        case .stalled: fail(next.id, Copy.stalled, canRetry: true)
+        }
+        // Wait for this turn to start so the next request does not steer it.
+        _ = await wait(until: { self.isRunning(sessionID) }, atMost: timing.turnStart)
       }
-      // Wait for this turn to start so the next request does not steer it.
-      _ = await wait(until: { self.isRunning(sessionID) }, atMost: timing.turnStart)
     }
   }
   private func fail(_ id: UUID, _ message: String, canRetry: Bool) {
@@ -218,11 +217,6 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
     guard let index = requestIndex(id) else { return }
     (requests[index].status, requests[index].isSlow) = (status, false)
     persisted(id)
-  }
-  private func markSlow(_ id: UUID) {
-    if let index = requestIndex(id), requests[index].status == .sending {
-      requests[index].isSlow = true
-    }
   }
   private func wait(until condition: () -> Bool, atMost: Duration? = nil) async -> Bool {
     let clock = ContinuousClock()
@@ -243,17 +237,31 @@ nonisolated public enum DesignOutboxOutcome: Hashable, Sendable {
     return ("Couldn't send: \(error.message)", true)
   }
   func attempt(_ request: DesignOutboxRequest) async -> DesignOutboxAttempt {
-    let race = DesignOutboxAttemptRace()
     let (deliver, timing) = (deliver, timing)
+    final class Race {
+      var pending: CheckedContinuation<DesignOutboxAttempt, Never>?
+      var timers: [Task<Void, Never>] = []
+      var delivery: Task<Void, Never>?
+      init(_ continuation: CheckedContinuation<DesignOutboxAttempt, Never>) { pending = continuation }
+      func finish(_ result: DesignOutboxAttempt) {
+        guard let continuation = pending else { return }
+        pending = nil
+        for timer in timers { timer.cancel() }
+        if case .stalled = result { delivery?.cancel() }
+        continuation.resume(returning: result)
+      }
+    }
     return await withCheckedContinuation { continuation in
-      race.continuation = continuation
+      let race = Race(continuation)
       race.timers = [
         Task { [weak self] in
-          if await sleepIfNotCancelled(for: timing.slow) { self?.markSlow(request.id) }
+          if await sleepIfNotCancelled(for: timing.slow), let self,
+            let index = requestIndex(request.id), requests[index].status == .sending
+          {
+            requests[index].isSlow = true
+          }
         },
-        Task {
-          if await sleepIfNotCancelled(for: timing.stalled) { race.finish(.stalled) }
-        },
+        Task { if await sleepIfNotCancelled(for: timing.stalled) { race.finish(.stalled) } },
       ]
       race.delivery = Task {
         do {
@@ -299,18 +307,6 @@ enum DesignOutboxAttempt {
   case sent
   case failed(any Error)
   case stalled
-}
-private final class DesignOutboxAttemptRace {
-  var continuation: CheckedContinuation<DesignOutboxAttempt, Never>?
-  var timers: [Task<Void, Never>] = []
-  var delivery: Task<Void, Never>?
-  func finish(_ result: DesignOutboxAttempt) {
-    guard let continuation else { return }
-    self.continuation = nil
-    for timer in timers { timer.cancel() }
-    if case .stalled = result { delivery?.cancel() }
-    continuation.resume(returning: result)
-  }
 }
 /// Who a design request belongs to: its server and the account signed in when it was made.
 nonisolated public struct DesignOutboxOwner: Hashable, Sendable, Codable {
@@ -360,19 +356,19 @@ public final class DesignOutboxStorage {
   func save(_ request: DesignOutboxRequest, owner: DesignOutboxOwner, holder: DesignRequestOutbox) {
     var all = loaded()
     let savedAt = all[request.id]?.savedAt ?? request.madeAt
-    if all[request.id] == nil {
-      guard
-        io(
-          "A design request could not be saved",
-          {
-            try FileManager.default.createDirectory(
-              at: folder.appending(path: request.id.uuidString), withIntermediateDirectories: true)
-            for (index, file) in request.files.enumerated() {
-              try file.data.write(to: fileURL(request.id, index), options: .atomic)
-            }
-            return true
-          }) == true
-      else { return }
+    if all[request.id] == nil,
+      io(
+        "A design request could not be saved",
+        {
+          try FileManager.default.createDirectory(
+            at: folder.appending(path: request.id.uuidString), withIntermediateDirectories: true)
+          for (index, file) in request.files.enumerated() {
+            try file.data.write(to: fileURL(request.id, index), options: .atomic)
+          }
+          return ()
+        }) == nil
+    {
+      return
     }
     (all[request.id], holders[request.id]) = (
       DesignOutboxRecord(request, owner: owner, savedAt: savedAt), WeakHolder(holder)
@@ -747,7 +743,21 @@ struct DesignOutboxRecord: Codable, Hashable {
       await environmentRead.value
       return
     }
-    let read = Task { await readEnvironment() }
+    let read = Task {
+      defer { environmentRead = nil }
+      checkedConnection = nil
+      do {
+        environment = try await core.workspaceEnvironment(
+          sessionId: sessionID, environmentId: environmentID)
+        (environmentIsAbsent, lastError) = (environment?.root == nil, nil)
+      } catch {
+        let failure = coreError(error)
+        if case .Workspace(.unavailable, _, _) = failure {
+          (environment, environmentIsAbsent) = (nil, true)
+        }
+        lastError = failure
+      }
+    }
     environmentRead = read
     await read.value
   }
@@ -756,21 +766,6 @@ struct DesignOutboxRecord: Codable, Hashable {
     guard checkedConnection != reconnections else { return }
     await loadEnvironment()
     if lastError == nil, !environmentIsAbsent { checkedConnection = reconnections }
-  }
-  private func readEnvironment() async {
-    defer { environmentRead = nil }
-    checkedConnection = nil
-    do {
-      environment = try await core.workspaceEnvironment(
-        sessionId: sessionID, environmentId: environmentID)
-      (environmentIsAbsent, lastError) = (environment?.root == nil, nil)
-    } catch {
-      let failure = coreError(error)
-      if case .Workspace(.unavailable, _, _) = failure {
-        (environment, environmentIsAbsent) = (nil, true)
-      }
-      lastError = failure
-    }
   }
   /// Reads a chat image through the scope the session's server enforces.
   public func readChatImage(_ path: String) async throws(WorkspaceFailure) -> Data {

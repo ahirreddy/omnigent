@@ -6,13 +6,7 @@ use super::input::{MAX_DPR, MAX_VIEWPORT_EDGE, MIN_DPR, MIN_VIEWPORT_EDGE};
 use crate::macros::pub_structs;
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemotePlacement"))] pub struct Placement => "Where the video sits inside a local view, in the view's points." {
-        pub x: f64 => "Left edge.",
-        pub y: f64 => "Top edge.",
-        pub width: f64 => "Width.",
-        pub height: f64 => "Height.",
-        pub scale: f64 => "View points per viewport CSS px.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemotePlacement"))] pub struct Placement { pub x: f64, pub y: f64, pub width: f64, pub height: f64, pub scale: f64 }
 }
 
 /// Aspect-fits `viewport` into a `view_width` × `view_height` view, centred.
@@ -108,6 +102,7 @@ pub fn video_pixels(viewport: &Viewport, scale: f64) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{asserts, eqs};
 
     #[test]
     fn place_fit_and_match_view() {
@@ -117,39 +112,22 @@ mod tests {
             dpr: 1.0,
         };
         let p = place(&vp, 640.0, 600.0).unwrap();
-        assert!((p.scale - 0.5).abs() < 1e-9 && (p.y - 100.0).abs() < 1e-9);
-        assert_eq!(
-            (p.to_viewport(320.0, 300.0), p.to_viewport(320.0, 50.0)),
-            (Some((640.0, 400.0)), None)
-        );
-        assert_eq!(p.to_viewport_clamped(320.0, 50.0), (640.0, 0.0));
-        assert!(place(&vp, 0.0, 10.0).is_none());
-        assert_eq!(
-            fit_to_window(1440.4, 899.6, true),
-            Some(Viewport {
-                w: 1440,
-                h: 900,
-                dpr: 2.0
-            })
-        );
         let clamped = fit_to_window(100.0, 9000.0, false).unwrap();
-        assert_eq!((clamped.w, clamped.h), (200, 3840));
-        assert!(fit_to_window(f64::NAN, 1.0, false).is_none());
-        assert_eq!(video_pixels(&vp, 0.5), (640.0, 400.0));
-        assert_eq!(
-            match_view(393.0, 659.6, 3.0),
-            Some(Viewport {
-                w: 393,
-                h: 660,
-                dpr: 3.0
-            })
-        );
         let kb = match_view(852.0, 120.0, 3.0).unwrap();
-        assert_eq!((kb.w, kb.h), (852, 200));
-        assert!((match_view(1180.0, 820.0, 4.0).unwrap().dpr - 3.0).abs() < f64::EPSILON);
-        assert!((match_view(1180.0, 820.0, 0.5).unwrap().dpr - 1.0).abs() < f64::EPSILON);
-        assert!(
-            match_view(0.0, 820.0, 2.0).is_none() && match_view(390.0, 820.0, f64::NAN).is_none()
-        );
+        asserts! {
+            (p.scale - 0.5).abs() < 1e-9; (p.y - 100.0).abs() < 1e-9;
+            place(&vp, 0.0, 10.0).is_none(); fit_to_window(f64::NAN, 1.0, false).is_none();
+            (match_view(1180.0, 820.0, 4.0).unwrap().dpr - 3.0).abs() < f64::EPSILON;
+            (match_view(1180.0, 820.0, 0.5).unwrap().dpr - 1.0).abs() < f64::EPSILON;
+            match_view(0.0, 820.0, 2.0).is_none(); match_view(390.0, 820.0, f64::NAN).is_none();
+        }
+        eqs! {
+            (p.to_viewport(320.0, 300.0), p.to_viewport(320.0, 50.0)) => (Some((640.0, 400.0)), None);
+            p.to_viewport_clamped(320.0, 50.0) => (640.0, 0.0);
+            fit_to_window(1440.4, 899.6, true) => Some(Viewport { w: 1440, h: 900, dpr: 2.0 });
+            (clamped.w, clamped.h, kb.w, kb.h) => (200, 3840, 852, 200);
+            video_pixels(&vp, 0.5) => (640.0, 400.0);
+            match_view(393.0, 659.6, 3.0) => Some(Viewport { w: 393, h: 660, dpr: 3.0 });
+        }
     }
 }

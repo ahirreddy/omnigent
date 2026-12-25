@@ -8,15 +8,8 @@ use crate::config::session::{SessionConfiguration, canonical_harness};
 use crate::macros::{pub_enums, pub_structs};
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct Skill => "A skill discovered on the session's host (`GET /v1/skills`)." {
-        pub name: String => "The invocation name, for example `triage-issues`.",
-        pub description: String => "One line from the skill's frontmatter.",
-        pub display_name: Option<String> => "A human-facing label, when the skill has one.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SkillCatalog => "A session's skills, and the sources the host could not read." {
-        pub skills: Vec<Skill> => "User-invocable skills.",
-        pub warnings: Vec<String> => "Non-empty means `skills` is incomplete.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct Skill { pub name: String, pub description: String, pub display_name: Option<String> }
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SkillCatalog { pub skills: Vec<Skill>, pub warnings: Vec<String> }
 }
 
 impl SkillCatalog {
@@ -50,14 +43,14 @@ impl SkillCatalog {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[allow(clippy::struct_excessive_bools, reason = "independent server capability flags, mirrored one to one from /v1/info")] pub struct SlashOptions => "What the server offers beyond the session's configuration." {
-        pub server_clears: bool => "The server takes the `clear` control (`/v1/info.session_event_types` lists `clear`).",
-        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub smart_routing: bool => "`smart_routing_enabled`: sessions may turn Smart Routing (cost routing) on.",
-        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub routes_native_panes: bool => "A router can answer for a native Claude Code or Codex pane (`smart_routing_sources` reports the external or the built-in router; older servers imply both).",
-        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub claude_sdk_clears: bool => "`session_claude_sdk_clear`: a claude-sdk `/clear` continues in a new, empty session.",
-        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub rewinds: bool => "`session_rewind`: Claude sessions rewind to an earlier prompt (`POST .../rewind`).",
-        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub goal: bool => "The session has a Goal control (`goal_control`).",
-        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub workflows: bool => "The `workflows` feature: the workflow skills have their tools and routes.",
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] #[allow(clippy::struct_excessive_bools, reason = "independent server capability flags, mirrored one to one from /v1/info")] pub struct SlashOptions {
+        pub server_clears: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub smart_routing: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub routes_native_panes: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub claude_sdk_clears: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub rewinds: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub goal: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default = false))] pub workflows: bool,
     }
 }
 
@@ -119,31 +112,15 @@ pub fn offers_smart_routing(configuration: &SessionConfiguration, options: &Slas
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SlashCommand => "One entry of the `/` menu." {
-        pub name: String => "The name without its prefix.",
-        pub prefix: String => "The prefix typed before it: `/`, or `$` for Codex skills.",
-        pub description: String => "One line.",
-        pub is_skill: bool => "A skill rather than a built-in.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct SlashCommand { pub name: String, pub prefix: String, pub description: String, pub is_skill: bool }
 }
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SlashAction => "What sending a command does." {
-        SendText => "Send the text as an ordinary message: the native harness runs it.",
-        RunSkill { name: String => "The skill name.", arguments: String => "Everything after the name.", } => "Run a skill through the server (`slash_command` event).",
-        Compact => "Compact the context with the harness's compact control (`compact` event).",
-        SetModel { model: Option<String> => "The model." } => "Change the model; `None` resets to the default.",
-        SetEffort { effort: Option<String> => "The effort." } => "Change the reasoning effort; `None` resets to the model default.",
-        NewSession => "Start a blank session in the same project.",
-        Clear => "Run the harness's own `/clear`: the terminal moves to a fresh session the view follows.",
-        Rewind => "Open the rewind picker: the session's prompts, to continue from just before one.",
-        Goal => "Open the Goal sheet.",
-        SendGoal { message: String => "The message to send in place of the draft." } => "Send `message`, the canonical `/goal <objective>`, as an ordinary message.",
-        SideChat { question: String => "Everything after `/side`; may be empty." } => "Fork a side chat and open it with `question` as its draft.",
-        Context => "Show the context window usage ([`context_report`]).",
-        Mcp => "Show the session's MCP servers ([`mcp_report`]).",
-        Permissions => "Open the approval-mode picker.",
-        Show { text: String => "The text." } => "Show `text` to the user and send nothing (help, usage, a refusal).",
+    #[derive(Debug, Clone, PartialEq, Eq)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum SlashAction {
+        SendText, RunSkill { name: String, arguments: String }, Compact,
+        SetModel { model: Option<String> }, SetEffort { effort: Option<String> },
+        NewSession, Clear, Rewind, Goal, SendGoal { message: String },
+        SideChat { question: String }, Context, Mcp, Permissions, Show { text: String },
     }
 }
 
@@ -417,11 +394,7 @@ fn effort_action(arguments: &str, configuration: &SessionConfiguration) -> Slash
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] pub struct ContextUsage => "How full the context window is, as `/context` shows it." {
-        pub tokens_used: Option<u64> => "Tokens in context, once a turn reported them.",
-        pub context_window: Option<u64> => "The model's context window, when known.",
-        pub items: u64 => "Transcript items in the conversation.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] pub struct ContextUsage { pub tokens_used: Option<u64>, pub context_window: Option<u64>, pub items: u64 }
 }
 
 const CONTEXT_BAR_WIDTH: u64 = 20;

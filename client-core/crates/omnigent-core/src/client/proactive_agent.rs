@@ -4,10 +4,10 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use super::json::{as_object, opt_bool_or, opt_objects, opt_str, opt_str_non_empty, req_str};
+use super::json::Obj;
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::pub_structs;
 
 const SETTINGS_PATH: &str = "/v1/proactive-agent/settings";
 const PROMPT_PATH: &str = "/v1/proactive-agent/prompt";
@@ -16,10 +16,9 @@ const RUNS_PATH: &str = "/v1/proactive-agent/runs";
 /// The advisor's name wherever it shows.
 pub const ADVISOR_NAME: &str = "Omni Advisor";
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "AdvisorScopeRecord"))] pub enum AdvisorScope => "Whose switch a change flips." {
-        Me => "The caller's own (`…/settings/me`); any user may change it.",
-        Workspace => "Everyone's (`…/settings/workspace`); admins, or a single-user owner.",
+client_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "AdvisorScopeRecord"))] pub enum AdvisorScope => "Whose advisor switch a change flips." {
+        Me, Workspace,
     }
 }
 
@@ -33,30 +32,23 @@ impl AdvisorScope {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[allow(clippy::struct_excessive_bools, reason = "the server's settings, mirrored one to one")] pub struct AdvisorSettings => "Whether the advisor runs for the caller, and who may change that." {
-        pub workspace_enabled: bool => "The workspace lets it run.",
-        pub user_enabled: bool => "The caller has it on.",
-        pub enabled: bool => "It runs for the caller: both of the above.",
-        pub can_manage_workspace: bool => "The caller may change the workspace switch.",
-        pub agent_id: Option<String> => "The agent whose Inbox items are the advisor's.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct AdvisorSettings => "Whether the advisor runs for the caller and who may change it." {
+        pub workspace_enabled: bool, pub user_enabled: bool, pub enabled: bool,
+        pub can_manage_workspace: bool, pub agent_id: Option<String>,
     }
 }
 
 impl AdvisorSettings {
     /// Decodes a settings answer.
-    /// # Errors
-    /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
-        let object = as_object(value, SETTINGS_PATH)?;
-        let workspace_enabled = opt_bool_or(object, "workspace_enabled", true)?;
-        let user_enabled = opt_bool_or(object, "user_enabled", true)?;
-        Ok(Self {
-            workspace_enabled,
-            user_enabled,
-            enabled: opt_bool_or(object, "enabled", workspace_enabled && user_enabled)?,
-            can_manage_workspace: opt_bool_or(object, "can_manage_workspace", true)?,
-            agent_id: opt_str_non_empty(object, "agent_id")?,
-        })
+        let obj = Obj::of(value, SETTINGS_PATH)?;
+        let workspace_enabled = obj.bool_or("workspace_enabled", true)?;
+        let user_enabled = obj.bool_or("user_enabled", true)?;
+        decode_obj! { obj => Self {
+            = workspace_enabled, = user_enabled,
+            enabled: bool_or("enabled", workspace_enabled && user_enabled),
+            can_manage_workspace: bool_or("can_manage_workspace", true), agent_id: non_empty,
+        }}
     }
 
     /// The caller's switch reads on only while the workspace lets it run, as on the web.
@@ -73,74 +65,40 @@ impl AdvisorSettings {
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "AdvisorPromptRecord"))] pub struct AdvisorPrompt => "The advisor's instructions for every user (admins)." {
-        pub prompt: String => "The prompt in use: the override, else the built-in one.",
-        pub default_prompt: String => "The built-in prompt.",
-        pub overridden: bool => "An admin replaced the built-in prompt.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "AdvisorPromptRecord"))] pub struct AdvisorPrompt => "Advisor instructions for every user." {
+        pub prompt: String, pub default_prompt: String, pub overridden: bool,
     }
 }
 
 impl AdvisorPrompt {
     /// Decodes a prompt answer.
-    /// # Errors
-    /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
-        let object = as_object(value, PROMPT_PATH)?;
-        Ok(Self {
-            prompt: req_str(object, "prompt")?,
-            default_prompt: opt_str(object, "default_prompt")?.unwrap_or_default(),
-            overridden: opt_bool_or(object, "overridden", false)?,
-        })
+        let obj = Obj::of(value, PROMPT_PATH)?;
+        decode_obj! { obj => Self { prompt: req_str, default_prompt: str_or, overridden: bool } }
     }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct AdvisorRunStarted => "A run Run now started." {
-        pub user_id: String => "For whom.",
-        pub task_id: String => "Their advisor task.",
-        pub run_id: Option<String> => "The run, when the scheduler reported it.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct AdvisorRunStarted => "A run started by Run now." {
+        pub user_id: String, pub task_id: String, pub run_id: Option<String>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct AdvisorRunSkipped => "A user Run now started nothing for, and why (`no_task`, `turned_off`, `already_running`, `unavailable`, or a newer reason as sent)." {
-        pub user_id: String => "For whom.",
-        pub reason: String => "The server's reason code.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct AdvisorRunSkipped => "A user skipped by Run now." {
+        pub user_id: String, pub reason: String,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct AdvisorRuns => "What Run now did." {
-        pub started: Vec<AdvisorRunStarted> => "Runs started.",
-        pub skipped: Vec<AdvisorRunSkipped> => "Users skipped.",
-        pub truncated: bool => "`*` matched more tasks than one request starts.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] pub struct AdvisorRuns => "Outcome of Run now." {
+        pub started: Vec<AdvisorRunStarted>, pub skipped: Vec<AdvisorRunSkipped>, pub truncated: bool,
     }
 }
 
 impl AdvisorRuns {
     /// Decodes a Run now answer.
-    /// # Errors
-    /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
-        let object = as_object(value, RUNS_PATH)?;
-        let started = opt_objects(object, "started")?
-            .into_iter()
-            .map(|row| {
-                Ok(AdvisorRunStarted {
-                    user_id: req_str(row, "user_id")?,
-                    task_id: req_str(row, "task_id")?,
-                    run_id: opt_str(row, "run_id")?,
-                })
-            })
-            .collect::<Result<_, String>>()?;
-        let skipped = opt_objects(object, "skipped")?
-            .into_iter()
-            .map(|row| {
-                Ok(AdvisorRunSkipped {
-                    user_id: req_str(row, "user_id")?,
-                    reason: req_str(row, "reason")?,
-                })
-            })
-            .collect::<Result<_, String>>()?;
-        Ok(Self {
-            started,
-            skipped,
-            truncated: opt_bool_or(object, "truncated", false)?,
-        })
+        let obj = Obj::of(value, RUNS_PATH)?;
+        decode_obj! { obj => Self {
+            started: map_objs("started", |r| decode_obj! { r => AdvisorRunStarted { user_id: req_str, task_id: req_str, run_id: str } }),
+            skipped: map_objs("skipped", |r| decode_obj! { r => AdvisorRunSkipped { user_id: req_str, reason: req_str } }),
+            truncated: bool,
+        }}
     }
 
     /// The web's result line: "Started 2 runs.
@@ -191,16 +149,12 @@ pub fn parse_run_users(text: &str) -> Vec<String> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The caller's advisor settings (`GET /v1/proactive-agent/settings`).
-    /// # Errors
-    /// The read errors (`404` where the server doesn't offer it); [`SessionError::MalformedResponse`].
     pub async fn advisor_settings(&self) -> Result<AdvisorSettings, SessionError> {
         self.get_decoded(SETTINGS_PATH, &[], AdvisorSettings::from_value)
             .await
     }
 
     /// Turns the advisor on or off for the caller or, for an admin, the workspace.
-    /// # Errors
-    /// `Forbidden` (403) when the caller may not change the workspace; the write errors; `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn set_advisor_enabled(
         &self,
         scope: AdvisorScope,
@@ -216,16 +170,12 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// The advisor's prompt (admins; `GET /v1/proactive-agent/prompt`).
-    /// # Errors
-    /// `Forbidden` for a non-admin; the read errors; [`SessionError::MalformedResponse`].
     pub async fn advisor_prompt(&self) -> Result<AdvisorPrompt, SessionError> {
         self.get_decoded(PROMPT_PATH, &[], AdvisorPrompt::from_value)
             .await
     }
 
     /// Replaces the advisor's prompt for every user; `None` or blank restores the built-in one.
-    /// # Errors
-    /// `Rejected` (400) for a prompt over the server's limit; `Forbidden` for a non-admin; the write errors; `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn save_advisor_prompt(
         &self,
         prompt: Option<&str>,
@@ -241,8 +191,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Starts advisor runs now for `users` (see [`parse_run_users`]; `["*"]` is everyone).
-    /// # Errors
-    /// `Rejected` (400) for an empty list, too many users or `*` among others; `Forbidden` for a non-admin; the write errors; `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn run_advisor(&self, users: &[String]) -> Result<AdvisorRuns, SessionError> {
         self.write_acked(
             "POST",

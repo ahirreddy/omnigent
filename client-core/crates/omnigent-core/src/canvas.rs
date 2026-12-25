@@ -16,10 +16,7 @@ const CELL_WIDTH: i64 = GRID_STEP * 10;
 const CELL_HEIGHT: i64 = GRID_STEP * 5;
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CanvasPosition => "A card's top-left corner on its board." {
-        pub x: i64 => "Points from the board's origin.",
-        pub y: i64 => "Points from the board's origin.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CanvasPosition { pub x: i64, pub y: i64 }
 }
 
 impl CanvasPosition {

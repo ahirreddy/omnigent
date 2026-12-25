@@ -17,8 +17,8 @@ use crate::sessions::{
     ProjectSortMode, ProjectSummary, SessionChange, SessionListChange, SessionSummary,
 };
 use crate::test_support::{
-    Harness, LOCAL_SERVER, connected, envelope_response, json, list_json, offline_failure, resets,
-    row_json,
+    Harness, LOCAL_SERVER, asserts, call, chk, connected, envelope_response, eqs, events_of,
+    has_event, json, list_json, offline_failure, resets, row_json,
 };
 
 const FIRST: &str = "1a96db016a85409ab884278d2ab31dfc";
@@ -34,16 +34,7 @@ fn alpha() -> ProjectSummary {
 }
 
 fn paging(events: &[CoreEvent]) -> Vec<(bool, bool)> {
-    events
-        .iter()
-        .filter_map(|e| match e {
-            CoreEvent::SessionListPagingChanged {
-                has_more,
-                is_loading,
-            } => Some((*has_more, *is_loading)),
-            _ => None,
-        })
-        .collect()
+    events_of! { events, CoreEvent::SessionListPagingChanged { has_more, is_loading } => (*has_more, *is_loading) }
 }
 
 fn project_server() -> Harness {
@@ -70,22 +61,13 @@ fn list_paging_archived_toggle_and_pins() {
     h.core.load_more_sessions();
     h.pump();
     let err_ev = h.events.take();
-    assert_eq!(paging(&err_ev), [(true, true), (true, false)]);
-    assert!(err_ev.iter().any(|e| matches!(
-        e,
-        CoreEvent::Error {
-            scope: ErrorScope::SessionList,
-            ..
-        }
-    )));
+    eqs! { paging(&err_ev) => [(true, true), (true, false)]; }
+    assert!(has_event! { err_ev, CoreEvent::Error { scope: ErrorScope::SessionList, .. } });
 
     h.http.ok("/v1/sessions", &second);
     h.core.load_more_sessions();
     h.pump();
-    assert_eq!(
-        (paging(&h.events.take()), h.last_query("after").as_deref()),
-        (vec![(true, true), (false, false)], rows[1]["id"].as_str())
-    );
+    eqs! { (paging(&h.events.take()), h.last_query("after").as_deref()) => (vec![(true, true), (false, false)], rows[1]["id"].as_str()); }
 
     h.http.ok("/v1/sessions", &first);
     h.core.set_sidebar_shows_archived(true);
@@ -113,10 +95,7 @@ fn list_paging_archived_toggle_and_pins() {
     ph.events.take();
     gate.send(()).unwrap();
     ph.pump();
-    assert_eq!(
-        resets(&ph.events.take()).pop(),
-        Some(vec!["a".into(), "b".into(), "old".into()])
-    );
+    eqs! { resets(&ph.events.take()).pop() => Some(vec!["a".into(), "b".into(), "old".into()]); }
 }
 
 #[test]
@@ -132,18 +111,10 @@ fn projects_folders_coalesced_watch_and_sidebar_snapshot() {
     projects.send(()).unwrap();
     h.pump();
     let ev = h.events.take();
-    assert!(ev.contains(&CoreEvent::ProjectsLoaded {
-        projects: vec![alpha()],
-        sort_mode: ProjectSortMode::Manual
-    }));
-    assert!(ev.contains(&CoreEvent::ProjectFoldersChanged {
-        folders: vec![ProjectFolderPaging {
-            folder_id: "p1".into(),
-            is_loaded: true,
-            has_more_after: false,
-            is_loading: false,
-        }]
-    }));
+    asserts! {
+        ev.contains(&CoreEvent::ProjectsLoaded { projects: vec![alpha()], sort_mode: ProjectSortMode::Manual });
+        ev.contains(&CoreEvent::ProjectFoldersChanged { folders: vec![ProjectFolderPaging { folder_id: "p1".into(), is_loaded: true, has_more_after: false, is_loading: false }] });
+    }
     page.send(()).unwrap();
     h.pump();
     assert_eq!(
@@ -158,9 +129,8 @@ fn projects_folders_coalesced_watch_and_sidebar_snapshot() {
         .map(|f| {
             f["session_ids"]
                 .as_array()
-                .cloned()
-                .unwrap_or_default()
                 .into_iter()
+                .flatten()
                 .filter_map(|v| v.as_str().map(str::to_owned))
                 .collect::<Vec<_>>()
         })
@@ -168,10 +138,7 @@ fn projects_folders_coalesced_watch_and_sidebar_snapshot() {
         .collect();
     let mut ids = named[0].clone();
     ids.sort();
-    assert_eq!(
-        (named.len(), ids.as_slice()),
-        (1, &["a".to_owned(), "f1".to_owned()][..])
-    );
+    eqs! { (named.len(), ids.as_slice()) => (1, &["a".to_owned(), "f1".to_owned()][..]); }
 
     let mut h2 = project_server();
     h2.http.route_query(
@@ -192,13 +159,7 @@ fn projects_folders_coalesced_watch_and_sidebar_snapshot() {
     );
     h2.core.load_project_folder(alpha(), true);
     h2.pump();
-    assert_eq!(
-        (
-            h2.last_query("after").as_deref(),
-            h2.last_query("limit").as_deref()
-        ),
-        (Some("f1"), Some("100"))
-    );
+    eqs! { (h2.last_query("after").as_deref(), h2.last_query("limit").as_deref()) => (Some("f1"), Some("100")); }
 
     let mut snap = project_server();
     snap.http.ok(
@@ -224,17 +185,10 @@ fn projects_folders_coalesced_watch_and_sidebar_snapshot() {
     );
     snap.connect_to(LOCAL_SERVER).unwrap();
     snap.pump();
-    assert_eq!(
-        (
-            snap.http.count("/v1/sidebar"),
-            snap.http.count("/v1/sessions")
-        ),
-        (1, 0)
-    );
-    assert_eq!(
-        resets(&snap.events.take()).pop(),
-        Some(vec!["a".into(), "pin".into(), "f1".into()])
-    );
+    eqs! {
+        (snap.http.count("/v1/sidebar"), snap.http.count("/v1/sessions")) => (1, 0);
+        resets(&snap.events.take()).pop() => Some(vec!["a".into(), "pin".into(), "f1".into()]);
+    }
 }
 
 #[test]
@@ -242,15 +196,7 @@ fn optimistic_edits_rollback_delete_leave_and_offline_refusal() {
     let mut h = connected();
     let patch_path = format!("/v1/sessions/{FIRST}");
     let first_upsert = |events: &[CoreEvent]| -> SessionSummary {
-        events
-            .iter()
-            .find_map(|e| match e {
-                CoreEvent::SessionListChanged {
-                    change: SessionListChange::Upsert { sessions },
-                } => Some(sessions[0].clone()),
-                _ => None,
-            })
-            .unwrap()
+        events_of! { events, CoreEvent::SessionListChanged { change: SessionListChange::Upsert { sessions } } => sessions[0].clone() }.remove(0)
     };
 
     h.http.route_method("PATCH", &patch_path, json(200, &format!(r#"{{"id":"{FIRST}","status":"idle","created_at":1,"permission_level":4,"owner":"local","title":"New"}}"#)));
@@ -292,13 +238,7 @@ fn optimistic_edits_rollback_delete_leave_and_offline_refusal() {
     assert_eq!(first_upsert(&h.events.take()).title, "Bad");
     gate.send(()).unwrap();
     h.pump();
-    assert!(matches!(
-        pending.borrow_mut().take().unwrap().unwrap_err(),
-        CoreError::Session {
-            kind: SessionErrorKind::ReadOnly,
-            ..
-        }
-    ));
+    chk! { pending.borrow_mut().take().unwrap().unwrap_err() => CoreError::Session { kind: SessionErrorKind::ReadOnly, .. }; }
     assert_eq!(first_upsert(&h.events.take()).title, "New");
 
     h.http
@@ -309,7 +249,9 @@ fn optimistic_edits_rollback_delete_leave_and_offline_refusal() {
         let c = h.core.clone();
         async move { c.delete_session(FIRST.into()).await }
     });
-    assert!(h.events.take().iter().any(|e| matches!(e, CoreEvent::SessionListChanged { change: SessionListChange::Remove { ids } } if ids == &[FIRST])));
+    assert!(
+        has_event! { h.events.take(), CoreEvent::SessionListChanged { change: SessionListChange::Remove { ids } } if ids == &[FIRST] }
+    );
     gate.send(()).unwrap();
     h.pump();
     assert!(
@@ -321,10 +263,7 @@ fn optimistic_edits_rollback_delete_leave_and_offline_refusal() {
         &format!("/v1/sessions/{SECOND}/permissions/local"),
         json(204, ""),
     );
-    assert!(
-        h.call(|c| async move { c.leave_session(SECOND.into()).await })
-            .is_ok()
-    );
+    assert!(call! { h, c => c.leave_session(SECOND.into()).await }.is_ok());
 
     let (_, sink, _) = h.sockets.last();
     sink.opened();
@@ -333,15 +272,8 @@ fn optimistic_edits_rollback_delete_leave_and_offline_refusal() {
         failure: offline_failure(),
     });
     h.pump();
-    assert!(matches!(
-        h.call(|c| async move {
-            c.edit_session(FIRST.into(), SessionChange::Title { title: "X".into() })
-                .await
-        })
-        .unwrap_err(),
-        CoreError::Session {
-            kind: SessionErrorKind::Offline,
-            ..
-        }
-    ));
+    chk! {
+        call! { h, c => c.edit_session(FIRST.into(), SessionChange::Title { title: "X".into() }).await }.unwrap_err()
+            => CoreError::Session { kind: SessionErrorKind::Offline, .. };
+    }
 }

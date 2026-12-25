@@ -9,8 +9,7 @@ public struct TerminalGridSize: Hashable, Sendable, CustomStringConvertible {
   /// A grid size. Both dimensions must be at least 1.
   public init?(columns: Int, rows: Int) {
     guard columns > 0, rows > 0 else { return nil }
-    self.columns = columns
-    self.rows = rows
+    (self.columns, self.rows) = (columns, rows)
   }
   /// A readable description.
   public var description: String { "\(columns)x\(rows)" }
@@ -34,9 +33,9 @@ public struct TerminalFailure: Hashable, Sendable, Error, CustomStringConvertibl
   public let readOnlyMayWork: Bool
   /// A failure.
   public init(message: String, requiresSignIn: Bool = false, readOnlyMayWork: Bool = false) {
-    self.message = message
-    self.requiresSignIn = requiresSignIn
-    self.readOnlyMayWork = readOnlyMayWork
+    (self.message, self.requiresSignIn, self.readOnlyMayWork) = (
+      message, requiresSignIn, readOnlyMayWork
+    )
   }
   /// A readable description.
   public var description: String { message }
@@ -44,16 +43,14 @@ public struct TerminalFailure: Hashable, Sendable, Error, CustomStringConvertibl
 
 /// The attach state the terminal view shows. Mirrors the core's `AttachState`.
 public enum TerminalConnectionState: Hashable, Sendable {
-  case idle
-  case connecting
+  case idle, connecting
   case attached(readOnly: Bool)
   case reconnecting(failures: Int, retryInMilliseconds: Int, reason: String)
   case closed(TerminalCloseReason)
   case failed(TerminalFailure)
   /// Whether keystrokes reach the terminal in this state.
   public var acceptsInput: Bool {
-    if case .attached(let readOnly) = self { return !readOnly }
-    return false
+    if case .attached(let readOnly) = self { !readOnly } else { false }
   }
 }
 
@@ -122,20 +119,13 @@ public final class EchoTerminalConnection: TerminalConnection {
   private let banner: String
   private var line: [UInt8] = []
   private var escape = EscapeState.none
-  private enum EscapeState {
-    case none
-    case escape
-    case csi
-    case ss3
-  }
+  private enum EscapeState { case none, escape, csi, ss3 }
   /// An echo shell. `readOnly` makes it behave like a viewer attach: input is dropped.
   public init(
     prompt: String = "omnigent:~$ ",
     banner: String = "Omnigent echo shell. Type help for commands.", readOnly: Bool = false
   ) {
-    self.prompt = prompt
-    self.banner = banner
-    self.readOnly = readOnly
+    (self.prompt, self.banner, self.readOnly) = (prompt, banner, readOnly)
     (output, outputContinuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
     (states, stateContinuation) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
     stateContinuation.yield(.idle)
@@ -312,8 +302,7 @@ public final class ReplayTerminalConnection: TerminalConnection {
   public func resize(_ size: TerminalGridSize) { if sizes.last != size { sizes.append(size) } }
   private struct Recorded: Decodable {
     let direction: String
-    let kind: String?
-    let base64: String?
+    let kind, base64: String?
   }
 }
 
@@ -335,35 +324,29 @@ public enum TerminalDemoContent {
   }
   /// A full-screen harness-style TUI.
   public static func harnessTUI(columns: Int = 80, rows: Int = 24) -> String {
-    let inner = max(40, min(columns, 120)) - 2
-    let rows = max(rows, 0)
-    let rule = String(repeating: "─", count: inner)
-    let accent = "\(esc)[38;2;204;120;92m"
-    let green = "\(esc)[38;2;80;200;120m"
-    let dim = "\(esc)[38;2;110;110;110m"
-    let rst = "\(esc)[0m"
+    let (inner, rows) = (max(40, min(columns, 120)) - 2, max(rows, 0))
+    let (rule, gap) = (String(repeating: "─", count: inner), String(repeating: " ", count: inner - 3))
+    let (accent, green, dim, rst) = (
+      "\(esc)[38;2;204;120;92m", "\(esc)[38;2;80;200;120m", "\(esc)[38;2;110;110;110m", "\(esc)[0m"
+    )
     func box(_ text: String, _ count: Int) -> String {
-      let pad = String(repeating: " ", count: max(0, inner - count))
-      return "\(accent)│\(rst)\(text)\(pad)\(accent)│\(rst)\r\n"
+      "\(accent)│\(rst)\(text)\(String(repeating: " ", count: max(0, inner - count)))\(accent)│\(rst)\r\n"
     }
-    let title = " ✻ Harness TUI demo (synthesized fixture)"
-    let cwd = "   cwd: ~/src/omnigent  model: example-model"
-    let gap = String(repeating: " ", count: inner - 3)
+    let (title, cwd) = (
+      " ✻ Harness TUI demo (synthesized fixture)", "   cwd: ~/src/omnigent  model: example-model"
+    )
     return [
       "\(esc)[?1049h\(esc)[?25l\(esc)[?1000h\(esc)[?1006h\(esc)[?2004h\(esc)[>1u\(esc)[H\(esc)[2J",
       "\(accent)╭\(rule)╮\(rst)\r\n", box("\(esc)[1;38;2;204;120;92m\(title)\(rst)", title.count),
       box("\(esc)[2m\(cwd)\(rst)", cwd.count), "\(accent)╰\(rule)╯\(rst)\r\n\r\n",
       "\(esc)[38;2;120;180;255m>\(rst) Refactor the attach reconnect policy\r\n\r\n",
       "\(green)●\(rst) I'll read the state machine first.\r\n\r\n",
-      "\(green)●\(rst) \(esc)[1mRead\(rst)(terminal/attach.rs)\r\n",
-      "  ⎿  Read \(esc)[1m412\(rst) lines\r\n\r\n",
+      "\(green)●\(rst) \(esc)[1mRead\(rst)(terminal/attach.rs)\r\n  ⎿  Read \(esc)[1m412\(rst) lines\r\n\r\n",
       "\(green)●\(rst) \(esc)[1mUpdate\(rst)(terminal/attach.rs)\r\n",
       "  ⎿  \(esc)[48;2;64;24;24m\(esc)[38;2;255;160;160m-   max_reconnects: 10,\(rst)\r\n",
       "     \(esc)[48;2;20;56;32m\(esc)[38;2;160;255;180m+   max_reconnects: 15,\(rst)\r\n\r\n",
-      "\(esc)[\(rows - 4);1H\(dim)╭\(rule)╮\(rst)\r\n",
-      "\(dim)│\(rst) > \(gap)\(dim)│\(rst)\r\n\(dim)╰\(rule)╯\(rst)\r\n",
-      "\(esc)[2m  ? for shortcuts · esc to interrupt · mouse and paste enabled\(rst)",
-      "\(esc)[\(rows - 3);5H\(esc)[?25h",
+      "\(esc)[\(rows - 4);1H\(dim)╭\(rule)╮\(rst)\r\n\(dim)│\(rst) > \(gap)\(dim)│\(rst)\r\n\(dim)╰\(rule)╯\(rst)\r\n",
+      "\(esc)[2m  ? for shortcuts · esc to interrupt · mouse and paste enabled\(rst)\(esc)[\(rows - 3);5H\(esc)[?25h",
     ].joined()
   }
   /// Leaves ``harnessTUI(columns:rows:)``'s modes and screen.

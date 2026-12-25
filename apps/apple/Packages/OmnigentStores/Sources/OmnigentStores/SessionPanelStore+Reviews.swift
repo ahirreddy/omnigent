@@ -63,7 +63,11 @@ extension SessionPanelStore {
       return
     }
     reconcileWrite(token, url: url) {
-      writeHolds.reconcile($0, token: $1, with: page, account: detail.value?.selectedAccount)
+      if case .publication(let owner, let change) = $0 {
+        owner == detail.value?.selectedAccount && change.confirmed(by: page)
+      } else {
+        false
+      }
     }
     setIfChanged(
       on: self, \.reviewThreads, to: .loaded(Self.reconcile(page, previous: reviewThreads.value)))
@@ -185,7 +189,28 @@ extension SessionPanelStore {
         message: "The pull request changed. Reselect the lines before posting.")
       return false
     }
-    if newReviewThread?.destination == .agent { return await startLocalComment() }
+    if newReviewThread?.destination == .agent {
+      guard let url = openPullRequest, let draft = newReviewThread else { return false }
+      guard offersLocalComments else {
+        editError = .InvalidState(
+          message: "Agent comments require a newer server. Your draft is saved.")
+        return false
+      }
+      let revision = reviewRevision
+      guard let head = revision.head, let base = revision.base else { return false }
+      let anchor = ReviewCommentAnchor(
+        prUrl: url, side: draft.side, line: draft.end,
+        startLine: draft.start == draft.end ? nil : draft.start, headSha: head, baseSha: base)
+      let comment = await edit(.reviewComment) {
+        try await $0.addReviewComment(
+          sessionId: $1, path: draft.path, body: draft.body, anchor: anchor)
+      }
+      await loadLocalComments()
+      guard let comment else { return false }
+      if newReviewThread == draft { newReviewThread = nil }
+      attachReviewComment?(comment)
+      return true
+    }
     guard canPublishReviewComment, let url = openPullRequest, let draft = newReviewThread,
       let pullRequest = detail.value?.pullRequest, let head = pullRequest.headSha,
       let base = pullRequest.baseSha,
@@ -257,7 +282,6 @@ extension SessionPanelStore {
       ($0.element.createdAt ?? "", $0.offset) < ($1.element.createdAt ?? "", $1.offset)
     }.map(\.element)
   }
-  private struct Receipt { let review: String? }
   /// Whether this host offers the viewer's pending-review read.
   public var offersPendingReview: Bool {
     usesHostPullRequests && servesPullRequestMethod("GetPendingReview")
@@ -294,22 +318,18 @@ extension SessionPanelStore {
     }
     guard let page else { return }
     reconcileWrite(token, url: url) {
-      writeHolds.reconcile($0, token: $1, with: page, account: detail.value?.selectedAccount)
+      $0.confirmed(by: page, account: detail.value?.selectedAccount)
     }
   }
   private func changeReview(
     _ change: PendingReviewChange, evidence: PullRequestWriteEvidence, scope: String
-  ) async -> Receipt? {
+  ) async -> String?? {
     guard let url = openPullRequest else { return nil }
-    let receipt = await guardedEdit(
+    let receipt: String?? = await guardedEdit(
       .reviewComment, evidence: evidence,
       staleMessage: "The review account changed. Refresh the pull request.",
       while: scope == reviewScope
-    ) {
-      Receipt(
-        review: try await $0.changePendingPullRequestReview(
-          sessionId: $1, prUrl: url, change: change))
-    }
+    ) { try await $0.changePendingPullRequestReview(sessionId: $1, prUrl: url, change: change) }
     guard scope == reviewScope else { return nil }
     await refreshPendingReview()
     return receipt
@@ -319,10 +339,11 @@ extension SessionPanelStore {
     guard let scope = reviewScope, let page = pendingReview.value, page.review == nil,
       activePullRequest?.headSha == page.headSha, servesPullRequestMethod("StartPendingReview")
     else { return nil }
-    return await changeReview(
-      .start(commit: page.headSha),
-      evidence: .startedReview(commit: page.headSha, account: detail.value?.selectedAccount),
-      scope: scope)?.review
+    return
+      (await changeReview(
+        .start(commit: page.headSha),
+        evidence: .startedReview(commit: page.headSha, account: detail.value?.selectedAccount),
+        scope: scope)) ?? nil
   }
   /// Whether this review and disposition are still valid for the displayed head and account.
   public func canSubmitReview(
@@ -397,30 +418,38 @@ extension SessionPanelStore {
         review: review, comment: draft.id, account: detail.value?.selectedAccount), scope: scope)
       != nil
   }
-  private func pendingDraftInput(thread: String?, page: PendingReviewPage) -> (
-    body: String, lines: ReviewThreadDraft?, build: (String) -> PendingReviewChange
-  )? {
-    if let thread, let reply = reviewReplies[thread] {
-      return (reply, nil, { .reply(review: $0, head: page.headSha, thread: thread, body: reply) })
-    }
-    guard thread == nil, let draft = newReviewThread, draft.destination == .github,
-      !newReviewThreadIsStale, draft.headSha == page.headSha, let base = draft.baseSha
-    else { return nil }
-    let anchor = draft.anchor(head: page.headSha, base: base)
-    return (
-      draft.body, draft, { .add(review: $0, head: page.headSha, anchor: anchor, body: draft.body) }
-    )
-  }
   /// A privately staged draft for an existing thread or the selected diff lines.
   @discardableResult public func addPendingReviewDraft(thread: String? = nil) async -> Bool {
     guard let scope = reviewScope, let page = pendingReview.value, !hasUnconfirmedPullRequestWrite,
       servesPullRequestMethod("AddPendingReviewComment"),
-      page.headSha == detail.value?.pullRequest?.headSha,
-      let input = pendingDraftInput(thread: thread, page: page), !input.body.trimmed.isEmpty,
-      canAddPendingReviewDraft
+      page.headSha == detail.value?.pullRequest?.headSha, canAddPendingReviewDraft
     else { return false }
+    let input: (body: String, lines: ReviewThreadDraft?, build: (String) -> PendingReviewChange)
+    if let thread, let reply = reviewReplies[thread] {
+      input = (
+        reply, nil, { .reply(review: $0, head: page.headSha, thread: thread, body: reply) }
+      )
+    } else if thread == nil, let draft = newReviewThread, draft.destination == .github,
+      !newReviewThreadIsStale, draft.headSha == page.headSha, let base = draft.baseSha
+    {
+      let anchor = draft.anchor(head: page.headSha, base: base)
+      input = (
+        draft.body, draft,
+        { .add(review: $0, head: page.headSha, anchor: anchor, body: draft.body) }
+      )
+    } else {
+      return false
+    }
+    guard !input.body.trimmed.isEmpty else { return false }
     let recovery = PendingDraftRecovery(body: input.body, thread: thread, lines: input.lines)
-    let id = await resolveReviewID(page: page, recovery: recovery, scope: scope)
+    let id: String?
+    if let review = page.review {
+      id = review.id
+    } else {
+      guard saveRecovery(recovery, scope: scope) else { return false }
+      id = await startPendingReview()
+      if let id { _ = saveRecovery(recovery.started(id), scope: scope) }
+    }
     guard scope == reviewScope, let id, pendingReview.value?.review?.id == id,
       pendingReview.value?.headSha == page.headSha,
       await changeReview(input.build(id), evidence: .checkProvider, scope: scope) != nil,
@@ -433,15 +462,6 @@ extension SessionPanelStore {
       newReviewThread = nil
     }
     return true
-  }
-  private func resolveReviewID(
-    page: PendingReviewPage, recovery: PendingDraftRecovery, scope: String
-  ) async -> String? {
-    if let review = page.review { return review.id }
-    guard saveRecovery(recovery, scope: scope) else { return nil }
-    let id = await startPendingReview()
-    if let id { _ = saveRecovery(recovery.started(id), scope: scope) }
-    return id
   }
   /// Whether the server keeps a comment's place on a pull request's diff.
   public var offersLocalComments: Bool { features?.commentAnchors == true }
@@ -463,28 +483,6 @@ extension SessionPanelStore {
       try await $0.sessionReviewComments(sessionId: sessionID)
     }
     revealLocalCommentIfReady()
-  }
-  private func startLocalComment() async -> Bool {
-    guard let url = openPullRequest, let draft = newReviewThread else { return false }
-    guard offersLocalComments else {
-      editError = .InvalidState(
-        message: "Agent comments require a newer server. Your draft is saved.")
-      return false
-    }
-    let revision = reviewRevision
-    guard let head = revision.head, let base = revision.base else { return false }
-    let anchor = ReviewCommentAnchor(
-      prUrl: url, side: draft.side, line: draft.end,
-      startLine: draft.start == draft.end ? nil : draft.start, headSha: head, baseSha: base)
-    let comment = await edit(.reviewComment) {
-      try await $0.addReviewComment(
-        sessionId: $1, path: draft.path, body: draft.body, anchor: anchor)
-    }
-    await loadLocalComments()
-    guard let comment else { return false }
-    if newReviewThread == draft { newReviewThread = nil }
-    attachReviewComment?(comment)
-    return true
   }
   /// Changes a local comment's text.
   @discardableResult public func editLocalComment(_ id: String, body: String) async -> Bool {
@@ -572,14 +570,8 @@ extension SessionPanelStore {
   @discardableResult public func enableAutoMerge(
     _ method: MergeMethod, on url: String, head: String
   ) async -> Bool {
-    let wire =
-      switch method {
-      case .squash: "squash"
-      case .merge: "merge"
-      case .rebase: "rebase"
-      }
-    return await sendPublication(
-      .autoMerge(method: method, head: head), evidence: .autoMerge(head: head, method: wire),
+    await sendPublication(
+      .autoMerge(method: method, head: head), evidence: .autoMerge(head: head, method: "\(method)"),
       inline: false
     ) {
       openPullRequest == url && offersEnableAutoMerge && detail.value?.pullRequest?.headSha == head
@@ -704,8 +696,7 @@ extension SessionPanelStore {
         message: "Restore your earlier review comment before starting another.")
       return false
     }
-    guard let encoded = try? JSONEncoder().encode(draft) else { return false }
-    preferences.set(encoded, forKey: Self.recoveryKey(scope))
+    guard preferences.encodeJSON(draft, forKey: Self.recoveryKey(scope)) else { return false }
     draftRecoveryRevision += 1
     guard preferences.synchronize() else {
       editError = .InvalidState(message: "Couldn’t save your comment before starting its review.")

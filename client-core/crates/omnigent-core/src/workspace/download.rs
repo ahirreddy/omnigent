@@ -6,10 +6,8 @@ use crate::http::HttpResponse;
 use crate::macros::pub_structs;
 
 pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct ByteRange => "Bytes `offset..offset + length` of a file." {
-        pub offset: u64 => "The first byte.",
-        pub length: u64 => "How many bytes, at least one.",
-    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub struct ByteRange { pub offset: u64, pub length: u64 }
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "WorkspaceFileDownload"))] pub struct FileDownload { pub path: WorkspacePath, pub content_type: Option<String>, pub offset: u64, pub total_length: Option<u64>, pub bytes: Vec<u8> }
 }
 
 impl ByteRange {
@@ -18,16 +16,6 @@ impl ByteRange {
     pub fn header_value(&self) -> String {
         let last = self.offset.saturating_add(self.length.saturating_sub(1));
         format!("bytes={}-{last}", self.offset)
-    }
-}
-
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "WorkspaceFileDownload"))] pub struct FileDownload => "What a download returned." {
-        pub path: WorkspacePath => "Environment-root-relative path.",
-        pub content_type: Option<String> => "The runner's MIME guess for the file's name.",
-        pub offset: u64 => "Where [`FileDownload::bytes`] start in the file: the range's start, or 0 for the whole file (also when the server ignored the range).",
-        pub total_length: Option<u64> => "The file's size, when the server said: the `Content-Range` total, or the whole body.",
-        pub bytes: Vec<u8> => "The bytes.",
     }
 }
 
@@ -102,6 +90,7 @@ pub(super) fn file_download(
 mod tests {
     use super::{ByteRange, content_range, file_download};
     use crate::http::{HttpHeader, HttpResponse};
+    use crate::testing::{chk, eqs};
     use crate::workspace::{WorkspaceError, WorkspacePath};
     const ATT: (&str, &str) = ("Content-Disposition", "attachment; filename=\"demo.mp4\"");
     fn dl(
@@ -113,46 +102,37 @@ mod tests {
             .iter()
             .map(|(n, v)| HttpHeader::new(*n, *v))
             .collect();
-        let resp = HttpResponse {
-            status,
-            headers,
-            body: body.to_vec(),
-        };
-        file_download(&resp, &WorkspacePath::parse("rec/demo.mp4").unwrap())
+        file_download(
+            &HttpResponse {
+                status,
+                headers,
+                body: body.to_vec(),
+            },
+            &WorkspacePath::parse("rec/demo.mp4").unwrap(),
+        )
     }
 
     #[test]
     fn ranges_downloads_and_error_policy() {
         use WorkspaceError as E;
-        let range = ByteRange {
-            offset: 10,
-            length: 5,
-        };
-        assert_eq!(range.header_value(), "bytes=10-14");
-        assert_eq!(content_range("bytes 0-1/10"), Some((0, 1, Some(10))));
-        assert_eq!(content_range("bytes 4-9/*"), Some((4, 9, None)));
+        let whole = dl(200, &[ATT, ("Content-Type", "video/mp4")], b"abcdef").unwrap();
+        let part = dl(206, &[ATT, ("Content-Range", "bytes 2-4/6")], b"cde").unwrap();
+        let err = |s, h, b| dl(s, h, b).unwrap_err();
+        eqs! {
+            ByteRange { offset: 10, length: 5 }.header_value() => "bytes=10-14";
+            content_range("bytes 0-1/10") => Some((0, 1, Some(10))); content_range("bytes 4-9/*") => Some((4, 9, None));
+            (whole.offset, whole.total_length, whole.bytes.as_slice()) => (0, Some(6), &b"abcdef"[..]);
+            (part.offset, part.total_length) => (2, Some(6));
+        }
         for bad in ["bytes 9-4/10", "bytes 0-10/10", "items 0-1/2", "bytes */10"] {
             assert_eq!(content_range(bad), None);
         }
-        let whole = dl(200, &[ATT, ("Content-Type", "video/mp4")], b"abcdef").unwrap();
-        assert_eq!((whole.offset, whole.total_length), (0, Some(6)));
-        assert_eq!(whole.bytes, b"abcdef");
-        let part = dl(206, &[ATT, ("Content-Range", "bytes 2-4/6")], b"cde").unwrap();
-        assert_eq!((part.offset, part.total_length), (2, Some(6)));
-        let err = |s, h, b| dl(s, h, b).unwrap_err();
-        let cr = &[ATT, ("Content-Range", "bytes 2-4/6")];
-        assert!(matches!(err(206, cr, b"cd"), E::MalformedResponse { .. }));
-        let e416 = err(416, &[("Content-Range", "bytes */6")], b"");
-        assert!(matches!(e416, E::Rejected { status: 416, .. }));
-        let e200 = err(200, &[("Content-Type", "application/json")], b"{}");
-        assert!(matches!(e200, E::Server { status: 200, .. }));
-        let e404 = err(404, &[], br#"{"error":{"code":"not_found","message":"x"}}"#);
-        assert!(matches!(e404, E::NotFound { .. }));
-        let off = err(
-            503,
-            &[],
-            br#"{"error":{"code":"runner_unavailable","message":"x"}}"#,
-        );
-        assert!(matches!(off, E::RunnerOffline { .. }));
+        chk! {
+            err(206, &[ATT, ("Content-Range", "bytes 2-4/6")], b"cd") => E::MalformedResponse { .. };
+            err(416, &[("Content-Range", "bytes */6")], b"") => E::Rejected { status: 416, .. };
+            err(200, &[("Content-Type", "application/json")], b"{}") => E::Server { status: 200, .. };
+            err(404, &[], br#"{"error":{"code":"not_found","message":"x"}}"#) => E::NotFound { .. };
+            err(503, &[], br#"{"error":{"code":"runner_unavailable","message":"x"}}"#) => E::RunnerOffline { .. };
+        }
     }
 }

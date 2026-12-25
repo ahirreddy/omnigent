@@ -20,6 +20,7 @@ use crate::config::session::{
 };
 use crate::creation::HarnessReadiness;
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport, TransportError};
+use crate::macros::{pub_structs, table};
 use crate::workspace_store::{Workspace, WorkspaceError, WorkspaceSession, append_text};
 
 /// The demo's API root. The transport answers it without any network access.
@@ -38,15 +39,7 @@ pub const REPLY_STOPPED: &str = "Reply stopped.";
 /// The title of a session created without one.
 pub const DEFAULT_TITLE: &str = "New conversation";
 const SWIFT_REFERENCE_OFFSET: f64 = 978_307_200.0;
-const PATCH_FIELDS: [&str; 7] = [
-    "title",
-    "labels",
-    "archived",
-    "model_override",
-    "reasoning_effort",
-    "permission_mode",
-    "approval_mode",
-];
+const PATCH_FIELDS: [&str; 7] = table! { "title", "labels", "archived", "model_override", "reasoning_effort", "permission_mode", "approval_mode" };
 /// The demo's time until the host sets one: the fixtures' reference instant.
 pub const DEFAULT_NOW: i64 = 1_700_000_000;
 
@@ -63,27 +56,35 @@ pub fn demo_endpoint() -> Result<ServerEndpoint, HostedAuthError> {
     ServerEndpoint::new(DEMO_SERVER_URL)
 }
 
+fn require(cond: bool, status: u16, msg: &'static str) -> Result<(), Reject> {
+    cond.then_some(()).ok_or(Reject(status, msg))
+}
+
 fn demo_models() -> Vec<ModelChoice> {
-    let effort = |value: &str| ReasoningChoice {
-        reasoning_effort: value.to_owned(),
-        description: None,
+    let model = |id: &str, name: &str, default: Option<bool>, efforts: &[&str]| ModelChoice {
+        id: id.into(),
+        display_name: Some(name.into()),
+        description: Some("Offline preview only".into()),
+        is_default: default,
+        supported_reasoning_efforts: Some(
+            efforts
+                .iter()
+                .map(|e| ReasoningChoice {
+                    reasoning_effort: (*e).into(),
+                    description: None,
+                })
+                .collect(),
+        ),
+        ..ModelChoice::default()
     };
     vec![
-        ModelChoice {
-            id: "sample-balanced".into(),
-            display_name: Some("Sample Balanced".into()),
-            description: Some("Offline preview only".into()),
-            is_default: Some(true),
-            supported_reasoning_efforts: Some(vec![effort("low"), effort("high")]),
-            ..ModelChoice::default()
-        },
-        ModelChoice {
-            id: "sample-fast".into(),
-            display_name: Some("Sample Fast".into()),
-            description: Some("Offline preview only".into()),
-            supported_reasoning_efforts: Some(vec![effort("low")]),
-            ..ModelChoice::default()
-        },
+        model(
+            "sample-balanced",
+            "Sample Balanced",
+            Some(true),
+            &["low", "high"],
+        ),
+        model("sample-fast", "Sample Fast", None, &["low"]),
     ]
 }
 
@@ -125,19 +126,15 @@ pub fn demo_catalog() -> ConfigurationCatalog {
 }
 
 fn demo_agents() -> Vec<HarnessChoice> {
+    let choice = |id: &str, name: &str, harness: &str| HarnessChoice {
+        id: id.into(),
+        name: name.into(),
+        harness: Some(harness.into()),
+        builtin: Some(true),
+    };
     vec![
-        HarnessChoice {
-            id: "demo-codex".into(),
-            name: "Sample Codex".into(),
-            harness: Some("codex-native".into()),
-            builtin: Some(true),
-        },
-        HarnessChoice {
-            id: "demo-claude".into(),
-            name: "Sample Claude".into(),
-            harness: Some("claude-native".into()),
-            builtin: Some(true),
-        },
+        choice("demo-codex", "Sample Codex", "codex-native"),
+        choice("demo-claude", "Sample Claude", "claude-native"),
     ]
 }
 
@@ -159,35 +156,43 @@ const fn touch(session: &mut WorkspaceSession, now: i64) {
     session.revision = session.revision.saturating_add(1);
 }
 
+fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str)
+}
+
+fn bool_of(v: &Value, key: &str) -> Option<bool> {
+    v.get(key).and_then(Value::as_bool)
+}
+
+fn set_wrapper(object: &mut Map<String, Value>, wrapper: &str) {
+    if let Value::Object(labels) = object
+        .entry("labels")
+        .or_insert_with(|| Value::Object(Map::new()))
+    {
+        labels.insert("omnigent.wrapper".into(), json!(wrapper));
+    }
+}
+
 fn configure_snapshot(object: &mut Map<String, Value>) {
-    let configuration = demo_configuration();
-    confirm_model(object, json!(configuration.base_model));
+    let cfg = demo_configuration();
+    confirm_model(object, json!(cfg.base_model));
     for (key, value) in [
-        ("agent_id", json!(configuration.agent_id)),
-        ("harness", json!(configuration.harness)),
-        ("model_override", json!(configuration.model_override)),
+        ("agent_id", json!(cfg.agent_id)),
+        ("harness", json!(cfg.harness)),
+        ("model_override", json!(cfg.model_override)),
         ("reasoning_effort", Value::Null),
-        ("host_id", json!(configuration.host_id)),
+        ("host_id", json!(cfg.host_id)),
         ("host_online", json!(true)),
         ("runner_online", json!(true)),
         (
             "model_options",
-            Value::Array(
-                configuration
-                    .models
-                    .iter()
-                    .map(ModelChoice::to_value)
-                    .collect(),
-            ),
+            Value::Array(cfg.models.iter().map(ModelChoice::to_value).collect()),
         ),
     ] {
         object.insert(key.into(), value);
     }
-    let labels = object
-        .entry("labels")
-        .or_insert_with(|| Value::Object(Map::new()));
-    if let Value::Object(labels) = labels {
-        labels.insert("omnigent.wrapper".into(), json!(configuration.wrapper));
+    if let Some(wrapper) = cfg.wrapper.as_deref() {
+        set_wrapper(object, wrapper);
     }
 }
 
@@ -198,70 +203,61 @@ fn fixture_error(message: impl Into<String>) -> WorkspaceError {
 }
 
 fn fixture_session(text: &str) -> Result<WorkspaceSession, WorkspaceError> {
-    let fixture: Value =
-        serde_json::from_str(text).map_err(|error| fixture_error(error.to_string()))?;
+    let fixture: Value = serde_json::from_str(text).map_err(|e| fixture_error(e.to_string()))?;
     let session = fixture
         .get("session")
         .and_then(Value::as_object)
         .ok_or_else(|| fixture_error("fixture has no session"))?;
-    let string = |key: &str| session.get(key).and_then(Value::as_str).unwrap_or_default();
-    let flag = |key: &str| session.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let string = |k: &str| session.get(k).and_then(Value::as_str).unwrap_or_default();
+    let flag = |k: &str| session.get(k).and_then(Value::as_bool).unwrap_or(false);
     let reference = session
         .get("updatedAt")
         .and_then(Value::as_f64)
         .ok_or_else(|| fixture_error("fixture has no updatedAt"))?;
     let updated_at = unix_seconds(reference + SWIFT_REFERENCE_OFFSET);
-    let id = string("id");
     let mut labels = Map::new();
     if flag("isPinned") {
         labels.insert("omnigent.pinned".into(), json!(updated_at.to_string()));
     }
-    let items: Vec<Value> = fixture
-        .get("messages")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(|message| {
-            let role = message
-                .get("role")
-                .and_then(Value::as_str)
-                .unwrap_or("user");
+    let arr = |k: &str| {
+        fixture
+            .get(k)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+    };
+    let items: Vec<Value> = arr("messages")
+        .map(|m| {
+            let role = str_of(m, "role").unwrap_or("user");
             let kind = if role == "user" {
                 "input_text"
             } else {
                 "output_text"
             };
-            let streaming = message.get("isStreaming").and_then(Value::as_bool) == Some(true);
+            let status = if bool_of(m, "isStreaming") == Some(true) {
+                "in_progress"
+            } else {
+                "completed"
+            };
             json!({
-                "id": message.get("id"),
-                "type": "message",
-                "role": role,
-                "status": if streaming { "in_progress" } else { "completed" },
-                "content": [{"type": kind, "text": message.get("text")}],
+                "id": m.get("id"), "type": "message", "role": role, "status": status,
+                "content": [{"type": kind, "text": m.get("text")}],
             })
         })
         .collect();
-    let pending: Vec<Value> = fixture
-        .get("decisions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|decision| decision.get("response").is_none_or(Value::is_null))
+    let pending: Vec<Value> = arr("decisions")
+        .filter(|d| d.get("response").is_none_or(Value::is_null))
         .map(fixture_decision)
         .collect();
     let snapshot = json!({
-        "id": id,
+        "id": string("id"),
         "status": if string("status") == "running" { "running" } else { "idle" },
-        "created_at": updated_at,
-        "updated_at": updated_at,
-        "title": string("title"),
-        "workspace": string("workspace"),
-        "agent_name": string("agentName"),
-        "labels": labels,
+        "created_at": updated_at, "updated_at": updated_at,
+        "title": string("title"), "workspace": string("workspace"),
+        "agent_name": string("agentName"), "labels": labels,
         "archived": flag("isArchived"),
         "permission_level": if flag("isReadOnly") { 1 } else { 4 },
-        "items": items,
-        "pending_elicitations": pending,
+        "items": items, "pending_elicitations": pending,
     });
     let revision = fixture
         .get("revision")
@@ -270,17 +266,12 @@ fn fixture_session(text: &str) -> Result<WorkspaceSession, WorkspaceError> {
     Ok(WorkspaceSession {
         revision,
         snapshot: SessionSnapshot::from_value(snapshot)
-            .map_err(|error| fixture_error(error.to_string()))?,
+            .map_err(|e| fixture_error(e.to_string()))?,
     })
 }
 
 fn fixture_decision(decision: &Value) -> Value {
-    let text = |key: &str| {
-        decision
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-    };
+    let text = |k: &str| str_of(decision, k).unwrap_or_default();
     let options: Vec<&str> = decision
         .get("options")
         .and_then(Value::as_array)
@@ -291,18 +282,13 @@ fn fixture_decision(decision: &Value) -> Value {
     let schema = if options.is_empty() {
         json!({})
     } else {
-        json!({
-            "type": "object",
-            "properties": {"choice": {"type": "string", "enum": options}},
-            "required": ["choice"],
-        })
+        json!({"type": "object", "properties": {"choice": {"type": "string", "enum": options}}, "required": ["choice"]})
     };
     let mut params = json!({
         "mode": "form",
         "message": format!("{}\n\n{}", text("title"), text("detail")),
         "requestedSchema": schema,
     });
-    // A sample patch is gated like an SDK harness's `apply_patch` call.
     if let (Some(changes), Value::Object(params)) = (decision.get("changes"), &mut params) {
         params.insert(
             "content_preview".into(),
@@ -310,11 +296,7 @@ fn fixture_decision(decision: &Value) -> Value {
         );
         params.insert("phase".into(), json!("tool_call"));
     }
-    json!({
-        "elicitation_id": text("id"),
-        "method": "elicitation/create",
-        "params": params,
-    })
+    json!({"elicitation_id": text("id"), "method": "elicitation/create", "params": params})
 }
 
 #[allow(
@@ -337,22 +319,9 @@ pub fn sample_workspace() -> Result<Workspace, WorkspaceError> {
     Ok(Workspace::new(sessions, BTreeMap::new()))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ActiveReply {
-    item_id: String,
-    words_sent: usize,
-    text: &'static str,
-    ticks_per_word: usize,
-    idle_ticks: usize,
-}
-
-#[derive(Debug)]
-struct DemoState {
-    sessions: Vec<WorkspaceSession>,
-    replies: BTreeMap<String, ActiveReply>,
-    next_id: u64,
-    now: i64,
-    reads: BTreeMap<String, (i64, bool)>,
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq)] struct ActiveReply { item_id: String, words_sent: usize, text: &'static str, ticks_per_word: usize, idle_ticks: usize }
+    #[derive(Debug)] struct DemoState { sessions: Vec<WorkspaceSession>, replies: BTreeMap<String, ActiveReply>, next_id: u64, now: i64, reads: BTreeMap<String, (i64, bool)> }
 }
 
 #[derive(Debug)]
@@ -421,21 +390,13 @@ impl DemoTransport {
     /// `session_id`'s revision; it increases with every change to the session.
     #[must_use]
     pub fn revision(&self, session_id: &str) -> Option<u64> {
-        self.lock()
-            .sessions
-            .iter()
-            .find(|session| session.snapshot.id == session_id)
-            .map(|session| session.revision)
+        self.lock().find(session_id).ok().map(|s| s.revision)
     }
 
     /// `session_id`'s saved state.
     #[must_use]
     pub fn session(&self, session_id: &str) -> Option<WorkspaceSession> {
-        self.lock()
-            .sessions
-            .iter()
-            .find(|session| session.snapshot.id == session_id)
-            .cloned()
+        self.lock().find(session_id).ok().cloned()
     }
 
     /// Whether any sample reply is streaming.
@@ -800,9 +761,11 @@ impl DemoState {
 
     fn require_write(&self, id: &str) -> Result<&WorkspaceSession, Reject> {
         let session = self.find(id)?;
-        if permission(session) < 2 {
-            return Err(Reject(403, "You have read-only access to this session."));
-        }
+        require(
+            permission(session) >= 2,
+            403,
+            "You have read-only access to this session.",
+        )?;
         Ok(session)
     }
 
@@ -899,21 +862,24 @@ impl DemoState {
 
     fn patch(&mut self, id: &str, body: &Value) -> Routed {
         let fields = body.as_object().ok_or(Reject(422, "Expected an object"))?;
-        if fields
-            .keys()
-            .any(|key| !PATCH_FIELDS.contains(&key.as_str()))
-        {
-            return Err(Reject(422, "Extra inputs are not permitted"));
-        }
+        require(
+            fields.keys().all(|k| PATCH_FIELDS.contains(&k.as_str())),
+            422,
+            "Extra inputs are not permitted",
+        )?;
         let session = self.find(id)?;
         let level = permission(session);
         let only_pin = fields.len() == 1 && fields.contains_key("labels");
-        if level < 2 && !(only_pin && level >= 1) {
-            return Err(Reject(403, "You have read-only access to this session."));
-        }
-        if fields.contains_key("archived") && level < 4 {
-            return Err(Reject(403, "Only the owner can archive this session."));
-        }
+        require(
+            level >= 2 || (only_pin && level >= 1),
+            403,
+            "You have read-only access to this session.",
+        )?;
+        require(
+            !fields.contains_key("archived") || level >= 4,
+            403,
+            "Only the owner can archive this session.",
+        )?;
         let mut object = snapshot_fields(&session.snapshot)?;
         for (key, value) in fields {
             match key.as_str() {
@@ -965,9 +931,11 @@ impl DemoState {
     }
 
     fn delete(&mut self, id: &str) -> Routed {
-        if permission(self.find(id)?) < 4 {
-            return Err(Reject(403, "Only the owner can delete this session."));
-        }
+        require(
+            permission(self.find(id)?) >= 4,
+            403,
+            "Only the owner can delete this session.",
+        )?;
         self.sessions.retain(|session| session.snapshot.id != id);
         self.replies.remove(id);
         self.reads.remove(id);
@@ -976,7 +944,7 @@ impl DemoState {
 
     fn event(&mut self, id: &str, body: &Value) -> Routed {
         self.require_write(id)?;
-        match body.get("type").and_then(Value::as_str) {
+        match str_of(body, "type") {
             Some("message") => self.message(id, body),
             Some("interrupt") => {
                 self.interrupt(id)?;
@@ -988,44 +956,43 @@ impl DemoState {
 
     fn message(&mut self, id: &str, body: &Value) -> Routed {
         let session = self.find(id)?;
-        if session.snapshot.archived.value() == Some(&true) {
-            return Err(Reject(
-                409,
-                "Restore this session before sending a message.",
-            ));
-        }
-        if !session.snapshot.pending_elicitations.is_empty() {
-            return Err(Reject(
-                409,
-                "Respond to the pending request before sending a message.",
-            ));
-        }
-        if self.replies.contains_key(id) {
-            return Err(Reject(
-                409,
-                "Wait for the reply or stop it before sending another message.",
-            ));
-        }
+        require(
+            session.snapshot.archived.value() != Some(&true),
+            409,
+            "Restore this session before sending a message.",
+        )?;
+        require(
+            session.snapshot.pending_elicitations.is_empty(),
+            409,
+            "Respond to the pending request before sending a message.",
+        )?;
+        require(
+            !self.replies.contains_key(id),
+            409,
+            "Wait for the reply or stop it before sending another message.",
+        )?;
         let content = body
             .get("data")
-            .and_then(|data| data.get("content"))
+            .and_then(|d| d.get("content"))
             .and_then(Value::as_array)
             .ok_or(Reject(400, "A message needs content"))?;
         let text = content
             .iter()
-            .filter(|part| part.get("type").and_then(Value::as_str) == Some("input_text"))
-            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .filter(|p| str_of(p, "type") == Some("input_text"))
+            .filter_map(|p| str_of(p, "text"))
             .collect::<Vec<_>>()
             .join("\n");
         let text = text.trim();
         let mut parts: Vec<Value> = content
             .iter()
-            .filter(|part| part.get("type").and_then(Value::as_str) != Some("input_text"))
+            .filter(|p| str_of(p, "type") != Some("input_text"))
             .cloned()
             .collect();
-        if text.is_empty() && parts.is_empty() {
-            return Err(Reject(400, "Write a message before sending."));
-        }
+        require(
+            !text.is_empty() || !parts.is_empty(),
+            400,
+            "Write a message before sending.",
+        )?;
         if !text.is_empty() {
             parts.push(json!({"type": "input_text", "text": text}));
         }
@@ -1034,13 +1001,11 @@ impl DemoState {
         let reply_id = format!("{id}-reply-{sequence}");
         let now = self.now;
         let user = ConversationItem::from_value(json!({
-            "id": user_id, "type": "message", "role": "user", "status": "completed",
-            "created_at": now, "content": parts,
+            "id": user_id, "type": "message", "role": "user", "status": "completed", "created_at": now, "content": parts,
         }))
         .map_err(|_| Reject(400, "Invalid message content"))?;
         let reply = ConversationItem::from_value(json!({
-            "id": reply_id, "type": "message", "role": "assistant", "status": "in_progress",
-            "created_at": now, "content": [],
+            "id": reply_id, "type": "message", "role": "assistant", "status": "in_progress", "created_at": now, "content": [],
         }))
         .map_err(|_| Reject(500, "Could not start the reply"))?;
         let session = self.find_mut(id)?;
@@ -1120,9 +1085,7 @@ impl DemoState {
             }),
             _ => false,
         };
-        if !valid {
-            return Err(Reject(422, "Choose a valid response for this request."));
-        }
+        require(valid, 422, "Choose a valid response for this request.")?;
         let now = self.now;
         let session = self.find_mut(id)?;
         session
@@ -1133,101 +1096,101 @@ impl DemoState {
         Ok((202, json!({"queued": false})))
     }
 
-    fn create(&mut self, body: &Value) -> Routed {
-        let agent_id = body
-            .get("agent_id")
-            .and_then(Value::as_str)
-            .ok_or(Reject(422, "agent_id is required"))?;
-        let agent = demo_agents()
-            .into_iter()
-            .find(|agent| agent.id == agent_id)
-            .ok_or(Reject(400, "Unknown agent"))?;
-        if body.get("host_id").and_then(Value::as_str) != Some(DEMO_HOST_ID) {
-            return Err(Reject(400, "Unknown host"));
-        }
-        if body
-            .get("project_id")
-            .and_then(Value::as_str)
-            .is_some_and(|id| id != DEMO_PROJECT_ID)
-        {
-            return Err(Reject(404, "Project not found"));
-        }
-        let title = body
-            .get("title")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|title| !title.is_empty())
-            .unwrap_or(DEFAULT_TITLE);
-        let sequence = self.allocate();
-        let id = format!("demo-session-{sequence}");
-        let now = self.now;
-        let mut fields = encoded_fields(Ok(json!({
-            "id": id,
-            "status": "idle",
-            "created_at": now,
-            "updated_at": now,
-            "title": title,
-            "project_id": body.get("project_id"),
-            "workspace": body.get("workspace").and_then(Value::as_str).unwrap_or("/demo"),
-            "agent_name": agent.name,
-            "labels": {},
-            "archived": false,
-            "permission_level": 4,
-            "items": [],
-            "pending_elicitations": [],
-        })))?;
-        configure_snapshot(&mut fields);
-        fields.insert("agent_id".into(), json!(agent.id));
-        let harness = agent.harness.unwrap_or_default();
-        fields.insert("harness".into(), json!(harness));
-        if let Some(Value::Object(labels)) = fields.get_mut("labels") {
-            labels.insert("omnigent.wrapper".into(), json!(wrapper_for(&harness)));
-        }
-        if let Some(model) = body.get("model_override") {
-            fields.insert("model_override".into(), model.clone());
-            if !model.is_null() {
-                confirm_model(&mut fields, model.clone());
-            }
-        }
-        // The mode a session launches in reaches it through these arguments.
-        if let Some(args) = body.get("terminal_launch_args") {
-            fields.insert("terminal_launch_args".into(), args.clone());
-        }
-        let snapshot = SessionSnapshot::from_value(Value::Object(fields))
-            .map_err(|_| Reject(500, "Could not create the session"))?;
+    fn insert_new(
+        &mut self,
+        fields: Map<String, Value>,
+        err: &'static str,
+    ) -> Result<Value, Reject> {
+        let snapshot =
+            SessionSnapshot::from_value(Value::Object(fields)).map_err(|_| Reject(500, err))?;
         let session = WorkspaceSession {
             revision: 1,
             snapshot,
         };
         let response = snapshot_json(&session, false);
         self.sessions.insert(0, session);
-        Ok((201, response))
+        Ok(response)
+    }
+
+    fn find_agent(
+        body: &Value,
+        key: &str,
+        missing_status: u16,
+        missing_msg: &'static str,
+    ) -> Result<HarnessChoice, Reject> {
+        let id = str_of(body, key).ok_or(Reject(missing_status, missing_msg))?;
+        demo_agents()
+            .into_iter()
+            .find(|a| a.id == id)
+            .ok_or(Reject(400, "Unknown agent"))
+    }
+
+    fn create(&mut self, body: &Value) -> Routed {
+        let agent = Self::find_agent(body, "agent_id", 422, "agent_id is required")?;
+        require(
+            str_of(body, "host_id") == Some(DEMO_HOST_ID),
+            400,
+            "Unknown host",
+        )?;
+        require(
+            str_of(body, "project_id").is_none_or(|id| id == DEMO_PROJECT_ID),
+            404,
+            "Project not found",
+        )?;
+        let title = str_of(body, "title")
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .unwrap_or(DEFAULT_TITLE);
+        let id = format!("demo-session-{}", self.allocate());
+        let now = self.now;
+        let harness = agent.harness.unwrap_or_default();
+        let mut fields = encoded_fields(Ok(json!({
+            "id": id, "status": "idle", "created_at": now, "updated_at": now, "title": title,
+            "project_id": body.get("project_id"), "workspace": str_of(body, "workspace").unwrap_or("/demo"),
+            "agent_id": agent.id, "agent_name": agent.name, "harness": harness,
+            "labels": {}, "archived": false, "permission_level": 4, "items": [], "pending_elicitations": [],
+        })))?;
+        configure_snapshot(&mut fields);
+        set_wrapper(&mut fields, wrapper_for(&harness));
+        if let Some(model) = body.get("model_override") {
+            fields.insert("model_override".into(), model.clone());
+            if !model.is_null() {
+                confirm_model(&mut fields, model.clone());
+            }
+        }
+        if let Some(args) = body.get("terminal_launch_args") {
+            fields.insert("terminal_launch_args".into(), args.clone());
+        }
+        Ok((
+            201,
+            self.insert_new(fields, "Could not create the session")?,
+        ))
     }
 
     fn rewind(&mut self, id: &str, body: &Value) -> Routed {
-        let item_id = body
-            .get("item_id")
-            .and_then(Value::as_str)
-            .ok_or(Reject(422, "item_id is required"))?;
+        let item_id = str_of(body, "item_id").ok_or(Reject(422, "item_id is required"))?;
         let session = self.find(id)?;
-        if permission(session) < 4 {
-            return Err(Reject(403, "Only the owner can rewind this session."));
-        }
+        require(
+            permission(session) >= 4,
+            403,
+            "Only the owner can rewind this session.",
+        )?;
         let harness = session
             .snapshot
             .harness
             .value()
             .cloned()
             .unwrap_or_default();
-        if !matches!(harness.as_str(), "claude-native" | "claude-sdk") {
-            return Err(Reject(
-                400,
-                "/rewind is not available for this session type.",
-            ));
-        }
-        if self.replies.contains_key(id) {
-            return Err(Reject(400, "Stop the current turn before running /rewind."));
-        }
+        require(
+            matches!(harness.as_str(), "claude-native" | "claude-sdk"),
+            400,
+            "/rewind is not available for this session type.",
+        )?;
+        require(
+            !self.replies.contains_key(id),
+            400,
+            "Stop the current turn before running /rewind.",
+        )?;
         let not_a_prompt = || Reject(400, "/rewind needs one of this session's prompts.");
         let items = &session.snapshot.items;
         let (index, item) = items
@@ -1236,60 +1199,50 @@ impl DemoState {
             .find(|(_, item)| item.id == item_id)
             .ok_or_else(not_a_prompt)?;
         let prompt = match &item.data {
-            ItemData::Message(message) if message.role == MessageRole::User && !message.is_meta => {
-                message.visible_text()
-            }
+            ItemData::Message(m) if m.role == MessageRole::User && !m.is_meta => m.visible_text(),
             _ => return Err(not_a_prompt()),
         };
         let kept: Vec<Value> = items
             .iter()
             .take(index)
-            .map(|item| serde_json::to_value(item).unwrap_or(Value::Null))
+            .map(|i| serde_json::to_value(i).unwrap_or(Value::Null))
             .collect();
         let mut fields = snapshot_fields(&session.snapshot)?;
-        let sequence = self.allocate();
-        let rewound_id = format!("demo-session-{sequence}");
+        let rewound_id = format!("demo-session-{}", self.allocate());
         let now = self.now;
-        fields.insert("id".into(), json!(rewound_id));
-        fields.insert("items".into(), Value::Array(kept));
-        fields.insert("status".into(), json!("idle"));
-        fields.insert("created_at".into(), json!(now));
-        fields.insert("updated_at".into(), json!(now));
-        fields.insert("pending_elicitations".into(), json!([]));
-        let snapshot = SessionSnapshot::from_value(Value::Object(fields))
-            .map_err(|_| Reject(500, "Could not rewind the session"))?;
-        self.sessions.insert(
-            0,
-            WorkspaceSession {
-                revision: 1,
-                snapshot,
-            },
-        );
+        for (k, v) in [
+            ("id", json!(rewound_id)),
+            ("items", Value::Array(kept)),
+            ("status", json!("idle")),
+            ("created_at", json!(now)),
+            ("updated_at", json!(now)),
+            ("pending_elicitations", json!([])),
+        ] {
+            fields.insert(k.into(), v);
+        }
+        self.insert_new(fields, "Could not rewind the session")?;
         Ok((
             200,
-            json!({"session_id": rewound_id, "prompt": prompt, "attachments": [],
-                   "attachments_incomplete": false}),
+            json!({"session_id": rewound_id, "prompt": prompt, "attachments": [], "attachments_incomplete": false}),
         ))
     }
 
     fn switch_agent(&mut self, id: &str, body: &Value) -> Routed {
         let session = self.require_write(id)?;
-        let target = body
-            .get("agent_id")
-            .and_then(Value::as_str)
-            .and_then(|agent_id| demo_agents().into_iter().find(|agent| agent.id == agent_id))
-            .ok_or(Reject(400, "Unknown agent"))?;
+        let target = Self::find_agent(body, "agent_id", 400, "Unknown agent")?;
         let mut object = snapshot_fields(&session.snapshot)?;
         let harness = target.harness.clone().unwrap_or_default();
-        object.insert("agent_id".into(), json!(target.id));
-        object.insert("agent_name".into(), json!(target.name));
-        object.insert("harness".into(), json!(harness));
-        object.insert("model_override".into(), Value::Null);
-        confirm_model(&mut object, json!(demo_configuration().base_model));
-        object.insert("reasoning_effort".into(), Value::Null);
-        if let Some(Value::Object(labels)) = object.get_mut("labels") {
-            labels.insert("omnigent.wrapper".into(), json!(wrapper_for(&harness)));
+        for (k, v) in [
+            ("agent_id", json!(target.id)),
+            ("agent_name", json!(target.name)),
+            ("harness", json!(harness)),
+            ("model_override", Value::Null),
+            ("reasoning_effort", Value::Null),
+        ] {
+            object.insert(k.into(), v);
         }
+        confirm_model(&mut object, json!(demo_configuration().base_model));
+        set_wrapper(&mut object, wrapper_for(&harness));
         self.commit_snapshot(id, object, Reject(500, "Could not switch"))
     }
 }

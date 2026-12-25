@@ -1,8 +1,3 @@
-#![allow(
-    clippy::redundant_pub_crate,
-    reason = "crate-internal helpers of a private module; `pub` would trip rustc's unreachable_pub"
-)]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;

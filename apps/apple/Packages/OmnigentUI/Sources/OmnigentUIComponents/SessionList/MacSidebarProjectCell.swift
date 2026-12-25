@@ -3,17 +3,13 @@
   import Foundation
   import OmnigentCoreFFI
   import OmnigentPlatform
-
   final class MacSidebarProjectCell: NSTableCellView {
     private static let newLabel = "New session in project"
-    private let name = NativeLabel("", lines: 1)
-    private let folderIcon = NativeIcon(symbol: "folder")
-    private var emojiIcon: NSTextField?
-    private var mutedIcon: NativeIcon?
+    private let (name, folderIcon) = (NativeLabel("", lines: 1), NativeIcon(symbol: "folder"))
+    private var (emojiIcon, mutedIcon): (NSTextField?, NativeIcon?) = (nil, nil)
     private(set) var activity: SidebarActivityView?
     private let disclosure = NSButton()
-    private var create: NSButton?
-    private var actions: NSButton?
+    private var (create, actions): (NSButton?, NSButton?) = (nil, nil)
     private struct NativeValue: Equatable {
       let closed: MacSidebarProjectRow.Closed
       let revision: Int
@@ -26,33 +22,28 @@
     private var environment = NativeViewContext()
     private var openBoard: () -> Void = {}
     private var tracking: NSTrackingArea?
-    private var hovered = false
-    private var targeted = false
+    private var (hovered, targeted) = (false, false)
     private var marker: SidebarMarker?
     private var observation = MacSidebarProjectActivity()
     private let pager = SidebarProjectSource.Pager()
-
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize {
       NSSize(
         width: NSView.noIntrinsicMetric,
         height: max(Theme.Control.sidebarRow, name.intrinsicContentSize.height + 4))
     }
-
     override init(frame: NSRect) {
       super.init(frame: frame)
       configureAccessibility(role: .group, isElement: true)
       name.configureAccessibility(isElement: false)
-      addSubview(name)
-      addSubview(folderIcon)
+      addSubviews([name, folderIcon])
       configure(disclosure, symbol: "chevron.forward", action: #selector(toggle))
       disclosure.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
     private func show(
-      _ source: SidebarProjectSource, environment: NativeViewContext,
-      fontSize: CGFloat, openBoard: @escaping () -> Void
+      _ source: SidebarProjectSource, environment: NativeViewContext, fontSize: CGFloat,
+      openBoard: @escaping () -> Void
     ) {
       let previous = self.source
       pendingActions = nil
@@ -63,7 +54,9 @@
         (marker, targeted) = (nil, false)
       }
       if previous?.project.isPlaceholder != source.project.isPlaceholder {
-        if source.project.isPlaceholder { unregisterDraggedTypes() } else {
+        if source.project.isPlaceholder {
+          unregisterDraggedTypes()
+        } else {
           registerForDraggedTypes([.string])
         }
       }
@@ -106,7 +99,6 @@
         pager.update(source)
       }
     }
-
     private func showIcons(_ project: SessionProject, font: NSFont) {
       (folderIcon.isHidden, folderIcon.contentTintColor) = (
         project.icon != nil, ThemeColor.controlTint.resolve(in: environment)
@@ -129,7 +121,6 @@
       }
       mutedIcon?.isHidden = !project.isMuted
     }
-
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       if unsafe window == nil {
@@ -144,7 +135,6 @@
         pager.update(source)
       }
     }
-
     private func observeMarker() {
       observation.show(source?.marker, projectID: source?.project.id, in: self) { [weak self] in
         guard let self, marker != $0 else { return }
@@ -152,72 +142,62 @@
         refreshAccessories()
       }
     }
-
     private var canCreate: Bool {
       source?.project.isPlaceholder == false && source?.menu.actions.newSessionInProject != nil
     }
-
     private lazy var newAction = NSAccessibilityCustomAction(name: Self.newLabel) { [weak self] in
       guard let self, canCreate, environment.isEnabled else { return false }
       newSession()
       return true
     }
-
     @objc private func newSession() {
       if let source = actionSource, canCreate {
         source.menu.actions.newSessionInProject?(source.project)
       }
     }
     @objc private func toggle() { actionSource?.toggle() }
-
     override func accessibilityPerformPress() -> Bool {
       guard let source, environment.isEnabled else { return false }
       if source.opensBoard { openBoard() } else { toggle() }
       return true
     }
-
     override func menu(for event: NSEvent) -> NSMenu? { projectMenu() }
     private func projectMenu() -> NSMenu? {
       actionSource.flatMap { $0.project.isPlaceholder ? nil : $0.menu.nativeMenu(in: environment) }
     }
     @objc private func showMenu() {
       if let actions {
-        projectMenu()?.popUp(positioning: nil, at: NSPoint(x: 0, y: actions.bounds.maxY), in: actions)
+        projectMenu()?.popUp(
+          positioning: nil, at: NSPoint(x: 0, y: actions.bounds.maxY), in: actions)
       }
     }
-
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
       installHoverTracking(&tracking)
     }
     override func mouseEntered(with event: NSEvent) { setHovered(true) }
     override func mouseExited(with event: NSEvent) { setHovered(false) }
-
     private func setHovered(_ active: Bool) {
       guard hovered != active else { return }
       hovered = active
       refreshAccessories()
     }
-
     override func layout() {
       super.layout()
       observation.startIfNeeded(source?.project.id, in: self)
       placeControls()
     }
-
     override func draw(_ dirtyRect: NSRect) {
       super.draw(dirtyRect)
       source?.drawBackground(
         in: bounds, environment: environment, hovered: hovered, targeted: targeted)
     }
-
     func dragWriter() -> NSPasteboardItem? {
       guard let source, !source.project.isPlaceholder else { return nil }
       let item = NSPasteboardItem()
       item.setString(SidebarDragItem.project(source.project.id).payload, forType: .string)
       return item
     }
-
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
       guard dragItem(sender) != nil else { return [] }
       let operation = sender.sidebarDropOperation
@@ -231,13 +211,11 @@
       (targeted, needsDisplay) = (false, true)
       return dragItem(sender).flatMap { actionSource?.drop($0) } == true
     }
-
     static func reusing(in table: NSTableView) -> MacSidebarProjectCell {
       let cell: MacSidebarProjectCell = table.reuseCell("sidebar-project-folder")
       if let table = table as? MacSidebarListView { cell.observation = table.projectActivity }
       return cell
     }
-
     func bind(
       _ row: MacSidebarProjectRow, revision: Int, environment: NativeViewContext, fontSize: CGFloat,
       openBoard: @escaping (String) -> Void
@@ -254,18 +232,15 @@
       show(current, environment: environment, fontSize: fontSize) { openBoard(id) }
       binding = next
     }
-
     private func dragItem(_ sender: any NSDraggingInfo) -> SidebarDragItem? {
       source?.project.isPlaceholder == false ? sender.sidebarDragItem : nil
     }
-
     private func configure(_ button: NSButton, symbol: String, action: Selector) {
       button.configureSidebarIcon(symbol: symbol, target: self, action: action)
       button.setAccessibilityElement(true)
       button.isEnabled = environment.isEnabled
       addSubview(button)
     }
-
     private func prepareHoverButtons(_ project: SessionProject) {
       if canCreate, create == nil {
         let button = NSButton()
@@ -283,7 +258,6 @@
         actions = button
       }
     }
-
     private func placeControls() {
       let (inset, rtl, mark) = (
         SidebarBoxMetrics.contentInset, environment.layoutDirection == .rightToLeft,
@@ -325,7 +299,6 @@
           mark, mark)
       }
     }
-
     private func refreshAccessories() {
       guard let source else { return }
       let showActions = hovered && !source.project.isPlaceholder
@@ -344,19 +317,18 @@
         view.show(marker, in: environment, help: marker.defaultHelp)
       }
       setAccessibilityValue(
-        [source.project.isMuted ? "Muted project" : nil, marker?.accessibilityText]
-          .compactMap { $0 }.joined(separator: ", "))
+        [source.project.isMuted ? "Muted project" : nil, marker?.accessibilityText].compactMap {
+          $0
+        }.joined(separator: ", "))
       (needsLayout, needsDisplay) = (true, true)
     }
   }
-
   @MainActor final class MacSidebarProjectActivity {
     private final class Entry {
       weak var cell: NSView?
       let activity = SidebarHiddenActivity()
     }
     private var entries: [String: Entry] = [:]
-
     func show(
       _ hidden: SidebarHiddenMarker?, projectID: String?, in cell: NSView,
       apply: @escaping (SidebarMarker?) -> Void
@@ -366,39 +338,36 @@
         apply(hidden?.marker)
         return
       }
-      let entry = entries[projectID] ?? {
-        let created = Entry()
-        entries[projectID] = created
-        return created
-      }()
+      let entry =
+        entries[projectID]
+        ?? {
+          let created = Entry()
+          entries[projectID] = created
+          return created
+        }()
       if entry.cell !== cell {
         entry.activity.detach()
         entry.cell = cell
       }
       entry.activity.show(hidden, apply: apply)
     }
-
     func startIfNeeded(_ projectID: String?, in cell: NSView) {
       if let projectID, let entry = entries[projectID], entry.cell === cell {
         entry.activity.startIfNeeded()
       }
     }
-
     func end(_ projectID: String?, in cell: NSView) {
       guard let projectID, let entry = entries[projectID], entry.cell === cell else { return }
       entry.activity.detach()
       entry.cell = nil
-      MainRunLoop.performAfterDisplay { [weak self, weak entry] in
-        MainActor.assumeIsolated {
-          guard let self, let entry, entry.cell == nil, self.entries[projectID] === entry else {
-            return
-          }
-          self.entries.removeValue(forKey: projectID)
+      MainRunLoop.onMainAfterDisplay { [weak self, weak entry] in
+        guard let self, let entry, entry.cell == nil, self.entries[projectID] === entry else {
+          return
         }
+        self.entries.removeValue(forKey: projectID)
       }
     }
   }
-
   extension SidebarProjectSource {
     func drawBackground(
       in bounds: CGRect, environment: NativeViewContext, hovered: Bool, targeted: Bool
@@ -411,26 +380,13 @@
       let rect = CGRect(
         x: inset, y: top, width: max(0, bounds.width - 2 * inset),
         height: max(0, bounds.height - top - (box.closes ? top : 1)))
-      let shape = NSBezierPath(
-        roundedRect: rect, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small)
-      let selected = opensBoard && pages.isBoardShown
-      if selected {
-        (environment.appearsActive ? Theme.selection : ThemeColor.primary.opacity(0.08))
-          .resolve(in: environment).setFill()
-        shape.fill()
-      }
-      if hovered && opensBoard {
-        ThemeColor.hover.resolve(in: environment).setFill()
-        shape.fill()
-      }
-      if targeted || (selected && environment.colorSchemeContrast == .increased) {
-        ThemeColor.border.resolve(in: environment).setStroke()
-        shape.lineWidth = targeted ? 1.5 : 1
-        shape.stroke()
-      }
+      MacSidebarRowHighlight(
+        selected: opensBoard && pages.isBoardShown, hovered: hovered && opensBoard, in: environment
+      ).draw(
+        in: rect, borderColor: targeted ? ThemeColor.border.resolve(in: environment) : nil,
+        borderWidth: targeted ? 1.5 : 1)
     }
   }
-
   @MainActor final class MacSidebarProjectRow {
     struct Closed: Equatable {
       let id: String
@@ -441,14 +397,11 @@
     let closed: Closed?
     let source: () -> SidebarProjectSource
     init(closed: Closed?, source: @escaping () -> SidebarProjectSource) {
-      self.closed = closed
-      self.source = source
+      (self.closed, self.source) = (closed, source)
     }
   }
-
   final class MacSidebarNavigationButton: NSButton {
-    private let glyph = NSImageView()
-    private let name = NativeLabel("", lines: 1)
+    private let (glyph, name) = (NSImageView(), NativeLabel("", lines: 1))
     private let count = NativeLabel("", lines: 1)
     private var source: SidebarNavigationSource?
     private struct Style: Equatable {
@@ -469,11 +422,9 @@
     private var press: @MainActor () -> Void = {}
     private var tracking: NSTrackingArea?
     private var hovered = false
-    private var symbol: String?
-    private var symbolSize: CGFloat = 0
+    private var (symbol, symbolSize): (String?, CGFloat) = (nil, 0)
     private var symbolWeight = NSFont.Weight.regular
     @objc var drawnText: String { name.value + "\t" + count.value }
-
     override init(frame: NSRect) {
       super.init(frame: frame)
       (title, isBordered, focusRingType, target, action, glyph.imageScaling) = (
@@ -489,7 +440,6 @@
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
     @objc private func activate() { press() }
-
     func show(
       _ source: SidebarNavigationSource, environment: NativeViewContext,
       fonts: MacSidebarNavigationCell.Fonts, press: @escaping @MainActor () -> Void
@@ -508,8 +458,7 @@
         selection: selection.resolve(in: environment),
         hover: ThemeColor.hover.resolve(in: environment),
         outline: environment.colorSchemeContrast == .increased
-          ? ThemeColor.border.resolve(in: environment) : nil,
-        contrast: contrast)
+          ? ThemeColor.border.resolve(in: environment) : nil, contrast: contrast)
       setAccessibilityHelp(source.hint)
       guard self.style != style else { return }
       self.style = style
@@ -525,22 +474,18 @@
           ] : [])
       (needsLayout, needsDisplay) = (true, true)
     }
-
     func showBadge(_ text: String?) {
       let value = text ?? ""
       guard count.value != value else { return }
       (count.value, needsLayout, needsDisplay) = (value, true, true)
       setAccessibilityValue(text)
     }
-
     override func accessibilityPerformPress() -> Bool {
       guard isEnabled else { return false }
       press()
       return true
     }
-
     override func menu(for event: NSEvent) -> NSMenu? { gadgetMenu() ?? super.menu(for: event) }
-
     func gridMenu() -> NSMenu? {
       guard isEnabled, let source, source.deleteGrid != nil else { return nil }
       let menu = NSMenu.sidebarMenu()
@@ -549,7 +494,6 @@
       }
       return menu
     }
-
     func gadgetMenu() -> NSMenu? {
       guard isEnabled, let source, let refresh = source.refreshPins else { return nil }
       let menu = NSMenu.sidebarMenu()
@@ -560,7 +504,6 @@
         SidebarGadgets.refreshTitle, symbol: "arrow.clockwise", enabled: true, perform: refresh)
       return menu
     }
-
     private func deleteGrid(_ identifier: String) -> Bool {
       guard isEnabled, let source, source.label.identifier == identifier,
         let delete = source.deleteGrid
@@ -568,7 +511,6 @@
       delete()
       return true
     }
-
     override var acceptsFirstResponder: Bool {
       source?.toggle != nil && super.acceptsFirstResponder
     }
@@ -577,7 +519,6 @@
         width: NSView.noIntrinsicMetric,
         height: max(Theme.Control.sidebarRow, name.intrinsicContentSize.height + 4))
     }
-
     override func layout() {
       super.layout()
       var content = bounds.insetBy(dx: Theme.Spacing.medium, dy: 0)
@@ -614,28 +555,23 @@
         rect(content.width - badgeWidth + overhang, badgeWidth, count.intrinsicContentSize.height)
       )
     }
-
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
       installHoverTracking(&tracking)
     }
     override func mouseEntered(with event: NSEvent) { (hovered, needsDisplay) = (true, true) }
     override func mouseExited(with event: NSEvent) { (hovered, needsDisplay) = (false, true) }
-
     override var focusRingMaskBounds: NSRect {
       let rect = bounds.insetBy(dx: Theme.Spacing.medium, dy: 1)
       return rect.isEmpty ? .zero : rect
     }
-
     override func drawFocusRingMask() {
       if !focusRingMaskBounds.isEmpty {
         NSBezierPath(
-          roundedRect: focusRingMaskBounds, xRadius: Theme.Radius.small,
-          yRadius: Theme.Radius.small
+          roundedRect: focusRingMaskBounds, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small
         ).fill()
       }
     }
-
     override func draw(_ dirtyRect: NSRect) {
       guard let source, let style, !focusRingMaskBounds.isEmpty else { return }
       let fill = NSBezierPath(
@@ -655,12 +591,10 @@
       if !count.value.isEmpty {
         let capsule = count.frame.insetBy(dx: 0, dy: -Theme.Spacing.tiny)
         badgeFill.setFill()
-        NSBezierPath(
-          roundedRect: capsule, xRadius: capsule.height / 2, yRadius: capsule.height / 2
-        ).fill()
+        NSBezierPath(roundedRect: capsule, xRadius: capsule.height / 2, yRadius: capsule.height / 2)
+          .fill()
       }
     }
-
     private func updateAppearance(
       for source: SidebarNavigationSource, style: Style, in environment: NativeViewContext
     ) {
@@ -687,20 +621,20 @@
       case .inbox, .filter(.running):
         let badge = ThemeContrast.attention(
           SRGB((source.item == .inbox ? Theme.unread : Theme.success).resolve(in: environment)),
-          key: style.contrast, minimum: ThemeContrast.textMinimum(increased: style.contrast.increased)
-        )
+          key: style.contrast,
+          minimum: ThemeContrast.textMinimum(increased: style.contrast.increased))
         (count.textColor, badgeFill) = (
           badge.color.color, badge.color.color.withAlphaComponent(badge.capsuleOpacity)
         )
       case .filter(.needsResponse):
         (count.textColor, badgeFill) = (
-          Theme.attention.resolve(in: environment), ThemeColor.attentionFill.resolve(in: environment)
+          Theme.attention.resolve(in: environment),
+          ThemeColor.attentionFill.resolve(in: environment)
         )
       default: (count.textColor, badgeFill) = (.secondaryLabelColor, .clear)
       }
     }
   }
-
   final class MacSidebarNavigationCell: NSTableCellView {
     struct Fonts: Equatable {
       var body = NSFont.preferredFont(forTextStyle: .body).pointSize
@@ -709,7 +643,6 @@
     private let observation = SidebarCellObservation()
     let button = MacSidebarNavigationButton()
     private var source: SidebarNavigationSource?
-
     override init(frame: NSRect) {
       super.init(frame: frame)
       addSubview(button)
@@ -720,7 +653,6 @@
       super.layout()
       if button.frame != bounds { button.frame = bounds }
     }
-
     func show(
       _ source: SidebarNavigationSource, environment: NativeViewContext, fonts: Fonts,
       select: @escaping @MainActor () -> Void
@@ -738,7 +670,6 @@
         observation.cancel()
       }
     }
-
     override func viewWillDraw() {
       observation.startIfNeeded()
       super.viewWillDraw()

@@ -19,11 +19,13 @@ pub const JAMF_COMPLIANCE_MESSAGE: &str =
     "Couldn\u{2019}t reach the server. Check your device\u{2019}s compliance status in Jamf.";
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PlatformError => "A platform error as the host reports it." {
-        pub domain: String => "The error domain (`NSURLErrorDomain` for URL loading).",
-        pub code: i64 => "The domain's code.",
-        pub localized_description: String => "The platform's localized description, shown verbatim when nothing better applies.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PlatformError { pub domain: String, pub code: i64, pub localized_description: String }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct RecoveryPage { pub url: String, pub initial_url: String }
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct RecoveryIntent { pub initial_url: String }
+}
+
+pub_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum ConnectionIntent { Recover, Connect }
 }
 
 impl PlatformError {
@@ -68,33 +70,12 @@ pub fn navigation_failure_message(
     Some(connection_error_message(error, internal_features))
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct RecoveryPage => "A page to restore after recovery, valid only for the destination it was recorded for." {
-        pub url: String => "The page to restore.",
-        pub initial_url: String => "The connection destination it was recorded under.",
-    }
-}
-
 impl RecoveryPage {
     /// The page, if `current_initial_url` is exactly the recorded destination.
     #[must_use]
     pub fn url_for(&self, current_initial_url: &str) -> Option<&str> {
         (current_initial_url == self.initial_url).then_some(self.url.as_str())
     }
-}
-
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum ConnectionIntent => "Whether a connection is a silent recovery or an explicit connect." {
-        Recover => "Re-establish the session the user was already in.",
-        Connect => "A fresh connect.",
-    }
-}
-
-/// A recovery started for one destination.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RecoveryIntent {
-    /// The destination the recovery was started for.
-    pub initial_url: String,
 }
 
 impl RecoveryIntent {
@@ -112,6 +93,7 @@ impl RecoveryIntent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::eqs;
 
     #[test]
     fn error_messages_and_recovery_matching() {
@@ -127,40 +109,30 @@ mod tests {
         );
         let timeout = err(NS_URL_ERROR_DOMAIN, -1001, "timeout");
         let other = err("Other", NS_URL_ERROR_DNS_LOOKUP_FAILED, "x");
-        assert_eq!(
-            connection_error_message(&dns, true),
-            JAMF_COMPLIANCE_MESSAGE
-        );
-        assert_eq!(connection_error_message(&dns, false), "Serveur introuvable");
-        assert_eq!(connection_error_message(&timeout, true), "timeout");
-        assert_eq!(connection_error_message(&other, true), "x");
+        let cancel = err(NS_URL_ERROR_DOMAIN, NS_URL_ERROR_CANCELLED, "c");
         let nav = |e, u| {
             navigation_failure_message(e, &Url::parse(u).unwrap(), "https://server.invalid", true)
         };
-        let cancel = err(NS_URL_ERROR_DOMAIN, NS_URL_ERROR_CANCELLED, "c");
-        assert_eq!(
-            nav(&dns, "https://server.invalid").as_deref(),
-            Some(JAMF_COMPLIANCE_MESSAGE)
-        );
-        assert_eq!(nav(&cancel, "https://server.invalid"), None);
-        assert_eq!(nav(&dns, "https://other.invalid"), None);
         let page = RecoveryPage {
             url: "https://omnigent.example.com/c/old".into(),
             initial_url: "https://omnigent.example.com".into(),
         };
-        assert_eq!(
-            page.url_for("https://omnigent.example.com"),
-            Some("https://omnigent.example.com/c/old")
-        );
-        assert_eq!(page.url_for("https://other.example.com"), None);
         let ws = "https://workspace.example.com/ml/omnigents?o=1";
         let intent = RecoveryIntent {
             initial_url: ws.into(),
         };
-        assert_eq!(intent.intent_for(ws), ConnectionIntent::Recover);
-        assert_eq!(
-            intent.intent_for("https://workspace.example.com/ml/omnigents/c/x?o=1"),
-            ConnectionIntent::Connect
-        );
+        eqs! {
+            connection_error_message(&dns, true) => JAMF_COMPLIANCE_MESSAGE;
+            connection_error_message(&dns, false) => "Serveur introuvable";
+            connection_error_message(&timeout, true) => "timeout";
+            connection_error_message(&other, true) => "x";
+            nav(&dns, "https://server.invalid").as_deref() => Some(JAMF_COMPLIANCE_MESSAGE);
+            nav(&cancel, "https://server.invalid") => None;
+            nav(&dns, "https://other.invalid") => None;
+            page.url_for("https://omnigent.example.com") => Some("https://omnigent.example.com/c/old");
+            page.url_for("https://other.example.com") => None;
+            intent.intent_for(ws) => ConnectionIntent::Recover;
+            intent.intent_for("https://workspace.example.com/ml/omnigents/c/x?o=1") => ConnectionIntent::Connect;
+        }
     }
 }

@@ -8,7 +8,6 @@ enum SidebarNavigationItem: Hashable {
   case gadget(GadgetPin)
   case extensionPage(SidebarExtensionEntry)
   case filter(SessionFilter)
-
   static func rows(_ state: SidebarViewState, gadgets: SidebarGadgets?, filters: Bool) -> [Self] {
     var rows: [Self] = [.newSession]
     if state.showsAutomations { rows.append(.automations) }
@@ -22,49 +21,54 @@ enum SidebarNavigationItem: Hashable {
     if filters { rows += [.filter(.running), .filter(.needsResponse)] }
     return rows
   }
-
   struct LabelInfo: Equatable {
     var title: String
     var symbol: String
     var identifier: String
   }
-
   var labelInfo: LabelInfo? {
     switch self {
     case .newSession:
-      .init(title: String(localized: "New session"), symbol: "plus.bubble", identifier: "sidebar-new-session")
+      .init(
+        title: String(localized: "New session"), symbol: "plus.bubble",
+        identifier: "sidebar-new-session")
     case .automations:
-      .init(title: String(localized: "Automations"), symbol: "clock", identifier: "sidebar-automations")
+      .init(
+        title: String(localized: "Automations"), symbol: "clock", identifier: "sidebar-automations")
     case .workflows:
-      .init(title: String(localized: "Workflows"), symbol: "flowchart", identifier: "sidebar-workflows")
+      .init(
+        title: String(localized: "Workflows"), symbol: "flowchart", identifier: "sidebar-workflows")
     case .inbox:
       .init(title: String(localized: "Inbox"), symbol: "tray", identifier: "sidebar-inbox")
     case .canvas:
-      .init(title: String(localized: "Canvas"), symbol: "square.grid.2x2", identifier: "sidebar-canvas")
+      .init(
+        title: String(localized: "Canvas"), symbol: "square.grid.2x2", identifier: "sidebar-canvas")
     case .usage:
       .init(title: String(localized: "Usage"), symbol: "creditcard", identifier: "sidebar-usage")
     case .grid(let grid): grid.labelInfo
     case .extensionPage(let entry):
-      .init(title: entry.label, symbol: entry.systemImage, identifier: "sidebar-extension-\(entry.id)")
+      .init(
+        title: entry.label, symbol: entry.systemImage, identifier: "sidebar-extension-\(entry.id)")
     case .filter(let filter):
-      .init(title: filter.title, symbol: filter.systemImage, identifier: "quick-filter-\(filter.rawValue)")
+      .init(
+        title: filter.title, symbol: filter.systemImage,
+        identifier: "quick-filter-\(filter.rawValue)")
     case .gadgets:
-      .init(title: String(localized: "Gadgets"), symbol: "rectangle.3.group", identifier: "sidebar-gadgets")
+      .init(
+        title: String(localized: "Gadgets"), symbol: "rectangle.3.group",
+        identifier: "sidebar-gadgets")
     case .gadget(let pin):
       .init(title: pin.name, symbol: "pin", identifier: "sidebar-gadget-" + pin.id)
     case .pagesFailure: nil
     }
   }
-
   var indent: CGFloat { if case .gadget = self { 12 } else { 0 } }
   var title: String? { destination == nil ? nil : labelInfo?.title }
-
   func isSelected(in state: SidebarViewState, selection: SidebarDestination?) -> Bool {
     if case .filter(let filter) = self { return state.quickFilter == filter }
     return destination != nil && selection == destination
       && !(self == .newSession && state.composesInFolder)
   }
-
   var destination: SidebarDestination? {
     switch self {
     case .newSession: .newSession
@@ -79,14 +83,12 @@ enum SidebarNavigationItem: Hashable {
     }
   }
 }
-
 nonisolated extension SessionFilter {
   func sidebarHelp(active: Bool) -> String { active ? "Show all sessions" : "Show only: \(title)" }
   func sidebarHint(active: Bool) -> String {
     active ? "Shows all sessions" : "Shows only these sessions"
   }
 }
-
 struct SidebarNavigationSource {
   let item: SidebarNavigationItem
   let label: SidebarNavigationItem.LabelInfo
@@ -98,17 +100,17 @@ struct SidebarNavigationSource {
   var deleteGrid: (@MainActor () -> Void)?
   var help: String?
   var hint: String?
-
   private static func badgeText(_ count: Int?) -> String? {
     count.flatMap { $0 > 0 ? String($0) : nil }
   }
-
   init?(
     _ item: SidebarNavigationItem, state: SidebarViewState, selection: SidebarDestination?,
     actions: SidebarActions, gadgets: SidebarGadgets? = nil
   ) {
     guard let label = item.labelInfo else { return nil }
-    (self.item, self.label, selected) = (item, label, item.isSelected(in: state, selection: selection))
+    (self.item, self.label, selected) = (
+      item, label, item.isSelected(in: state, selection: selection)
+    )
     switch item {
     case .gadgets:
       guard let gadgets else { return nil }
@@ -133,7 +135,6 @@ struct SidebarNavigationSource {
     }
   }
 }
-
 /// Visible sidebar row order for session navigation and numbered shortcuts.
 public enum SidebarNavigationOrder {
   static let collapsedSectionsKey = "omnigent:sidebar-collapsed-sections"
@@ -141,7 +142,6 @@ public enum SidebarNavigationOrder {
   nonisolated static func scoped(_ key: String, account: String?) -> String {
     account.map { "\(key):\($0)" } ?? key
   }
-
   /// Adopts legacy device-wide disclosures for the first identified account.
   @MainActor public static func adoptLegacyDisclosures(
     for account: String, defaults: UserDefaults = .standard
@@ -156,12 +156,10 @@ public enum SidebarNavigationOrder {
     }
     defaults.set(account, forKey: owner)
   }
-
   /// Saved expanded project folder IDs for `account`.
   public static func expandedProjects(account: String? = nil, defaults: UserDefaults = .standard)
     -> Set<String>
   { lines(defaults.string(forKey: scoped(expandedProjectsKey, account: account))) }
-
   /// Visible session IDs top to bottom across open sections and expanded projects.
   @MainActor public static func sessionIDs(
     _ state: SidebarViewState, defaults: UserDefaults = .standard
@@ -173,19 +171,16 @@ public enum SidebarNavigationOrder {
       expandedProjects: expandedProjects(account: state.disclosureAccount, defaults: defaults),
       defaults: defaults)
   }
-
   /// First ten unique non-draft visible session IDs for numbered keyboard shortcuts.
   @MainActor public static func numberedIDs(
     _ state: SidebarViewState, defaults: UserDefaults = .standard
   ) -> [String] {
     numbered(sessionIDs(state, defaults: defaults), drafts: Set(state.nestedDrafts.keys))
   }
-
   static func numbered(_ ids: [String], drafts: Set<String>) -> [String] {
     var seen = Set<String>()
     return Array(ids.filter { !drafts.contains($0) && seen.insert($0).inserted }.prefix(10))
   }
-
   /// Visible session IDs in the Pinned section, or empty while Pinned is collapsed.
   @MainActor public static func pinnedIDs(
     _ state: SidebarViewState, defaults: UserDefaults = .standard
@@ -197,12 +192,10 @@ public enum SidebarNavigationOrder {
     else { return [] }
     return state.visibleRows(pinned.sessions, in: .section(pinned.title)).map(\.id)
   }
-
   /// Saved-order IDs top to bottom for Pinned or a project group.
   public static func groupIDs(_ group: SessionGroup, in state: SidebarViewState) -> [String] {
     SidebarSections.orderIDs(SidebarSections.units(of: group, in: state), in: group)
   }
-
   /// Returns the session `offset` rows from `current`, wrapping at the ends.
   public static func step(from current: String?, by offset: Int, in ids: [String]) -> String? {
     guard !ids.isEmpty else { return nil }
@@ -212,15 +205,13 @@ public enum SidebarNavigationOrder {
     let next = ids[((index + offset) % ids.count + ids.count) % ids.count]
     return next == current ? nil : next
   }
-
   /// Expands any collapsed section, project folder, or family hiding `sessionID`.
   @MainActor public static func reveal(
     _ sessionID: String, in state: SidebarViewState, defaults: UserDefaults = .standard
   ) -> Set<String> {
     let family = state.list.sessions.first { $0.id == sessionID }?.family?.id ?? sessionID
     let (sections, folder) = (
-      SidebarSections.sections(state),
-      state.projects.first { $0.sessionIds.contains(sessionID) }
+      SidebarSections.sections(state), state.projects.first { $0.sessionIds.contains(sessionID) }
     )
     let scopes =
       sections.map { SidebarFamilyScope.section($0.title) }
@@ -243,7 +234,6 @@ public enum SidebarNavigationOrder {
     }
     return state.collapsedFamilies.subtracting(scopes.map { $0.key(family: family) })
   }
-
   static func sessionIDs(
     _ state: SidebarViewState, collapsed: Set<String>, expandedProjects: Set<String>,
     shownInProject: [String: Int] = [:], defaults: UserDefaults = .standard
@@ -265,12 +255,10 @@ public enum SidebarNavigationOrder {
         }
       }
   }
-
   static func lines(_ text: String?) -> Set<String> {
     Set((text ?? "").split(separator: "\n").map(String.init))
   }
 }
-
 nonisolated extension SidebarViewState {
   var composesInFolder: Bool {
     composingFolderID.map { id in projects.contains { $0.id == id } } ?? false
@@ -279,7 +267,6 @@ nonisolated extension SidebarViewState {
   public func destination(of session: SessionSummary) -> SidebarDestination {
     nestedDrafts[session.id].map { .nestedSession(sourceID: $0) } ?? .session(session.id)
   }
-
   @MainActor func rowActions(_ session: SessionSummary, _ actions: SessionListActions)
     -> SessionListActions
   {
@@ -293,14 +280,12 @@ nonisolated extension SidebarViewState {
     return draftActions
   }
 }
-
 /// Tracks rows whose sidebar placement depends on draft marks in status grouping or filters.
 nonisolated public struct SidebarDraftRows {
   private let index: SidebarFamilies.Index
   private let families: [String: [SessionSummary]]
   private let filters: SidebarSessionFilters
   private let projectIDs: [String: String]
-
   /// Builds a lookup when the current grouping or saved filter uses a session's status.
   public init?(_ state: SidebarViewState, filters: SidebarSessionFilters) {
     guard state.display.groupBy == .status || filters.status != nil else { return nil }
@@ -315,7 +300,6 @@ nonisolated public struct SidebarDraftRows {
     }
     self.families = families
   }
-
   /// Whether changed draft marks moved a visible row or changed its filter membership.
   public func moved(_ ids: Set<String>, from previous: SidebarViewState, to next: SidebarViewState)
     -> Bool
@@ -329,22 +313,24 @@ nonisolated public struct SidebarDraftRows {
       if filters.status != nil,
         filters.matches(row, in: previous, projectID: projectIDs[id])
           != filters.matches(row, in: next, projectID: projectIDs[id])
-      { return true }
+      {
+        return true
+      }
       guard next.display.groupBy == .status, !index.pinnedIDs.contains(id) else { continue }
       guard let family = row.family?.id, let members = families[family] else { return true }
       if checkedFamilies.insert(family).inserted,
         status(of: members, in: previous) != status(of: members, in: next)
-      { return true }
+      {
+        return true
+      }
     }
     return false
   }
-
   private func status(of members: [SessionSummary], in state: SidebarViewState) -> String? {
     let titles = Set(members.map { SidebarSections.statusTitle($0, state: state) })
     return SidebarSections.statusTitles.first(where: titles.contains)
   }
 }
-
 nonisolated enum SidebarSections {
   struct Section: Identifiable, Hashable {
     let title: String
@@ -354,12 +340,10 @@ nonisolated enum SidebarSections {
     var isPinned = false
     var id: String { title }
   }
-
   static let statusTitles = ["Needs attention", "Unread", "Working", "Draft", "Done"]
   static let dateBuckets = [
     "today", "yesterday", "in the last 7 days", "in the last 30 days", "earlier",
   ]
-
   static func recents(_ state: SidebarViewState, limit: Int = 10) -> [SessionSummary] {
     guard limit > 0 else { return [] }
     let roots = state.list.sessions.lazy.filter {
@@ -374,7 +358,6 @@ nonisolated enum SidebarSections {
     }
     return Array(order(candidates, by: .recent, state: state).prefix(limit))
   }
-
   static func sections(
     _ state: SidebarViewState, calendar: Calendar = .current, index: SidebarFamilies.Index? = nil
   ) -> [Section] {
@@ -397,20 +380,16 @@ nonisolated enum SidebarSections {
     return (pinned.isEmpty ? [] : [Section(title: "Pinned", sessions: pinned, isPinned: true)])
       + groups
   }
-
   private static func order(
     _ sessions: [SessionSummary], by sort: SessionGroupSort, custom: [String] = [],
     state: SidebarViewState
   ) -> [SessionSummary] { sort.ordered(sessions, createdAt: state.createdAt, custom: custom) }
-
   private static func families(_ sessions: [SessionSummary], state: SidebarViewState)
     -> [SessionSummary]
   { SidebarFamilies.ordered(sessions, createdAt: state.createdAt) }
-
   static func pinned(_ state: SidebarViewState) -> [SessionSummary] {
     pinned(state, pinnedIDs: SidebarFamilies.pinnedIDs(state.list.sessions))
   }
-
   private static func pinned(_ state: SidebarViewState, pinnedIDs: Set<String>) -> [SessionSummary]
   {
     guard !pinnedIDs.isEmpty else { return [] }
@@ -419,11 +398,9 @@ nonisolated enum SidebarSections {
         state.list.sessions.filter { pinnedIDs.contains($0.id) }, by: state.sort(of: .pinned),
         state: state), state: state)
   }
-
   static func sessions(of project: SessionProject, in state: SidebarViewState) -> [SessionSummary] {
     sessions(of: project, in: state, index: SidebarFamilies.Index(state.list.sessions))
   }
-
   static func sessions(
     of project: SessionProject, in state: SidebarViewState, index: SidebarFamilies.Index,
     ordered: Bool = true
@@ -441,7 +418,6 @@ nonisolated enum SidebarSections {
           sessions, by: sort, custom: state.groupSorts.customOrder[group.key] ?? [], state: state),
         state: state)
   }
-
   static func rows(of group: SessionGroup, in state: SidebarViewState) -> [SessionSummary] {
     switch group {
     case .pinned: pinned(state)
@@ -449,7 +425,6 @@ nonisolated enum SidebarSections {
       state.projects.first { $0.id == id }.map { sessions(of: $0, in: state) } ?? []
     }
   }
-
   private static func defaultSections(
     pinned: [SessionSummary], rest sessions: [SessionSummary], state: SidebarViewState
   ) -> [Section] {
@@ -462,12 +437,12 @@ nonisolated enum SidebarSections {
         rest.append(session)
       }
     }
-    return (pinned.isEmpty ? [] : [Section(title: "Pinned", sessions: pinned, isPinned: true)])
-      + [Section(title: "Projects", sessions: [], isProjects: true)]
-      + (shared.isEmpty ? [] : [Section(title: "Shared", sessions: shared)])
-      + [Section(title: "Sessions", sessions: families(rest, state: state), showsDisplayMenu: true)]
+    return (pinned.isEmpty ? [] : [Section(title: "Pinned", sessions: pinned, isPinned: true)]) + [
+      Section(title: "Projects", sessions: [], isProjects: true)
+    ] + (shared.isEmpty ? [] : [Section(title: "Shared", sessions: shared)]) + [
+      Section(title: "Sessions", sessions: families(rest, state: state), showsDisplayMenu: true)
+    ]
   }
-
   private static func statusSections(_ sessions: [SessionSummary], state: SidebarViewState)
     -> [Section]
   {
@@ -477,7 +452,6 @@ nonisolated enum SidebarSections {
     return withMenu(
       statusTitles.map { Section(title: $0, sessions: buckets[$0] ?? []) }, keepEmpty: "Working")
   }
-
   private static func buckets(
     _ sessions: [SessionSummary], rule: SidebarFamilies.GroupRule, state: SidebarViewState,
     title: (SessionSummary) -> String
@@ -490,7 +464,6 @@ nonisolated enum SidebarSections {
     }
     return buckets.mapValues { families($0, state: state) }
   }
-
   static func statusTitle(_ session: SessionSummary, state: SidebarViewState) -> String {
     switch session.attention {
     case .needsYou, .failed: "Needs attention"
@@ -500,7 +473,6 @@ nonisolated enum SidebarSections {
         ? "Unread" : (state.rowInfo[session.id]?.hasDraft == true ? "Draft" : "Done")
     }
   }
-
   private static func harnessSections(_ sessions: [SessionSummary], state: SidebarViewState)
     -> [Section]
   {
@@ -510,7 +482,6 @@ nonisolated enum SidebarSections {
     let order = buckets.keys.sorted { $0.localizedCompare($1) == .orderedAscending }
     return withMenu(order.map { Section(title: $0, sessions: buckets[$0] ?? []) })
   }
-
   private static func dateSections(
     _ sessions: [SessionSummary], state: SidebarViewState, calendar: Calendar
   ) -> [Section] {
@@ -529,7 +500,6 @@ nonisolated enum SidebarSections {
         buckets[bucket].map { Section(title: "\(prefix) \(bucket)", sessions: $0) }
       })
   }
-
   struct DateBuckets {
     private let today: Date
     private let yesterday: Date
@@ -551,7 +521,6 @@ nonisolated enum SidebarSections {
       return "earlier"
     }
   }
-
   private static func withMenu(_ sections: [Section], keepEmpty: String? = nil) -> [Section] {
     var result = sections.filter { !$0.sessions.isEmpty || $0.title == keepEmpty }
     if result.isEmpty { result = [Section(title: "Sessions", sessions: [])] }

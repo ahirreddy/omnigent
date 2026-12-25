@@ -2,12 +2,9 @@
 
 use serde_json::{Map, Value};
 
-use super::json::{
-    as_object, nested_str, opt_array, opt_bool, opt_bool_or, opt_object, opt_objects, opt_str,
-    opt_str_trimmed, opt_strings, opt_u64, req_str, req_u64,
-};
+use super::json::Obj;
 use super::pull_requests::{PullRequestStatus, SessionPullRequest};
-use super::requests::{malformed, rejection_message, validate_identifier};
+use super::requests::{malformed, malformed_detail, rejected, rejection_message, session_path};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 
@@ -18,24 +15,16 @@ pub mod polling;
 #[path = "pull_request_reviews.rs"]
 pub mod reviews;
 
-use crate::macros::{pub_enums, pub_structs};
+use crate::macros::{pub_structs, str_table};
 use polling::PullRequestPolling;
 
 /// What a read that needs the session's host says while the host is offline.
 pub const HOST_OFFLINE: &str =
     "The session's host is offline. Send a message to reconnect it, then refresh.";
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PullRequestCondition => "Where a pull request stands, as the web's status chip names it." {
-        Conflict => "GitHub reports merge conflicts.",
-        ChecksFailing => "A check failed.",
-        Ready => "Checks passed and GitHub reports the PR mergeable.",
-        ChecksRunning => "Checks are still running.",
-        Open => "Open, with nothing more known.",
-        Draft => "Open as a draft.",
-        Unknown => "The state is not known.",
-        Merged => "Merged.",
-        Closed => "Closed without merging.",
+client_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PullRequestCondition => "Pull request status chip condition." {
+        Conflict, ChecksFailing, Ready, ChecksRunning, Open, Draft, Unknown, Merged, Closed,
     }
 }
 
@@ -69,231 +58,136 @@ impl PullRequestCondition {
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum CheckBucket => "Which bucket a CI check fell in." {
-        Passing => "Passed.",
-        Failing => "Failed.",
-        Pending => "Queued or running.",
-        Cancelled => "Cancelled.",
-        Skipped => "Skipped.",
+client_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum CheckBucket => "CI check outcome bucket." {
+        Passing, Failing, Pending, Cancelled, Skipped,
     }
 }
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct CheckRun => "One CI check." {
-        pub name: String => "The job name.",
-        pub bucket: CheckBucket => "Its bucket.",
-        pub url: Option<String> => "Its page, when known.",
+        pub name: String, pub bucket: CheckBucket, pub url: Option<String>,
     }
     #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestChecks => "The PR's CI checks." {
-        pub passing: u64 => "Passed.",
-        pub failing: u64 => "Failed.",
-        pub pending: u64 => "Running.",
-        pub cancelled: u64 => "Cancelled.",
-        pub skipped: u64 => "Skipped.",
-        pub total: u64 => "All of them.",
-        pub partial: bool => "Some checks could not be read; the counts cover the rest.",
-        pub runs: Vec<CheckRun> => "Each check.",
+        pub passing: u64, pub failing: u64, pub pending: u64, pub cancelled: u64,
+        pub skipped: u64, pub total: u64, pub partial: bool, pub runs: Vec<CheckRun>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestComment => "A top-level conversation comment." {
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub publication: Option<super::pull_request_publication::CommentPublication> => "Provider actions and reactions for this exact comment.",
-        pub author: Option<String> => "The author's login.",
-        pub body: String => "Markdown.",
-        pub created_at: Option<String> => "ISO-8601 creation time.",
-        pub url: Option<String> => "The comment's page.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestComment => "Top-level conversation comment." {
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub publication: Option<super::pull_request_publication::CommentPublication>,
+        pub author: Option<String>, pub body: String, pub created_at: Option<String>, pub url: Option<String>,
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TimelineEventKind => "What a timeline event records." {
-        Commit => "A commit on the PR's branch.",
-        ForcePush { previous_sha: Option<String> => "The head the push replaced." } => "A force push, from the head before it.",
+client_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum TimelineEventKind => "Pull request timeline event kind." {
+        Commit, ForcePush { previous_sha: Option<String> },
     }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestTimelineEvent => "A commit or force push in the PR's activity." {
-        pub id: String => "Stable id.",
-        pub kind: TimelineEventKind => "Commit or force push.",
-        pub author: Option<String> => "Who made it.",
-        pub created_at: Option<String> => "ISO-8601: the commit time, or the push time.",
-        pub url: Option<String> => "The commit or push on the provider.",
-        pub sha: Option<String> => "The commit.",
-        pub message: Option<String> => "The commit message.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestTimelineEvent => "Commit or force push in PR activity." {
+        pub id: String, pub kind: TimelineEventKind, pub author: Option<String>,
+        pub created_at: Option<String>, pub url: Option<String>, pub sha: Option<String>, pub message: Option<String>,
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ReviewerKind => "A user or a team." {
-        User => "A user, by login.",
-        Team => "A team, by slug.",
+client_enums! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ReviewerKind => "User or team reviewer." {
+        User, Team,
     }
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ReviewState => "Where a reviewer's review stands." {
-        Pending => "Requested, not reviewed yet.",
-        Approved => "Approved.",
-        Commented => "Commented.",
-        ChangesRequested => "Asked for changes.",
-        Dismissed => "The review was dismissed.",
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum ReviewState => "Reviewer review state." {
+        Pending, Approved, Commented, ChangesRequested, Dismissed,
     }
 }
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestReviewer => "A reviewer on the PR." {
-        pub login: String => "Login or team slug.",
-        pub kind: ReviewerKind => "User or team.",
-        pub state: ReviewState => "Their review.",
+        pub login: String, pub kind: ReviewerKind, pub state: ReviewState,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestLabel => "A label on the PR or offered by its repository." {
-        pub name: String => "The name.",
-        pub color: Option<String> => "Six hex digits without `#`.",
-        pub description: Option<String> => "What it means.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestLabel => "PR or repository label." {
+        pub name: String, pub color: Option<String>, pub description: Option<String>,
     }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AutoMerge => "Auto-merge, when it is on." {
-        pub merge_method: Option<String> => "The provider's method name, for example `SQUASH`.",
-        pub enabled_by: Option<String> => "Who turned it on.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct AutoMerge => "Auto-merge configuration when enabled." {
+        pub merge_method: Option<String>, pub enabled_by: Option<String>,
     }
-    #[allow(clippy::struct_excessive_bools, reason = "independent facts the host reports about one PR")] #[derive(Debug, Clone, PartialEq, Eq)] pub struct PullRequestDetail => "The selected PR as the host read it from its provider." {
-        pub number: u64 => "The number.",
-        pub title: String => "The title.",
-        pub url: String => "The PR page.",
-        pub status: PullRequestStatus => "Open, draft, merged or closed.",
-        pub condition: PullRequestCondition => "The status chip's condition, from the state, checks and merge state.",
-        pub author: Option<String> => "The author's login.",
-        pub base_ref: Option<String> => "The branch merged into.",
-        pub head_ref: Option<String> => "The PR's branch.",
-        pub head_sha: Option<String> => "The head commit, which a merge must still match.",
-        pub base_sha: Option<String> => "The base commit the PR's diff is against.",
-        pub head_repository_url: Option<String> => "The web page of the source (possibly fork) repository; `None` when unknown or deleted.",
-        pub body: Option<String> => "Markdown description.",
-        pub checks: PullRequestChecks => "CI.",
-        pub checks_supported: bool => "`false` when the signed-in account cannot read checks.",
-        pub comments: Vec<PullRequestComment> => "Conversation comments, oldest first.",
-        pub comments_partial: bool => "Some comments could not be read.",
-        pub timeline_events: Vec<PullRequestTimelineEvent> => "Commits and force pushes, oldest first; empty from hosts that do not report them.",
-        pub timeline_partial: bool => "Some commit and push history could not be read.",
-        pub reviewers: Option<Vec<PullRequestReviewer>> => "Reviewers; `None` when the host does not report them.",
-        pub labels: Option<Vec<PullRequestLabel>> => "Labels; `None` when the host does not report them.",
-        pub merge_state_status: Option<String> => "GitHub's `mergeStateStatus` (`CLEAN`, `BLOCKED`, …); `None` when not reported.",
-        pub reports_merge_state: bool => "Whether the host reports a merge state at all (it can merge from the panel).",
-        pub auto_merge: Option<AutoMerge> => "Auto-merge, when on.",
+    #[derive(Debug, Clone, PartialEq, Eq)] pub struct PullRequestDetail => "Live PR detail from the session's host." {
+        pub number: u64, pub title: String, pub url: String,
+        pub status: PullRequestStatus, pub condition: PullRequestCondition,
+        pub author: Option<String>, pub base_ref: Option<String>, pub head_ref: Option<String>,
+        pub head_sha: Option<String>, pub base_sha: Option<String>, pub head_repository_url: Option<String>,
+        pub body: Option<String>, pub checks: PullRequestChecks, pub checks_supported: bool,
+        pub comments: Vec<PullRequestComment>, pub comments_partial: bool,
+        pub timeline_events: Vec<PullRequestTimelineEvent>, pub timeline_partial: bool,
+        pub reviewers: Option<Vec<PullRequestReviewer>>, pub labels: Option<Vec<PullRequestLabel>>,
+        pub merge_state_status: Option<String>, pub reports_merge_state: bool, pub auto_merge: Option<AutoMerge>,
     }
-    #[allow(clippy::struct_excessive_bools, reason = "independent capability flags the host reports")] #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestCapabilities => "What the panel can do with the selected PR." {
-        pub label_editing: bool => "Labels can be added and removed.",
-        pub merging: bool => "The PR can be merged and auto-merge turned off.",
-        pub comment_posting: bool => "Conversation comments can be posted.",
-        pub reviewer_editing: bool => "Reviews can be requested and withdrawn.",
-        pub details_editing: bool => "The title and description can be edited.",
-        pub attachment_uploads: bool => "Images and videos can be uploaded into the description.",
-        pub review_threads: bool => "Inline review threads can be read.",
-        pub review_thread_replies: bool => "Review threads can be replied to.",
-        pub review_thread_creation: bool => "Review threads can be started on the diff.",
-        pub commit_history: bool => "The PR's commits can be listed and read one at a time.",
-        pub line_counts: bool => "The changed files carry line counts.",
-        pub linked_pr_diff: bool => "A linked PR outside the workspace branch can be diffed.",
-        pub account_switching: bool => "The provider account can be switched.",
-        pub base_remote_selection: bool => "The base remote can be chosen.",
-        pub merge_as_account: bool => "A merge can run as a chosen account.",
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestCapabilities => "Actions supported on the selected PR." {
+        pub label_editing: bool, pub merging: bool, pub comment_posting: bool,
+        pub reviewer_editing: bool, pub details_editing: bool, pub attachment_uploads: bool,
+        pub review_threads: bool, pub review_thread_replies: bool, pub review_thread_creation: bool,
+        pub commit_history: bool, pub line_counts: bool, pub linked_pr_diff: bool,
+        pub account_switching: bool, pub base_remote_selection: bool, pub merge_as_account: bool,
     }
 }
 
 impl PullRequestCapabilities {
-    const LEGACY_GITHUB: Self = Self {
-        label_editing: false,
-        merging: false,
-        comment_posting: false,
-        reviewer_editing: false,
-        details_editing: false,
-        attachment_uploads: false,
-        review_threads: false,
-        review_thread_replies: false,
-        review_thread_creation: false,
-        commit_history: false,
-        line_counts: true,
-        linked_pr_diff: true,
-        account_switching: true,
-        base_remote_selection: true,
-        merge_as_account: false,
-    };
-
-    fn decode(object: Option<&Map<String, Value>>) -> Result<Self, String> {
-        let Some(caps) = object else {
-            return Ok(Self::LEGACY_GITHUB);
+    fn decode(obj: Option<Obj<'_>>) -> Result<Self, String> {
+        let Some(caps) = obj else {
+            return Ok(Self {
+                line_counts: true,
+                linked_pr_diff: true,
+                account_switching: true,
+                base_remote_selection: true,
+                ..Self::default()
+            });
         };
-        let flag = |key: &str| opt_bool(caps, key).map(Option::unwrap_or_default);
-        Ok(Self {
-            label_editing: flag("label_editing")?,
-            merging: flag("merging")?,
-            comment_posting: flag("comment_posting")?,
-            reviewer_editing: flag("reviewer_editing")?,
-            details_editing: flag("details_editing")?,
-            attachment_uploads: flag("attachment_uploads")?,
-            review_threads: flag("review_threads")?,
-            review_thread_replies: flag("review_thread_replies")?,
-            review_thread_creation: flag("review_thread_creation")?,
-            commit_history: flag("commit_history")?,
-            line_counts: flag("line_counts")?,
-            linked_pr_diff: flag("linked_pr_diff")?,
-            account_switching: flag("account_switching")?,
-            base_remote_selection: flag("base_remote_selection")?,
-            merge_as_account: flag("merge_as_account")?,
-        })
+        decode_obj! { caps => Self {
+            label_editing: bool, merging: bool, comment_posting: bool, reviewer_editing: bool,
+            details_editing: bool, attachment_uploads: bool, review_threads: bool,
+            review_thread_replies: bool, review_thread_creation: bool, commit_history: bool,
+            line_counts: bool, linked_pr_diff: bool, account_switching: bool,
+            base_remote_selection: bool, merge_as_account: bool,
+        }}
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PullRequestAvailability => "Why there is no PR to show, or that there is one." {
-        Ready => "[`PullRequestInfo::pull_request`] is set.",
-        NoPullRequest => "The workspace branch has no PR yet.",
-        NotAGitRepository => "The workspace is not a git checkout.",
-        HostOutdated => "The host predates the pull request route.",
-        UnsupportedRemote { remote_host: Option<String> => "The remote's host, when known." } => "No supported provider serves the workspace's remote.",
-        NoCli { cli: String => "The CLI's name, for example `gh`." } => "The provider's CLI is missing and nothing is signed in.",
-        RepositoryUnresolved { hint: Option<String> => "Sign-in guidance from the host." } => "Not signed in to the provider, or the upstream repository cannot be read.",
-        Unavailable => "Nothing to show (no workspace, or the provider failed; see the warnings).",
+client_enums! {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))] pub enum PullRequestAvailability => "PR availability state." {
+        Ready, NoPullRequest, NotAGitRepository, HostOutdated,
+        UnsupportedRemote { remote_host: Option<String> },
+        NoCli { cli: String },
+        RepositoryUnresolved { hint: Option<String> },
+        Unavailable,
     }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestBaseRemote => "A checkout remote the workspace provider offers as its pull request base." {
-        pub name: String => "Git's local remote name.",
-        pub repository: String => "The repository on the workspace forge.",
-        pub selected: bool => "Git's explicitly configured provider base.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestBaseRemote => "Checkout remote offered as a PR base." {
+        pub name: String, pub repository: String, pub selected: bool,
     }
-    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestAccount => "An account the provider's CLI is signed in as on the host." {
-        pub login: String => "The login.",
-        pub active: bool => "The CLI's active account for the host.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub state: Option<String> => "The host's authentication check, when reported.",
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestAccount => "Signed-in provider CLI account on the host." {
+        pub login: String, pub active: bool,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub state: Option<String>,
     }
-    #[derive(Debug, Clone, PartialEq)] pub struct PullRequestInfo => "`session.github.info`: the session's linked PRs, the selected one's detail, and what the panel can do with it." {
-        pub availability: PullRequestAvailability => "Whether there is a PR to show, or why not.",
-        pub provider: Option<String> => "The provider's id (`github`, `gitlab`, `azure_devops`); `None` when no provider serves the workspace.",
-        pub provider_name: Option<String> => "The provider's name (\"GitHub\").",
-        pub number_prefix: String => "What precedes a PR number: `#`, or `!` on Azure DevOps.",
-        pub branch: Option<String> => "The workspace branch, or the PR's head.",
-        pub repository: Option<String> => "`owner/name`.",
-        pub base_ref: Option<String> => "The PR's base branch.",
-        pub selected_url: Option<String> => "The PR the detail is for.",
-        pub tracking_available: bool => "The host links and unlinks PRs per session.",
-        pub linked: Vec<SessionPullRequest> => "The session's linked PRs.",
-        pub warnings: Vec<String> => "Provider warnings to show above the panel.",
-        pub capabilities: PullRequestCapabilities => "What the panel can change.",
-        pub pull_request: Option<PullRequestDetail> => "The selected PR.",
-        pub polling: PullRequestPolling => "How often readers of this info re-read it.",
-        pub accounts: Vec<PullRequestAccount> => "The accounts the provider's CLI is signed in as; empty when the host lists none.",
-        pub selected_account: Option<String> => "The account the host reads and writes this PR as.",
-        pub base_remotes: Vec<PullRequestBaseRemote> => "Checkout-scoped choices.",
-        pub request_name: Option<String> => "What the provider calls a PR (\"merge request\"); `None` for GitHub's \"pull request\".",
-        pub workspace_host: Option<String> => "The workspace checkout's forge host, independent of the selected pull request.",
+    #[derive(Debug, Clone, PartialEq)] pub struct PullRequestInfo => "Session's linked PRs, selected detail, and capabilities." {
+        pub availability: PullRequestAvailability, pub provider: Option<String>,
+        pub provider_name: Option<String>, pub number_prefix: String,
+        pub branch: Option<String>, pub repository: Option<String>, pub base_ref: Option<String>,
+        pub selected_url: Option<String>, pub tracking_available: bool,
+        pub linked: Vec<SessionPullRequest>, pub warnings: Vec<String>,
+        pub capabilities: PullRequestCapabilities, pub pull_request: Option<PullRequestDetail>,
+        pub polling: PullRequestPolling, pub accounts: Vec<PullRequestAccount>,
+        pub selected_account: Option<String>, pub base_remotes: Vec<PullRequestBaseRemote>,
+        pub request_name: Option<String>, pub workspace_host: Option<String>,
     }
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestPatch => "A patch of the selected PR: the whole PR, one commit, or the changes since a commit." {
-        pub patch: String => "One unified diff; empty when there are no changes.",
-        pub unavailable: Option<String> => "Why the host cannot diff it, already worded for the reader.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub head_sha: Option<String> => "The head the patch was read at, when the host names it.",
-        #[cfg_attr(feature = "uniffi", uniffi(default))] pub base_sha: Option<String> => "The base the patch was read at, when the host names it.",
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct PullRequestPatch => "Unified-diff patch for a pull request." {
+        pub patch: String, pub unavailable: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub head_sha: Option<String>,
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub base_sha: Option<String>,
     }
 }
 
-fn reviewer_kind(value: Option<&str>) -> ReviewerKind {
+pub(super) fn reviewer_kind(value: Option<&str>) -> ReviewerKind {
     if value == Some("team") {
         ReviewerKind::Team
     } else {
@@ -302,123 +196,86 @@ fn reviewer_kind(value: Option<&str>) -> ReviewerKind {
 }
 
 fn review_state(value: Option<&str>) -> ReviewState {
-    match value {
-        Some("APPROVED") => ReviewState::Approved,
-        Some("COMMENTED") => ReviewState::Commented,
-        Some("CHANGES_REQUESTED") => ReviewState::ChangesRequested,
-        Some("DISMISSED") => ReviewState::Dismissed,
-        _ => ReviewState::Pending,
+    str_table! { value.unwrap_or_default();
+        "APPROVED" => ReviewState::Approved, "COMMENTED" => ReviewState::Commented,
+        "CHANGES_REQUESTED" => ReviewState::ChangesRequested, "DISMISSED" => ReviewState::Dismissed,
     }
+    .unwrap_or(ReviewState::Pending)
 }
 
 fn check_bucket(value: &str) -> Option<CheckBucket> {
-    match value {
-        "passing" => Some(CheckBucket::Passing),
-        "failing" => Some(CheckBucket::Failing),
-        "pending" => Some(CheckBucket::Pending),
-        "cancelled" => Some(CheckBucket::Cancelled),
-        "skipped" => Some(CheckBucket::Skipped),
-        _ => None,
+    str_table! { value;
+        "passing" => CheckBucket::Passing, "failing" => CheckBucket::Failing,
+        "pending" => CheckBucket::Pending, "cancelled" => CheckBucket::Cancelled,
+        "skipped" => CheckBucket::Skipped,
     }
 }
 
-fn decode_checks(object: Option<&Map<String, Value>>) -> Result<PullRequestChecks, String> {
-    let Some(object) = object else {
+fn decode_checks(obj: Option<Obj<'_>>) -> Result<PullRequestChecks, String> {
+    let Some(obj) = obj else {
         return Ok(PullRequestChecks::default());
     };
-    let count = |key: &str| opt_u64(object, key).map(Option::unwrap_or_default);
     let mut runs = Vec::new();
-    for run in opt_objects(object, "runs")? {
-        if let Some(bucket) = opt_str(run, "bucket")?.as_deref().and_then(check_bucket) {
+    for run in obj.map_objs("runs", Ok)? {
+        if let Some(bucket) = run.str("bucket")?.as_deref().and_then(check_bucket) {
             runs.push(CheckRun {
-                name: opt_str(run, "name")?.unwrap_or_default(),
+                name: run.str_or("name")?,
                 bucket,
-                url: opt_str(run, "url")?,
+                url: run.str("url")?,
             });
         }
     }
-    Ok(PullRequestChecks {
-        passing: count("passing")?,
-        failing: count("failing")?,
-        pending: count("pending")?,
-        cancelled: count("cancelled")?,
-        skipped: count("skipped")?,
-        total: count("total")?,
-        partial: opt_bool_or(object, "partial", false)?,
-        runs,
-    })
+    decode_obj! { obj => PullRequestChecks {
+        passing: u64, failing: u64, pending: u64, cancelled: u64, skipped: u64, total: u64,
+        partial: bool, = runs,
+    }}
 }
 
 /// Decodes the labels of a PR or a repository.
-/// # Errors
-/// A description of the first malformed label.
 pub fn decode_labels(
     object: &Map<String, Value>,
     key: &str,
 ) -> Result<Vec<PullRequestLabel>, String> {
-    opt_objects(object, key)?
-        .into_iter()
-        .map(|label| {
-            Ok(PullRequestLabel {
-                name: req_str(label, "name")?,
-                color: opt_str(label, "color")?,
-                description: opt_str(label, "description")?,
-            })
-        })
-        .collect()
+    Obj(object).map_objs(key, |label| {
+        decode_obj! { label => PullRequestLabel { name: req_str, color: str, description: str } }
+    })
 }
 
 /// Decodes a PR's reviewers.
-/// # Errors
-/// A description of the first malformed reviewer.
 pub fn decode_reviewers(
     object: &Map<String, Value>,
     key: &str,
 ) -> Result<Vec<PullRequestReviewer>, String> {
-    opt_objects(object, key)?
-        .into_iter()
-        .map(|reviewer| {
-            Ok(PullRequestReviewer {
-                login: req_str(reviewer, "login")?,
-                kind: reviewer_kind(opt_str(reviewer, "kind")?.as_deref()),
-                state: review_state(opt_str(reviewer, "state")?.as_deref()),
-            })
-        })
-        .collect()
-}
-
-/// Decodes one conversation comment.
-/// # Errors
-/// A description of the first malformed field.
-pub fn decode_comment(comment: &Map<String, Value>) -> Result<PullRequestComment, String> {
-    Ok(PullRequestComment {
-        publication: super::pull_request_publication::CommentPublication::read(comment),
-        author: opt_str(comment, "author")?,
-        body: opt_str(comment, "body")?.unwrap_or_default(),
-        created_at: opt_str(comment, "created_at")?,
-        url: opt_str(comment, "url")?,
+    Obj(object).map_objs(key, |reviewer| {
+        decode_obj! { reviewer => PullRequestReviewer {
+            login: req_str, kind = reviewer_kind(reviewer.str("kind")?.as_deref()),
+            state = review_state(reviewer.str("state")?.as_deref()),
+        }}
     })
 }
 
-fn decode_timeline(object: &Map<String, Value>) -> Result<Vec<PullRequestTimelineEvent>, String> {
+/// Decodes one conversation comment.
+pub fn decode_comment(comment: &Map<String, Value>) -> Result<PullRequestComment, String> {
+    let obj = Obj(comment);
+    decode_obj! { obj => PullRequestComment {
+        publication = super::pull_request_publication::CommentPublication::read(comment),
+        author: str, body: str_or, created_at: str, url: str,
+    }}
+}
+
+fn decode_timeline(obj: Obj<'_>) -> Result<Vec<PullRequestTimelineEvent>, String> {
     let mut events = Vec::new();
-    for event in opt_objects(object, "timeline_events")? {
-        let kind = match opt_str(event, "kind")?.as_deref() {
+    for event in obj.map_objs("timeline_events", Ok)? {
+        let kind = match event.str("kind")?.as_deref() {
             Some("commit") => TimelineEventKind::Commit,
             Some("force_push") => TimelineEventKind::ForcePush {
-                previous_sha: opt_str(event, "previous_sha")?,
+                previous_sha: event.str("previous_sha")?,
             },
             _ => continue,
         };
-        events.push(PullRequestTimelineEvent {
-            id: req_str(event, "id")?,
-            kind,
-            author: opt_str(event, "author")?,
-            created_at: opt_str(event, "created_at")?,
-            url: opt_str(event, "url")?,
-            sha: opt_str(event, "sha")?,
-            message: opt_str(event, "message")?,
-        });
+        events.push(decode_obj! { event => PullRequestTimelineEvent {
+            id: req_str, = kind, author: str, created_at: str, url: str, sha: str, message: str,
+        }}?);
     }
     Ok(events)
 }
@@ -435,128 +292,92 @@ fn condition(detail: &PullRequestDetail) -> PullRequestCondition {
         .as_deref()
         .map(str::to_ascii_uppercase);
     if merge_state.as_deref() == Some("DIRTY") {
-        return PullRequestCondition::Conflict;
-    }
-    if detail.checks.failing > 0 {
-        return PullRequestCondition::ChecksFailing;
-    }
-    if detail.status == PullRequestStatus::Draft {
-        return PullRequestCondition::Draft;
-    }
-    if detail.checks.pending > 0 {
-        return PullRequestCondition::ChecksRunning;
-    }
-    if merge_state.as_deref() == Some("CLEAN") && !detail.checks.partial && detail.checks_supported
+        PullRequestCondition::Conflict
+    } else if detail.checks.failing > 0 {
+        PullRequestCondition::ChecksFailing
+    } else if detail.status == PullRequestStatus::Draft {
+        PullRequestCondition::Draft
+    } else if detail.checks.pending > 0 {
+        PullRequestCondition::ChecksRunning
+    } else if merge_state.as_deref() == Some("CLEAN")
+        && !detail.checks.partial
+        && detail.checks_supported
     {
-        return PullRequestCondition::Ready;
+        PullRequestCondition::Ready
+    } else {
+        PullRequestCondition::Open
     }
-    PullRequestCondition::Open
 }
 
 impl PullRequestDetail {
     /// Decodes the info payload's `pr`.
-    /// # Errors
-    /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
-        let object = as_object(value, "pr")?;
-        let number = req_u64(object, "number")?;
-        let is_draft = opt_bool_or(object, "is_draft", false)?;
-        let auto_merge = opt_object(object, "auto_merge")?
+        let obj = Obj::of(value, "pr")?;
+        let auto_merge = obj
+            .obj("auto_merge")?
             .map(|auto| -> Result<AutoMerge, String> {
                 Ok(AutoMerge {
-                    merge_method: opt_str(auto, "merge_method")?,
-                    enabled_by: opt_str(auto, "enabled_by")?,
+                    merge_method: auto.str("merge_method")?,
+                    enabled_by: auto.str("enabled_by")?,
                 })
             })
             .transpose()?;
-        let mut detail = Self {
-            number,
-            title: opt_str(object, "title")?.unwrap_or_default(),
-            url: req_str(object, "url")?,
-            status: PullRequestStatus::of(opt_str(object, "state")?.as_deref(), is_draft),
-            condition: PullRequestCondition::Unknown,
-            author: opt_str(object, "author")?,
-            base_ref: opt_str(object, "base_ref")?,
-            head_ref: opt_str(object, "head_ref")?,
-            head_sha: opt_str(object, "head_sha")?,
-            base_sha: opt_str(object, "base_sha")?,
-            head_repository_url: opt_str(object, "head_repository_url")?,
-            body: opt_str_trimmed(object, "body")?,
-            checks: decode_checks(opt_object(object, "checks")?)?,
-            checks_supported: opt_bool_or(object, "checks_supported", true)?,
-            comments: opt_objects(object, "comments")?
-                .into_iter()
-                .map(decode_comment)
-                .collect::<Result<_, _>>()?,
-            comments_partial: opt_bool_or(object, "comments_partial", false)?,
-            timeline_events: decode_timeline(object)?,
-            timeline_partial: opt_bool_or(object, "timeline_partial", false)?,
-            reviewers: object
-                .contains_key("reviewers")
-                .then(|| decode_reviewers(object, "reviewers"))
-                .transpose()?,
-            labels: object
-                .contains_key("labels")
-                .then(|| decode_labels(object, "labels"))
-                .transpose()?,
-            merge_state_status: opt_str(object, "merge_state_status")?,
-            reports_merge_state: object.contains_key("merge_state_status"),
-            auto_merge,
-        };
+        let mut detail = decode_obj! { obj => Self {
+            number: req_u64, title: str_or, url: req_str,
+            status = PullRequestStatus::of(obj.str("state")?.as_deref(), obj.bool("is_draft")?),
+            condition = PullRequestCondition::Unknown, author: str, base_ref: str, head_ref: str,
+            head_sha: str, base_sha: str, head_repository_url: str, body: trimmed,
+            checks = decode_checks(obj.obj("checks")?)?,
+            checks_supported: bool_or("checks_supported", true),
+            comments: map_objs("comments", |c| decode_comment(c.0)), comments_partial: bool,
+            timeline_events = decode_timeline(obj)?, timeline_partial: bool,
+            reviewers = obj.has("reviewers").then(|| decode_reviewers(obj.0, "reviewers")).transpose()?,
+            labels = obj.has("labels").then(|| decode_labels(obj.0, "labels")).transpose()?,
+            merge_state_status: str, reports_merge_state = obj.has("merge_state_status"), = auto_merge,
+        }}?;
         detail.condition = condition(&detail);
         Ok(detail)
     }
 }
 
+pub(super) fn is_authenticated(obj: Obj<'_>, auth: Option<Obj<'_>>) -> Result<bool, String> {
+    match auth {
+        Some(auth) => auth.bool("authenticated"),
+        None => Ok(obj.opt_bool("authenticated")? != Some(false)
+            && obj.opt_bool("gh_available")? != Some(false)),
+    }
+}
+
 fn availability(
-    object: &Map<String, Value>,
+    obj: Obj<'_>,
     pull_request: Option<&PullRequestDetail>,
     warnings: bool,
 ) -> Result<PullRequestAvailability, String> {
-    if !opt_bool(object, "available")?.unwrap_or(false) {
-        return Ok(match opt_str(object, "reason")?.as_deref() {
+    if !obj.bool("available")? {
+        return Ok(match obj.str("reason")?.as_deref() {
             Some("not_a_git_repo") => PullRequestAvailability::NotAGitRepository,
             Some("host_outdated") => PullRequestAvailability::HostOutdated,
             Some("unsupported_remote") => PullRequestAvailability::UnsupportedRemote {
-                remote_host: opt_str(object, "remote_host")?,
+                remote_host: obj.str("remote_host")?,
             },
             _ => PullRequestAvailability::Unavailable,
         });
     }
-    // Hosts before `auth` send the legacy GitHub fields; only an explicit false signs out.
-    let auth = opt_object(object, "auth")?;
-    let authenticated = match auth {
-        Some(auth) => opt_bool(auth, "authenticated")?.unwrap_or(false),
-        None => {
-            opt_bool(object, "authenticated")? != Some(false)
-                && opt_bool(object, "gh_available")? != Some(false)
-        }
-    };
-    let cli = match auth
-        .map(|auth| opt_object(auth, "cli"))
-        .transpose()?
-        .flatten()
-    {
-        Some(cli) => Some((
-            opt_str(cli, "name")?.unwrap_or_default(),
-            opt_bool(cli, "available")?.unwrap_or(true),
-        )),
-        None => opt_bool(object, "gh_available")?.map(|available| ("gh".to_owned(), available)),
+    let auth = obj.obj("auth")?;
+    let authenticated = is_authenticated(obj, auth)?;
+    let cli = match auth.map(|a| a.obj("cli")).transpose()?.flatten() {
+        Some(cli) => Some((cli.str_or("name")?, cli.bool_or("available", true)?)),
+        None => obj
+            .opt_bool("gh_available")?
+            .map(|ok| ("gh".to_owned(), ok)),
     };
     if let Some((name, false)) = cli
         && !authenticated
     {
         return Ok(PullRequestAvailability::NoCli { cli: name });
     }
-    let repository = opt_object(object, "repo")?
-        .map(|repo| opt_str(repo, "name_with_owner"))
-        .transpose()?
-        .flatten();
-    if !authenticated || repository.is_none() {
-        let hint = auth
-            .map(|auth| opt_str(auth, "hint"))
-            .transpose()?
-            .flatten();
+    if !authenticated || obj.nested("repo", "name_with_owner")?.is_none() {
+        let hint = auth.map(|a| a.str("hint")).transpose()?.flatten();
         return Ok(PullRequestAvailability::RepositoryUnresolved { hint });
     }
     Ok(match pull_request {
@@ -566,96 +387,72 @@ fn availability(
     })
 }
 
-fn decode_accounts(object: &Map<String, Value>) -> Result<Vec<PullRequestAccount>, String> {
-    let auth = opt_object(object, "auth")?;
-    let source = auth
-        .filter(|a| a.contains_key("accounts"))
-        .unwrap_or(object);
-    opt_objects(source, "accounts")?
-        .into_iter()
-        .map(|account| {
-            Ok(PullRequestAccount {
-                login: req_str(account, "login")?,
-                active: opt_bool_or(account, "active", false)?,
-                state: opt_str(account, "state")?,
-            })
-        })
-        .collect()
+fn decode_accounts(obj: Obj<'_>) -> Result<Vec<PullRequestAccount>, String> {
+    let source = obj
+        .obj("auth")?
+        .filter(|a| a.has("accounts"))
+        .unwrap_or(obj);
+    source.map_objs("accounts", |account| {
+        decode_obj! { account => PullRequestAccount { login: req_str, active: bool, state: str } }
+    })
 }
 
-fn selected_account(object: &Map<String, Value>) -> Result<Option<String>, String> {
-    let login = match nested_str(object, "auth", "selected_account")? {
+fn selected_account(obj: Obj<'_>) -> Result<Option<String>, String> {
+    Ok(match obj.nested("auth", "selected_account")? {
         Some(login) => Some(login),
-        None => opt_str(object, "selected_account")?,
-    };
-    Ok(login.filter(|login| !login.is_empty()))
+        None => obj.str("selected_account")?,
+    }
+    .filter(|login| !login.is_empty()))
 }
 
 impl PullRequestInfo {
     /// Decodes a `session.github.info` body.
-    /// # Errors
-    /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
-        let object = as_object(value, "session.github.info")?;
-        let pull_request = opt_object(object, "pr")?
-            .and_then(|_| object.get("pr"))
+        let obj = Obj::of(value, "session.github.info")?;
+        let pull_request = obj
+            .obj("pr")?
+            .and_then(|_| obj.get("pr"))
             .map(PullRequestDetail::from_value)
             .transpose()?;
-        let warnings = opt_strings(object, "warnings")?;
-        let offered = opt_object(object, "capabilities")?;
+        let warnings = obj.strs("warnings")?;
+        let offered = obj.obj("capabilities")?;
         let capabilities = PullRequestCapabilities::decode(offered)?;
         let base_remotes = if offered.is_some()
             && capabilities.base_remote_selection
-            && opt_bool(object, "owner_only_changes")? != Some(true)
+            && obj.opt_bool("owner_only_changes")? != Some(true)
         {
-            opt_objects(object, "workspace_base_remotes")?
-                .into_iter()
-                .map(|remote| {
-                    Ok(PullRequestBaseRemote {
-                        name: req_str(remote, "name")?,
-                        repository: req_str(remote, "repository")?,
-                        selected: opt_bool_or(remote, "selected", false)?,
-                    })
+            obj.map_objs("workspace_base_remotes", |remote| {
+                Ok(PullRequestBaseRemote {
+                    name: remote.req_str("name")?,
+                    repository: remote.req_str("repository")?,
+                    selected: remote.bool("selected")?,
                 })
-                .collect::<Result<Vec<_>, String>>()?
+            })?
         } else {
             Vec::new()
         };
         let mut all_warnings = warnings.clone();
-        all_warnings.extend(opt_strings(object, "discovery_warnings")?);
-        let linked = opt_array(object, "prs")?
-            .into_iter()
-            .flatten()
-            .map(SessionPullRequest::from_value)
-            .collect::<Result<Vec<_>, _>>()?;
-        let provider = match object.get("provider") {
-            None => Some("github".to_owned()),
-            Some(_) => opt_str(object, "provider")?,
+        all_warnings.extend(obj.strs("discovery_warnings")?);
+        let linked = obj.list("prs", SessionPullRequest::from_value)?;
+        let provider = if obj.has("provider") {
+            obj.str("provider")?
+        } else {
+            Some("github".to_owned())
         };
-        Ok(Self {
-            availability: availability(object, pull_request.as_ref(), !warnings.is_empty())?,
-            provider,
-            provider_name: nested_str(object, "provider_display", "display_name")?,
-            number_prefix: nested_str(object, "provider_display", "number_prefix")?
-                .unwrap_or_else(|| "#".to_owned()),
-            branch: opt_str(object, "branch")?,
-            workspace_host: nested_str(object, "workspace_repo", "host")?,
-            repository: nested_str(object, "repo", "name_with_owner")?,
-            base_ref: opt_str(object, "base_ref")?,
-            selected_url: opt_str(object, "selected_pr_url")?
-                .or_else(|| pull_request.as_ref().map(|pr| pr.url.clone())),
-            tracking_available: opt_bool_or(object, "tracking_available", false)?,
-            polling: PullRequestPolling::of(object, pull_request.as_ref(), &linked)?,
-            linked,
-            warnings: all_warnings,
-            capabilities,
-            pull_request,
-            accounts: decode_accounts(object)?,
-            base_remotes,
-            selected_account: selected_account(object)?,
-            request_name: nested_str(object, "provider_display", "request_name")?
-                .filter(|name| !name.trim().is_empty()),
-        })
+        decode_obj! { obj => Self {
+            availability = availability(obj, pull_request.as_ref(), !warnings.is_empty())?,
+            = provider, provider_name: nested("provider_display", "display_name"),
+            number_prefix = obj.nested("provider_display", "number_prefix")?.unwrap_or_else(|| "#".to_owned()),
+            branch: str, workspace_host: nested("workspace_repo", "host"),
+            repository: nested("repo", "name_with_owner"), base_ref: str,
+            selected_url = obj.str("selected_pr_url")?.or_else(|| pull_request.as_ref().map(|pr| pr.url.clone())),
+            tracking_available: bool,
+            polling = PullRequestPolling::of(obj.0, pull_request.as_ref(), &linked)?,
+            = linked, warnings = all_warnings, = capabilities, = pull_request,
+            accounts = decode_accounts(obj)?, = base_remotes,
+            selected_account = selected_account(obj)?,
+            request_name = obj.nested("provider_display", "request_name")?.filter(|n| !n.trim().is_empty()),
+        }}
     }
 
     /// What the panel shows for a `404`: no workspace, or a host older than the route.
@@ -694,10 +491,7 @@ impl PullRequestInfo {
 }
 
 pub(super) fn github_resource(session_id: &str, resource: &str) -> Result<String, SessionError> {
-    validate_identifier(session_id)?;
-    Ok(format!(
-        "/v1/sessions/{session_id}/resources/github/{resource}"
-    ))
+    session_path(session_id, &format!("/resources/github/{resource}"))
 }
 
 pub(super) fn pr_query(pr_url: Option<&str>) -> Vec<(&'static str, String)> {
@@ -734,14 +528,14 @@ impl<T: HttpTransport> ClientCore<T> {
         let response = self.send_checked(prepared, None).await?;
         let body: Option<Value> = serde_json::from_slice(&response.body).ok();
         match response.status {
-            200 | 202 => body.ok_or_else(|| SessionError::MalformedResponse {
-                detail: format!("{path}: the body is not JSON"),
-            }),
+            200 | 202 => {
+                body.ok_or_else(|| malformed_detail(format!("{path}: the body is not JSON")))
+            }
             status @ 300..=399 => Err(SessionError::RedirectNotAllowed { status }),
             403 => Err(SessionError::Forbidden),
             503 if body
                 .as_ref()
-                .and_then(|body| body.pointer("/error/code"))
+                .and_then(|b| b.pointer("/error/code"))
                 .and_then(Value::as_str)
                 == Some("runner_unavailable") =>
             {
@@ -749,61 +543,50 @@ impl<T: HttpTransport> ClientCore<T> {
                     message: HOST_OFFLINE.to_owned(),
                 })
             }
-            status @ 400..=499 => Err(SessionError::Rejected {
-                status,
-                message: rejection_message(&response.body, status),
-            }),
-            status if body.is_some() => Err(SessionError::Rejected {
-                status,
-                message: rejection_message(&response.body, status),
-            }),
+            status if (400..=499).contains(&status) || body.is_some() => {
+                Err(rejected(status, rejection_message(&response.body, status)))
+            }
             status => Err(SessionError::HttpStatus { status }),
         }
     }
 
     /// The session's linked PRs and the detail of `pr_url` (the host's default PR when `None`), read live from the session's host.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::Rejected`] with the host's reason; [`SessionError::HostOffline`]; the read errors; and [`SessionError::MalformedResponse`].
     pub async fn pull_request_info(
         &self,
         session_id: &str,
         pr_url: Option<&str>,
     ) -> Result<PullRequestInfo, SessionError> {
-        validate_identifier(session_id)?;
-        let path = format!("/v1/sessions/{session_id}/resources/github");
-        let result = match self.host_resource_read(&path, &pr_query(pr_url)).await {
-            Ok(value) => PullRequestInfo::from_value(&value).map_err(malformed(&path)),
-            Err(SessionError::Rejected {
-                status: 404,
-                message,
-            }) => Ok(PullRequestInfo::not_found(&message)),
-            Err(error) => Err(error),
-        };
-        self.dispatch();
-        result
+        let path = session_path(session_id, "/resources/github")?;
+        dispatch!(
+            self,
+            match self.host_resource_read(&path, &pr_query(pr_url)).await {
+                Ok(value) => PullRequestInfo::from_value(&value).map_err(malformed(&path)),
+                Err(SessionError::Rejected {
+                    status: 404,
+                    message,
+                }) => Ok(PullRequestInfo::not_found(&message)),
+                Err(error) => Err(error),
+            }
+        )
     }
 }
 
 fn decode_patch(value: &Value) -> Result<PullRequestPatch, String> {
-    let object = as_object(value, "session.github.pr_diff")?;
-    let unavailable = match opt_str(object, "unavailable_reason")? {
-        None => None,
-        Some(reason) => Some(opt_str(object, "message")?.unwrap_or_else(|| {
-            if reason == "pr_outside_workspace" {
-                "The diff is unavailable for a pull request outside this workspace's repository."
-                    .to_owned()
-            } else {
-                "The diff is unavailable. Refresh, or open the pull request on its provider."
-                    .to_owned()
-            }
-        })),
-    };
-    Ok(PullRequestPatch {
-        patch: opt_str(object, "patch")?.unwrap_or_default(),
-        unavailable,
-        head_sha: opt_str(object, "head_sha")?,
-        base_sha: opt_str(object, "base_sha")?,
-    })
+    let obj = Obj::of(value, "session.github.pr_diff")?;
+    let unavailable = obj
+        .str("unavailable_reason")?
+        .map(|reason| -> Result<String, String> {
+            Ok(obj.str("message")?.unwrap_or_else(|| {
+                if reason == "pr_outside_workspace" {
+                    "The diff is unavailable for a pull request outside this workspace's repository."
+                } else {
+                    "The diff is unavailable. Refresh, or open the pull request on its provider."
+                }
+                .to_owned()
+            }))
+        })
+        .transpose()?;
+    decode_obj! { obj => PullRequestPatch { patch: str_or, = unavailable, head_sha: str, base_sha: str } }
 }
 
 #[cfg(test)]

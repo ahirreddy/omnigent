@@ -61,12 +61,9 @@ public import OmnigentUIComponents
         search: { [weak self] in await self?.searchServer($0, limit: $1) ?? PaletteSearchResults()
         }, recent: { [weak self] in await self?.recentSessions(limit: $0) }))
     self.context = context
-    featureWatch.bind { [session] in
-      session.connection.pages?.quickPickEnabled == true
-    } update: {
-      [weak self] in
-      if !$0 { self?.featureSheet?.dismiss() }
-    }
+    featureWatch.bind(
+      { [session] in session.connection.pages?.quickPickEnabled == true },
+      update: { [weak self] in if !$0 { self?.featureSheet?.dismiss() } })
   }
   var state: PaletteViewState {
     let (connection, directory) = (session.connection, session.signIn.directory)
@@ -90,40 +87,45 @@ public import OmnigentUIComponents
         entry($0, detail: nil, prefix: "session")
       }, servers: managed + recent, hasNextRequest: !connection.sessionList.needsResponse.isEmpty)
     // Gated as the sidebar rows are, on what the server offers.
-    state.quickPickAvailable = connection.pages?.featureDefault(.quickPick) != nil
-    state.usesFuzzySearch = !state.quickPickAvailable || connection.pages?.quickPickEnabled == true
-    state.showsPullRequests = windowTabs?.pullRequestLauncher() != nil
-    state.pullRequestCommands = selectedPullRequestMenu?.entries ?? []
+    let offered = connection.pages?.offered
+    let quickPick = connection.pages?.featureDefault(.quickPick) != nil
+    (
+      state.quickPickAvailable, state.usesFuzzySearch, state.showsPullRequests,
+      state.pullRequestCommands
+    ) = (
+      quickPick, !quickPick || connection.pages?.quickPickEnabled == true,
+      windowTabs?.pullRequestLauncher() != nil, selectedPullRequestMenu?.entries ?? []
+    )
     (state.canFinishReview, state.canDiscardReview) = (
       selectedReview?.canFinish == true, selectedReview?.canDiscard == true
     )
-    let offered = connection.pages?.offered
-    (state.showsAutomations, state.showsWorkflows, state.showsUsage) = (
-      offered?.automations == true, offered?.workflows == true, offered?.usage == true
-    )
-    (state.offersNestedAgents, state.offersTerminalSplit) = (
+    (
+      state.showsAutomations, state.showsWorkflows, state.showsUsage, state.offersNestedAgents,
+      state.offersTerminalSplit
+    ) = (
+      offered?.automations == true, offered?.workflows == true, offered?.usage == true,
       NestedAgentGate.offered(connection), offered?.splittableTerminalView == true
     )
-    if savedViewActions != nil { state.sidebarViewCommands = sidebarViewCommands }
-    return state
-  }
-  private var sidebarViewCommands: [PaletteEntry] {
-    [
-      PaletteEntry(
-        id: "save-sidebar-view", title: "Save sidebar view…", symbol: "bookmark",
-        keywords: ["filter", "save view"], target: .sidebarView(.save))
-    ]
-      + savedViews.flatMap { view in
+    if savedViewActions != nil {
+      state.sidebarViewCommands =
         [
           PaletteEntry(
-            id: "apply-sidebar-view-\(view.id)", title: "Sidebar view: \(view.name)",
-            symbol: "bookmark", keywords: ["apply", "filter"], target: .sidebarView(.apply(view.id))
-          ),
-          PaletteEntry(
-            id: "delete-sidebar-view-\(view.id)", title: "Delete sidebar view: \(view.name)",
-            symbol: "trash", target: .sidebarView(.delete(view.id))),
+            id: "save-sidebar-view", title: "Save sidebar view…", symbol: "bookmark",
+            keywords: ["filter", "save view"], target: .sidebarView(.save))
         ]
-      }
+        + savedViews.flatMap { view in
+          [
+            PaletteEntry(
+              id: "apply-sidebar-view-\(view.id)", title: "Sidebar view: \(view.name)",
+              symbol: "bookmark", keywords: ["apply", "filter"],
+              target: .sidebarView(.apply(view.id))),
+            PaletteEntry(
+              id: "delete-sidebar-view-\(view.id)", title: "Delete sidebar view: \(view.name)",
+              symbol: "trash", target: .sidebarView(.delete(view.id))),
+          ]
+        }
+    }
+    return state
   }
   func recentSessions(limit: Int) async -> PaletteSearchResults? {
     guard let rows = try? await session.connection.sessionList.paletteRecents(limit: UInt32(limit))
@@ -153,18 +155,26 @@ public import OmnigentUIComponents
   {
     let summary = OmnigentUIComponents.SessionSummary(core)
     let stateLabel =
-      if summary.isArchived { "Archived" } else {
-        switch summary.status {
-        case .needsResponse: "Needs you"
-        case .running: "Working"
-        case .idle: summary.failureMessage == nil ? "Ready" : "Failed"
-        }
-      }
+      summary.isArchived
+      ? "Archived"
+      : summary.status == .needsResponse
+        ? "Needs you"
+        : summary.status == .running
+          ? "Working" : summary.failureMessage == nil ? "Ready" : "Failed"
+    let breadcrumb: PaletteBreadcrumb? =
+      if summary.isNestedMember {
+        {
+          let list = session.connection.sessionList
+          let project = zip(list.projects, list.members(of: [core])).first { !$0.1.isEmpty }?.0.name
+          return .nested(
+            summary, project: project, loadedTitle: { list.sessionWithoutActivity($0)?.title })
+        }()
+      } else { nil }
     var entry = PaletteEntry(
       id: "\(prefix)-\(summary.id)", title: summary.title,
       detail: detail ?? "\(stateLabel) · \(summary.agentName) · \(summary.workspace)",
       symbol: detail == nil ? "bubble.left.and.text.bubble.right" : "text.magnifyingglass",
-      target: .session(summary.id), breadcrumb: breadcrumb(summary, core: core))
+      target: .session(summary.id), breadcrumb: breadcrumb)
     entry.archivedSession = summary.isArchived
     entry.keywords = [
       core.id, core.configuration?.gitBranch, core.agentName, core.pullRequest?.title,
@@ -175,43 +185,29 @@ public import OmnigentUIComponents
     }
     return entry
   }
-  private func breadcrumb(
-    _ summary: OmnigentUIComponents.SessionSummary, core: OmnigentCoreFFI.SessionSummary
-  ) -> PaletteBreadcrumb? {
-    guard summary.isNestedMember else { return nil }
-    let list = session.connection.sessionList
-    let project = zip(list.projects, list.members(of: [core])).first { !$0.1.isEmpty }?.0.name
-    return .nested(
-      summary, project: project, loadedTitle: { list.sessionWithoutActivity($0)?.title })
-  }
   func perform(_ target: PaletteTarget) {
-    if let destination = destination(for: target) {
-      selection = destination
-      return
-    }
-    performCommand(target)
-  }
-  private func destination(for target: PaletteTarget) -> SidebarDestination? {
     switch target {
-    case .newSession: return .newSession
-    case .inbox: return .inbox
-    case .automations: return .automations
-    case .workflows: return .workflows
-    case .usage: return .usage
-    case .session(let id): return .session(id)
+    case .newSession: selection = .newSession
+    case .inbox: selection = .inbox
+    case .automations: selection = .automations
+    case .workflows: selection = .workflows
+    case .usage: selection = .usage
+    case .session(let id): selection = .session(id)
     case .nextRequest:
       let ids = session.connection.sessionList.needsResponse.map(\.id)
       if let current = selection?.sessionID, let index = ids.firstIndex(of: current), !ids.isEmpty {
-        return .session(ids[(index + 1) % ids.count])
+        selection = .session(ids[(index + 1) % ids.count])
+      } else if let first = ids.first {
+        selection = .session(first)
       }
-      return ids.first.map(SidebarDestination.session)
-    default: return nil
-    }
-  }
-  private func performCommand(_ target: PaletteTarget) {
-    switch target {
     case .enableQuickPick: session.connection.pages?.setOverride(.enabled, for: .quickPick)
-    case .featureOverrides: presentFeatureOverrides()
+    case .featureOverrides:
+      if let pages = session.connection.pages, pages.quickPickEnabled, featureSheet == nil {
+        featureSheet = context.presentSheet(
+          "UI feature flags", size: CGSize(width: 500, height: 540),
+          onDismiss: { [weak self] in self?.featureSheet = nil },
+          content: { DeviceUIFeatureSheet(pages: pages).makeView(in: $0) })
+      }
     case .pullRequestCommand(let choice): selectedPullRequestMenu?.perform(choice)
     case .finishReview, .discardReview: selectedReview?.perform(target)
     case .sidebarView(let command): savedViewActions?.perform(command)
@@ -219,25 +215,11 @@ public import OmnigentUIComponents
     case .server(let url):
       selection = nil
       session.signIn.connect(url)
-    default: performChromeCommand(target)
-    }
-  }
-  private func performChromeCommand(_ target: PaletteTarget) {
-    switch target {
     case .settings, .searchSettings:
       context.openSettingsAt?(target == .settings ? .tab(SettingsNavigator.generalTab) : .search)
     case .toggleSidebar: toggleApplicationSidebar(sidebarToggle)
     default: break
     }
-  }
-  private func presentFeatureOverrides() {
-    guard let pages = session.connection.pages, pages.quickPickEnabled, featureSheet == nil else {
-      return
-    }
-    featureSheet = context.presentSheet(
-      "UI feature flags", size: CGSize(width: 500, height: 540),
-      onDismiss: { [weak self] in self?.featureSheet = nil },
-      content: { DeviceUIFeatureSheet(pages: pages).makeView(in: $0) })
   }
 }
 @MainActor final class PaletteSessionMatches {
@@ -302,11 +284,9 @@ public enum DeepLinkDestinations {
     }
   }
   static func serverPane(_ section: String) -> ServerSettingsPane? {
-    switch section {
-    case "custom-agents": .customAgents
-    case "import": .importSessions
-    default: ServerSettingsPane(rawValue: section)
-    }
+    section == "custom-agents"
+      ? .customAgents
+      : section == "import" ? .importSessions : ServerSettingsPane(rawValue: section)
   }
 }
 /// What a single-server scene (an iPhone or iPad window) does with an `omnigent://` link.
@@ -431,12 +411,18 @@ public enum SceneReturn {
         session, restoringServer, knownServers, context
       )
       routeWaiting()
-      deliverPending()
+      if let server = readyServer, let pending, ServerOrigin(validURL: server) == pending.origin {
+        self.pending = nil
+        apply(pending.route, server: server)
+      }
       presentPrompt()
     }
     /// Returns false for pairing links, which the supervision controller confirms separately.
     @discardableResult public func receive(_ url: URL) -> Bool {
-      guard !Self.isPairingCode(url) else { return false }
+      do {
+        _ = try PairingCode(parsing: url.absoluteString)
+        return false
+      } catch .notAPairingCode {} catch { return false }
       navigation?.cancel()
       (pending, problem, consent) = (nil, nil, nil)
       do {
@@ -455,7 +441,15 @@ public enum SceneReturn {
           + "a server you trust. Once connected, it can show notifications."
         if context.confirm(
           "Open this Omnigent link?", message: message, accept: "Open",
-          action: { [weak self] in self?.open(link) })
+          action: { [weak self] in
+            guard let self else { return }
+            guard let url = link.origin.url else {
+              problem = "\(link.origin.authority) isn’t a server address this app can open."
+              presentPrompt()
+              return
+            }
+            move(to: url, then: link.route, origin: link.origin)
+          })
         {
           consent = nil
         }
@@ -474,14 +468,6 @@ public enum SceneReturn {
       case .confirm: consent = link
       }
     }
-    private func open(_ link: OmnigentDeepLink) {
-      guard let url = link.origin.url else {
-        problem = "\(link.origin.authority) isn’t a server address this app can open."
-        presentPrompt()
-        return
-      }
-      move(to: url, then: link.route, origin: link.origin)
-    }
     private func move(
       to server: URL, then route: OmnigentDeepLinks.DeepLinkRoute, origin: ServerOrigin
     ) {
@@ -497,12 +483,6 @@ public enum SceneReturn {
       }
       pending = (route, origin)
       switchServer(server)
-    }
-    private func deliverPending() {
-      guard let server = readyServer, let pending, ServerOrigin(validURL: server) == pending.origin
-      else { return }
-      self.pending = nil
-      apply(pending.route, server: server)
     }
     // One case per route: a new route fails to compile here instead of going nowhere.
     private func apply(_ route: OmnigentDeepLinks.DeepLinkRoute, server: URL?) {
@@ -541,12 +521,6 @@ public enum SceneReturn {
         let destination = await session.showLinkedSession(sessionID)
         if !Task.isCancelled { self?.selection = destination }
       }
-    }
-    private static func isPairingCode(_ url: URL) -> Bool {
-      do {
-        _ = try PairingCode(parsing: url.absoluteString)
-        return true
-      } catch .notAPairingCode { return false } catch { return true }
     }
   }
   /// The server and page requested for a new iPad window.
@@ -590,14 +564,10 @@ public enum SceneReturn {
     public static func event(
       for notification: AttentionNotification, serverURL: URL, sessionTitle: String?
     ) throws(ServerOriginError) -> DesktopNotificationEvent {
-      let kind: DesktopNotificationEvent.Kind =
-        switch notification.kind {
-        case .approval: .elicitation
-        case .completed: .turnFinished
-        case .failed: .turnFailed
-        }
-      return DesktopNotificationEvent(
-        kind: kind, origin: try ServerOrigin(url: serverURL), serverURL: serverURL,
+      DesktopNotificationEvent(
+        kind: notification.kind == .approval
+          ? .elicitation : notification.kind == .completed ? .turnFinished : .turnFailed,
+        origin: try ServerOrigin(url: serverURL), serverURL: serverURL,
         sessionID: notification.sessionId, title: notification.title ?? sessionTitle ?? "Omnigent",
         body: notification.body)
     }
@@ -691,19 +661,16 @@ public enum SceneReturn {
       _ connection: ConnectionStore, serverURL: @escaping @MainActor () -> URL?,
       desktop: DesktopController
     ) {
-      signIn.bind {
-        connection.isSignedIn
-      } update: {
-        if $0 { SupervisionConnections.shared.register(connection) }
-      }
-      permission.bind {
-        let auth = desktop.notifications.authorization
-        return Queue(
-          store: connection.notifications.map(ObjectIdentifier.init), server: nil,
-          pendingCount: auth == .authorized || auth == .provisional ? 1 : 0)
-      } update: {
-        connection.notifications?.setAllowed($0.pendingCount != 0)
-      }
+      signIn.bind(
+        { connection.isSignedIn },
+        update: { if $0 { SupervisionConnections.shared.register(connection) } })
+      permission.bind(
+        {
+          let auth = desktop.notifications.authorization
+          return Queue(
+            store: connection.notifications.map(ObjectIdentifier.init), server: nil,
+            pendingCount: auth == .authorized || auth == .provisional ? 1 : 0)
+        }, update: { connection.notifications?.setAllowed($0.pendingCount != 0) })
       Self.observeQueue(
         pending, connection: connection, serverURL: serverURL, count: { $0?.pending.count ?? 0 },
         deliver: {
@@ -724,16 +691,18 @@ public enum SceneReturn {
       count: @escaping @MainActor (NotificationsStore?) -> Int,
       deliver: @escaping @MainActor (NotificationsStore, URL) async -> Void
     ) {
-      observation.bind {
-        Queue(
-          store: connection.notifications.map(ObjectIdentifier.init), server: serverURL(),
-          pendingCount: count(connection.notifications))
-      } update: { queue in
-        guard queue.pendingCount > 0, let server = queue.server,
-          let notifications = connection.notifications
-        else { return }
-        Task { await deliver(notifications, server) }
-      }
+      observation.bind(
+        {
+          Queue(
+            store: connection.notifications.map(ObjectIdentifier.init), server: serverURL(),
+            pendingCount: count(connection.notifications))
+        },
+        update: { queue in
+          guard queue.pendingCount > 0, let server = queue.server,
+            let notifications = connection.notifications
+          else { return }
+          Task { await deliver(notifications, server) }
+        })
     }
     /// Stops receiving changes when the window disconnects.
     public func stop() {
@@ -786,7 +755,18 @@ public enum SceneReturn {
           action, text: response.text, payload: payload, source: connection)
       } catch {
         desktop.onIssue(.supervision("A notification action did not run: \(error.message)"))
-        await notifyFailure(error, response: response, desktop: desktop)
+        let serverURL = response.activation.serverURL
+        let origin: ServerOrigin
+        do { origin = try ServerOrigin(url: serverURL) } catch {
+          desktop.onIssue(.invalidServerURL(serverURL, error))
+          return
+        }
+        let sessionID: String? =
+          if case .conversation(let id) = response.activation.route { id } else { nil }
+        await DesktopAttention.post(
+          DesktopNotificationEvent(
+            kind: .elicitation, origin: origin, serverURL: serverURL, sessionID: sessionID,
+            title: "Omnigent", body: error.message), desktop: desktop)
       }
     }
     static func authenticate(evaluate: () async throws -> Bool) async throws(SupervisionError) {
@@ -798,22 +778,6 @@ public enum SceneReturn {
         .deviceOwnerAuthentication, localizedReason: "approve a request from a notification")
     }
     // coverage:on
-    private static func notifyFailure(
-      _ error: SupervisionError, response: NotificationActionResponse, desktop: DesktopController
-    ) async {
-      let serverURL = response.activation.serverURL
-      let origin: ServerOrigin
-      do { origin = try ServerOrigin(url: serverURL) } catch {
-        desktop.onIssue(.invalidServerURL(serverURL, error))
-        return
-      }
-      let sessionID: String? =
-        if case .conversation(let id) = response.activation.route { id } else { nil }
-      await DesktopAttention.post(
-        DesktopNotificationEvent(
-          kind: .elicitation, origin: origin, serverURL: serverURL, sessionID: sessionID,
-          title: "Omnigent", body: error.message), desktop: desktop)
-    }
   }
   /// The menu bar extra's sessions, across every open server window.
   @Observable public final class MenuBarSessions: MenuBarSessionSource {
@@ -849,9 +813,12 @@ public enum SceneReturn {
               updatedAt: summary.updatedAt.unixDate))
         }
       }
-      return rows.sorted { lhs, rhs in
-        let (left, right) = (Self.rank(lhs.reason), Self.rank(rhs.reason))
-        return left == right ? lhs.updatedAt > rhs.updatedAt : left < right
+      let rank: (AttentionSession.Reason) -> Int = {
+        $0 == .awaitingInput ? 0 : $0 == .failed ? 1 : 2
+      }
+      return rows.sorted {
+        let (left, right) = (rank($0.reason), rank($1.reason))
+        return left == right ? $0.updatedAt > $1.updatedAt : left < right
       }
     }
     /// Sessions needing the user across servers (deduped per server), matching the Dock badge.
@@ -861,13 +828,6 @@ public enum SceneReturn {
           ($0.serverURL, Int($0.connection.sessionList.attentionTotals.sessionsNeedingYou))
         }, uniquingKeysWith: { _, latest in latest }
       ).values.reduce(0, +)
-    }
-    private static func rank(_ reason: AttentionSession.Reason) -> Int {
-      switch reason {
-      case .awaitingInput: 0
-      case .failed: 1
-      case .unread: 2
-      }
     }
   }
   /// Keeps one window registered for the duration of its current server binding.

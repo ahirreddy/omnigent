@@ -465,11 +465,8 @@ enum AutomationEditorMapping {
   static func newAutomationPermission(_ agent: OmnigentCoreFFI.CreationAgent?) -> String {
     guard let agent else { return "" }
     let mode =
-      switch agent.harnessId {
-      case "claude-native": "auto"
-      case "codex-native": "approve-for-me"
-      default: ""
-      }
+      agent.harnessId == "claude-native"
+      ? "auto" : agent.harnessId == "codex-native" ? "approve-for-me" : ""
     return (creationApprovalModeMenu(agent: agent)?.options.map(\.value) ?? []).contains(mode)
       ? mode : ""
   }
@@ -519,24 +516,19 @@ enum AutomationEditorMapping {
           pages: pages, agent: $0, hostID: draft.hostID, inSandbox: true
         ).blockedReason
       } : nil
-    context.blocker = blocker(draft, isEditing: inputs.saved != nil) ?? sandboxBlock
-    context.hasContinuingSession = inputs.saved?.sessionId != nil
+    (context.blocker, context.hasContinuingSession, context.costLimitProblem) = (
+      blocker(draft, isEditing: inputs.saved != nil) ?? sandboxBlock,
+      inputs.saved?.sessionId != nil,
+      costLimitProblem(text: draft.maxCost)
+    )
     if let saved = inputs.saved, draft.agentID != saved.agentId {
       let name = context.agents.first { $0.id == draft.agentID }?.name ?? draft.agentID
       context.agentNote = "Future runs use \(name); past runs keep the agent they ran with"
     }
-    context.costLimitProblem = costLimitProblem(text: draft.maxCost)
-    applyWorkflowsAndMcp(&context, pages: pages, inputs: inputs)
-    applyTriggers(&context, pages: pages, inputs: inputs)
-    return context
-  }
-  private static func applyWorkflowsAndMcp(
-    _ context: inout AutomationEditorContext, pages: PagesStore, inputs: Inputs
-  ) {
-    let (offered, draft) = (pages.offered, inputs.draft)
     if offered?.workflows == true {
-      context.offersWorkflows = true
-      context.workflows = inputs.workflows.map { AutomationOption(id: $0.id, name: $0.name) }
+      (context.offersWorkflows, context.workflows) = (
+        true, inputs.workflows.map { AutomationOption(id: $0.id, name: $0.name) }
+      )
       if AutomationsMapping.runsSavedWorkflow(draft) {
         (context.workflowNeedsNewWorkers, context.workflowNeedsNewSessions) = (
           true, workflowStartsScheduleSession(draft)
@@ -550,32 +542,30 @@ enum AutomationEditorMapping {
         }
       }
     }
-    guard showsMcpServices(offered, draft: draft) else { return }
-    let catalog = pages.automationMcpServices
-    let services = (catalog.value ?? []).map {
-      AutomationMcpOption(id: $0.id, title: $0.title, isConnected: $0.connected)
+    if showsMcpServices(offered, draft: draft) {
+      let catalog = pages.automationMcpServices
+      let services = (catalog.value ?? []).map {
+        AutomationMcpOption(id: $0.id, title: $0.title, isConnected: $0.connected)
+      }
+      context.mcpServices = services
+      if !draft.mcpServices.isEmpty {
+        context.mcpProblem =
+          if catalog.isPending { "Loading MCP services\u{2026}" } else if catalog.error != nil {
+            "Could not load MCP services. Retry, or turn them off."
+          } else if services.contains(where: {
+            draft.mcpServices.contains($0.id) && !$0.isConnected
+          }) {
+            "Sign in to each selected MCP service, or turn it off."
+          } else { nil }
+      }
     }
-    context.mcpServices = services
-    guard !draft.mcpServices.isEmpty else { return }
-    context.mcpProblem =
-      if catalog.isPending { "Loading MCP services\u{2026}" } else if catalog.error != nil {
-        "Could not load MCP services. Retry, or turn them off."
-      } else if services.contains(where: { draft.mcpServices.contains($0.id) && !$0.isConnected }) {
-        "Sign in to each selected MCP service, or turn it off."
-      } else { nil }
-  }
-  private static func applyTriggers(
-    _ context: inout AutomationEditorContext, pages: PagesStore, inputs: Inputs
-  ) {
-    let (offered, draft) = (pages.offered, inputs.draft)
     if draft.trigger != nil || draft.isTrigger, context.scheduleProblem != nil, inputs.saved != nil
     {
       let replacement = AutomationsMapping.triggerSchedule(
         offered, continuesSession: draft.continuesSession, inSandbox: draft.runsInSandbox)
-      context.triggerScheduleUnsupported = true
-      if let replace = inputs.replaceSchedule {
-        context.useSupportedTriggerSchedule = { replace(replacement) }
-      }
+      (context.triggerScheduleUnsupported, context.useSupportedTriggerSchedule) = (
+        true, inputs.replaceSchedule.map { replace in { @MainActor in replace(replacement) } }
+      )
     }
     if inputs.saved == nil, draft.sourceSessionID == nil, offered?.automationTriggers == true {
       context.triggerTypes = triggerSources().map {
@@ -583,19 +573,21 @@ enum AutomationEditorMapping {
       }
       context.switchTriggerType = inputs.switchTriggerType
     }
-    guard let trigger = draft.trigger else { return }
-    context.trigger = AutomationTriggerTemplate(
-      source: trigger.source, budget: budget(pages: pages, draft: draft, saved: inputs.saved))
-    context.triggerPrompt = triggerPrompt(
-      pages: pages, draft: draft, saved: inputs.saved, sessionLink: inputs.sessionLink)
-    context.switchTriggerEvent = inputs.switchTriggerEvent
-    let (id, name) = (
-      trigger.source.id, triggerTemplate(source: trigger.source).serviceName.lowercased()
-    )
-    context.triggerMcp = context.mcpServices.first {
-      $0.id == id || $0.id.hasSuffix(".\(id)") || $0.title.lowercased() == name
+    if let trigger = draft.trigger {
+      let (id, name) = (
+        trigger.source.id, triggerTemplate(source: trigger.source).serviceName.lowercased()
+      )
+      context.trigger = AutomationTriggerTemplate(
+        source: trigger.source, budget: budget(pages: pages, draft: draft, saved: inputs.saved))
+      context.triggerPrompt = triggerPrompt(
+        pages: pages, draft: draft, saved: inputs.saved, sessionLink: inputs.sessionLink)
+      context.switchTriggerEvent = inputs.switchTriggerEvent
+      context.triggerMcp = context.mcpServices.first {
+        $0.id == id || $0.id.hasSuffix(".\(id)") || $0.title.lowercased() == name
+      }
+      workers(&context, pages: pages, inputs: inputs)
     }
-    workers(&context, pages: pages, inputs: inputs)
+    return context
   }
   static func showsMcpServices(_ offered: ServerPages?, draft: AutomationDraftState) -> Bool {
     offered?.automationMcpServices == true && draft.trigger?.worker == nil

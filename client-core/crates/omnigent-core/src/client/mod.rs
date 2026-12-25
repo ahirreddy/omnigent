@@ -8,14 +8,85 @@
     clippy::future_not_send,
     reason = "Send-ness follows the host transport; WASM transports are !Send by design"
 )]
-use crate::macros::pub_enums;
+#![allow(
+    clippy::missing_errors_doc,
+    reason = "SessionError documents failure modes centrally"
+)]
+#![allow(
+    missing_docs,
+    reason = "self-describing record fields and enum variants"
+)]
+#![allow(
+    clippy::redundant_pub_crate,
+    reason = "crate-internal helpers of private modules; pub trips unreachable_pub"
+)]
+#![allow(
+    clippy::struct_excessive_bools,
+    reason = "records mirror independent wire flags one to one"
+)]
+#![cfg_attr(
+    test,
+    allow(clippy::too_many_lines, reason = "consolidated test cases")
+)]
 
-macro_rules! dispatched {
-    ($this:expr, { $($body:tt)* }) => {{
-        let result = async { $($body)* }.await;
+macro_rules! dispatch {
+    ($this:expr, $expr:expr) => {{
+        let result = $expr;
         $this.dispatch();
         result
     }};
+}
+
+macro_rules! dispatched {
+    ($this:expr, { $($body:tt)* }) => {
+        dispatch!($this, async { $($body)* }.await)
+    };
+}
+
+macro_rules! client_enums {
+    ($($tt:tt)*) => {
+        $crate::macros::pub_enums! { $($tt)* }
+    };
+}
+
+macro_rules! json_fields {
+    ($($k:literal => $v:expr),* $(,)?; $($ok:literal => $ov:expr),* $(,)?) => {{
+        let mut map = ::serde_json::Map::new();
+        $(map.insert($k.to_owned(), ::serde_json::json!($v));)*
+        $(if let Some(v) = $ov { map.insert($ok.to_owned(), ::serde_json::json!(v)); })*
+        map
+    }};
+    ($($k:literal => $v:expr),* $(,)?) => { json_fields!($($k => $v),*; ) };
+}
+
+macro_rules! json_map {
+    ($($tt:tt)*) => { ::serde_json::Value::Object(json_fields!($($tt)*)) };
+}
+
+macro_rules! is_any {
+    ($val:expr; $($pat:pat),+ $(,)?) => {
+        matches!($val, $($pat)|+)
+    };
+}
+
+macro_rules! decode_obj {
+    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* }) => { Ok::<_, String>($($ty)::+ { $($out)* }) };
+    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* } ..$rest:expr $(,)?) => { Ok::<_, String>($($ty)::+ { $($out)* ..$rest }) };
+    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* } = $field:ident $(, $($tail:tt)*)?) => {
+        decode_obj!(@init $obj; $($ty)::+; { $($out)* $field, } $($($tail)*)?)
+    };
+    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* } $field:ident = $expr:expr $(, $($tail:tt)*)?) => {
+        decode_obj!(@init $obj; $($ty)::+; { $($out)* $field: $expr, } $($($tail)*)?)
+    };
+    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* } $field:ident : $method:ident ($($arg:expr),+ $(,)?) $(, $($tail:tt)*)?) => {
+        decode_obj!(@init $obj; $($ty)::+; { $($out)* $field: $obj.$method($($arg),+)?, } $($($tail)*)?)
+    };
+    (@init $obj:expr; $($ty:ident)::+; { $($out:tt)* } $field:ident : $method:ident $(, $($tail:tt)*)?) => {
+        decode_obj!(@init $obj; $($ty)::+; { $($out)* $field: $obj.$method(stringify!($field))?, } $($($tail)*)?)
+    };
+    ($obj:expr => $($ty:ident)::+ { $($body:tt)* }) => {
+        decode_obj!(@init $obj; $($ty)::+; {} $($body)*)
+    };
 }
 
 pub mod agent_costs;
@@ -127,17 +198,17 @@ pub struct CoreConfig {
     pub allows_insecure_http: bool,
 }
 
-pub_enums! {
+client_enums! {
     #[derive(Debug, Clone, PartialEq, Eq)] pub enum ClientEvent => "UI change event emitted in order after state updates." {
-        ConnectionChanged { connected: bool => "Whether connected now." } => "Connection state changed.",
-        SessionsChanged { sessions: Vec<SessionSummary> => "Summaries in read order." } => "Added or updated session summaries.",
-        SessionsRemoved { ids: Vec<String> => "Removed session ids." } => "Deleted or inaccessible sessions.",
-        InventoryInvalidated => "Session list may be stale; refetch inventory when convenient.",
-        HydrationRequested { session_id: String => "Target session id." } => "Re-hydrate this session if open.",
-        ChangedFiles { session_id: String => "Target session id.", environment_id: String => "Environment id (e.g. `default`).", update: ChangedFilesUpdate => "Loaded entries or unavailability message." } => "Updated changed-files section for an open session.",
-        IntentTimerRequested { timer: IntentTimer => "Requested timer." } => "Host timer request; call [`ClientCore::intent_timer_elapsed`] after [`IntentTimer::delay_ms`].",
-        TurnExpected { session_id: String => "Target session id.", expectation: u64 => "Expectation identifier." } => "Outgoing message expects a turn on this session.",
-        TurnExpectationEnded { session_id: String => "Target session id.", expectation: u64 => "Matching [`Self::TurnExpected`] identifier." } => "Expected turn was not accepted.",
+        ConnectionChanged { connected: bool },
+        SessionsChanged { sessions: Vec<SessionSummary> },
+        SessionsRemoved { ids: Vec<String> },
+        InventoryInvalidated,
+        HydrationRequested { session_id: String },
+        ChangedFiles { session_id: String, environment_id: String, update: ChangedFilesUpdate },
+        IntentTimerRequested { timer: IntentTimer },
+        TurnExpected { session_id: String, expectation: u64 },
+        TurnExpectationEnded { session_id: String, expectation: u64 },
     }
 }
 
@@ -303,6 +374,32 @@ impl State {
         self.summaries.insert(summary.id.clone(), summary.clone());
     }
 
+    pub(super) fn record_created_session(
+        &mut self,
+        id: String,
+        decoded: Option<sessions::DecodedSnapshot>,
+        awaiting_first_message: bool,
+    ) -> crate::creation::CreationReceipt {
+        let summary = decoded.and_then(|decoded| {
+            let epoch = self.metadata_epoch(&id);
+            self.accept_projection(&decoded.projection, epoch).ok()
+        });
+        if let Some(summary) = &summary {
+            self.events.push(ClientEvent::SessionsChanged {
+                sessions: vec![summary.clone()],
+            });
+        }
+        self.events.push(ClientEvent::InventoryInvalidated);
+        if awaiting_first_message {
+            self.awaiting_first_message.insert(id.clone());
+        }
+        self.unlisted_creations.insert(id.clone());
+        crate::creation::CreationReceipt {
+            session_id: id,
+            summary,
+        }
+    }
+
     fn scope(&self) -> Result<String, SessionError> {
         self.scope_id().ok_or(SessionError::NotConnected)
     }
@@ -407,16 +504,13 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Normalizes `server_url` and reads the server manifest.
-    /// # Errors
-    /// Returns [`CoreError`] on invalid URL, transport, or manifest failure.
     pub async fn discover_server(&self, server_url: &str) -> Result<ServerDiscovery, CoreError> {
         let url = server_url::normalize(server_url, self.config.allows_insecure_http).map_err(
             |error| CoreError::InvalidUrl {
                 message: error.to_string(),
             },
         )?;
-        let response = self.transport.send(manifest_request(&url)).await?;
-        discovery_from_response(&url, &response)
+        discovery_from_response(&url, &self.transport.send(manifest_request(&url)).await?)
     }
 
     /// Registers `listener` for future [`ClientEvent`]s.
@@ -459,8 +553,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Connects and confirms identity, replacing any previous connection.
-    /// # Errors
-    /// Returns auth, transport, cancellation, or superseded-connection errors.
     pub async fn connect(
         &self,
         endpoint: ServerEndpoint,
@@ -472,8 +564,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Connects using a recently fetched `/v1/info` body to avoid an extra round trip.
-    /// # Errors
-    /// Returns the same errors as [`Self::connect`].
     pub async fn connect_knowing(
         &self,
         endpoint: ServerEndpoint,
@@ -482,22 +572,16 @@ impl<T: HttpTransport> ClientCore<T> {
         info: Option<ServerInfo>,
     ) -> Result<ConnectedServer, SessionError> {
         let connection = HostedConnection::new(endpoint, bearer, expected_user_id)?;
-        let result = self.run_connect(connection, info).await;
-        self.dispatch();
-        result
+        dispatch!(self, self.run_connect(connection, info).await)
     }
 
     /// Reconnects with the current connection credentials and pinned identity.
-    /// # Errors
-    /// Returns [`SessionError::NotConnected`] if never connected, then as [`Self::connect`].
     pub async fn reconnect(&self) -> Result<ConnectedServer, SessionError> {
         let connection = lock(&self.state)
             .connection
             .take()
             .ok_or(SessionError::NotConnected)?;
-        let result = self.run_connect(connection, None).await;
-        self.dispatch();
-        result
+        dispatch!(self, self.run_connect(connection, None).await)
     }
 
     async fn run_connect(
@@ -550,8 +634,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Replaces the bearer token for the active connection without reconnecting.
-    /// # Errors
-    /// Returns [`SessionError::NotConnected`] or [`SessionError::Auth`] on invalid bearer use.
     pub fn rotate_bearer(&self, bearer: SecretString) -> Result<(), SessionError> {
         let mut state = lock(&self.state);
         let connection = state
@@ -626,85 +708,15 @@ impl<T: HttpTransport> ClientCore<T> {
 }
 
 #[cfg(test)]
-#[path = "discovery_tests.rs"]
-mod discovery_tests;
-
-#[cfg(test)]
-#[path = "helpers_tests.rs"]
-mod helpers_tests;
-
-#[cfg(test)]
-#[path = "client_tests.rs"]
-mod client_tests;
-
-#[cfg(test)]
-#[path = "create_tests.rs"]
-mod create_tests;
-
-#[cfg(test)]
-#[path = "configure_tests.rs"]
-mod configure_tests;
-
-#[cfg(test)]
-#[path = "fork_tests.rs"]
-mod fork_tests;
-
-#[cfg(test)]
-#[path = "routing_tests.rs"]
-mod routing_tests;
-
-#[cfg(test)]
 pub(crate) mod test_support;
 
-#[cfg(test)]
-#[path = "skills_tests.rs"]
-mod skills_tests;
-
-#[cfg(test)]
-#[path = "queue_tests.rs"]
-mod queue_tests;
-
-#[cfg(test)]
-#[path = "external_send_tests.rs"]
-mod external_send_tests;
-
-#[cfg(test)]
-#[path = "export_tests.rs"]
-mod export_tests;
-
-#[cfg(test)]
-#[path = "attachment_previews_tests.rs"]
-mod attachment_previews_tests;
-
-#[cfg(test)]
-#[path = "recovery_tests.rs"]
-mod recovery_tests;
-
-#[cfg(test)]
-#[path = "sandbox_operations_tests.rs"]
-mod sandbox_operations_tests;
-
-#[cfg(test)]
-#[path = "agent_info_tests.rs"]
-mod agent_info_tests;
-
-#[cfg(test)]
-#[path = "pull_requests_tests.rs"]
-mod pull_requests_tests;
-
-#[cfg(test)]
-mod workspace_comparison_tests;
-#[cfg(test)]
-mod workspace_pull_requests_tests;
-
-#[cfg(test)]
-#[path = "pull_request_detail_tests.rs"]
-mod pull_request_detail_tests;
-
-#[cfg(test)]
-#[path = "mcp_tools_tests.rs"]
-mod mcp_tools_tests;
-
-#[cfg(test)]
-#[path = "journal_tests.rs"]
-mod journal_tests;
+macro_rules! test_mods {
+    ($($m:ident),+ $(,)?) => { $(#[cfg(test)] mod $m;)+ };
+}
+test_mods! {
+    discovery_tests, helpers_tests, client_tests, create_tests, configure_tests, fork_tests,
+    routing_tests, skills_tests, queue_tests, external_send_tests, export_tests,
+    attachment_previews_tests, recovery_tests, sandbox_operations_tests, agent_info_tests,
+    pull_requests_tests, workspace_comparison_tests, workspace_pull_requests_tests,
+    pull_request_detail_tests, mcp_tools_tests, journal_tests
+}

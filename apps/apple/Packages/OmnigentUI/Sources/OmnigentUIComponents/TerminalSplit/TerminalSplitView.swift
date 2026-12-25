@@ -9,7 +9,6 @@ import os
 #else
   public import UIKit
 #endif
-
 /// A recursive workspace layout keyed by the content of each pane.
 nonisolated public indirect enum PaneLayout<Key: Hashable & Codable & Sendable>: Hashable, Codable,
   Sendable
@@ -94,8 +93,7 @@ nonisolated public indirect enum PaneLayout<Key: Hashable & Codable & Sendable>:
     }
     let rest = Array(path.dropFirst())
     return .split(
-      axis: axis, ratio: current,
-      first: index == 0 ? first.resizing(at: rest, to: ratio) : first,
+      axis: axis, ratio: current, first: index == 0 ? first.resizing(at: rest, to: ratio) : first,
       second: index == 1 ? second.resizing(at: rest, to: ratio) : second)
   }
   /// Whether every split ratio is in range and all pane keys are unique.
@@ -121,9 +119,9 @@ nonisolated public indirect enum PaneLayout<Key: Hashable & Codable & Sendable>:
         ? first.pane(at: point, in: firstArea) : second.pane(at: point, in: secondArea)
     }
   }
-  private static func childAreas(in area: CGRect, axis: TerminalSplitAxis, ratio: Double)
-    -> (CGRect, CGRect)
-  {
+  private static func childAreas(in area: CGRect, axis: TerminalSplitAxis, ratio: Double) -> (
+    CGRect, CGRect
+  ) {
     axis == .columns
       ? area.divided(atDistance: area.width * ratio, from: .minXEdge)
       : area.divided(atDistance: area.height * ratio, from: .minYEdge)
@@ -211,9 +209,9 @@ nonisolated public struct TerminalSplitState: Hashable, Codable, Sendable {
     (self.layout, self.focused) = (layout, focused)
   }
   /// Splits the focused pane with `shellID` along `axis` and focuses the new shell.
-  public static func splitting(
-    _ state: Self?, with shellID: String, axis: TerminalSplitAxis
-  ) -> Self? {
+  public static func splitting(_ state: Self?, with shellID: String, axis: TerminalSplitAxis)
+    -> Self?
+  {
     let (layout, newKey) = (state?.layout ?? .pane(.agent), TerminalPaneKey.shell(shellID))
     guard !layout.keys.contains(newKey) else { return state }
     return Self(
@@ -254,8 +252,7 @@ nonisolated public struct TerminalSplitState: Hashable, Codable, Sendable {
   }
 }
 /// Persisted per-session split Terminal state shared by the toolbar and terminal view.
-@Observable
-public final class TerminalSplitPanes {
+@Observable public final class TerminalSplitPanes {
   /// Owning session identifier.
   public let sessionID: String
   /// Current split state, or `nil` when unsplit.
@@ -319,9 +316,7 @@ public final class TerminalSplitPanes {
       defaults.removeObject(forKey: key)
       return
     }
-    do {
-      defaults.set(try JSONEncoder().encode(next), forKey: key)
-    } catch {
+    do { defaults.set(try JSONEncoder().encode(next), forKey: key) } catch {
       Self.logger.error(
         "Could not save a terminal split: \(String(describing: error), privacy: .public)")
     }
@@ -455,8 +450,7 @@ private final class TerminalSplitSurface: NativeLayoutView {
   private var preview: TerminalSplitLayout?
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addSubview(content)
-    addSubview(dividers)
+    addSubviews([content, dividers])
   }
   func show(_ next: TerminalSplitView, in context: NativeViewContext) {
     if model?.state != next.state { preview = nil }
@@ -519,8 +513,7 @@ private final class TerminalPaneSlot: NativeLayoutView {
   private let dimmer = NativeLayoutView(frame: .zero)
   func mount(_ view: NativeView) {
     (terminal, clipsToBounds, dimmer.hitTestBehavior) = (view, true, .ignoreAll)
-    addSubview(view)
-    addSubview(dimmer)
+    addSubviews([view, dimmer])
   }
   func showFocus(_ focused: Bool, dark: Bool) {
     dimmer.isHidden = focused

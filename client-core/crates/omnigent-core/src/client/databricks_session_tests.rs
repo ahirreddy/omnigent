@@ -1,14 +1,12 @@
 //! Workspace session creation tests, ported from web/ios `DatabricksSessionClientTests`.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::DatabricksError as E;
 use super::*;
 use crate::auth::SecretString;
 use crate::auth::databricks::config::OAuthConfiguration;
 use crate::auth::databricks::issuer::OAuthIssuer;
 use crate::auth::testing::WORKSPACE_DOMAIN;
-use crate::client::test_support::{header, run};
-use crate::testing::{asserts, chk, eqs, for_cases};
+use crate::client::test_support::prelude::*;
 use std::cell::RefCell;
 use std::future::{Future, ready};
 use url::Url;

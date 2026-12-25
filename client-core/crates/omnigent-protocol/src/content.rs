@@ -6,49 +6,41 @@ use serde_json::{Map, Value};
 
 use crate::display;
 use crate::error::DecodeError;
-use crate::wire_enum::{pub_enums, wire_enum, wire_struct};
+use crate::wire_enum::{eq_structs, wire_enum};
 
 wire_enum! {
-    /// The block type of a [`ContentPart::Text`].
     pub enum TextPartKind {
-        InputText = "input_text" => "`input_text` (user input).",
-        OutputText = "output_text" => "`output_text` (assistant output).",
-        Text = "text" => "`text` (generic; also a bare string `content`).",
-        Refusal = "refusal" => "`refusal`: the model declined; the text is in the `refusal` key.",
+        InputText = "input_text", OutputText = "output_text", Text = "text", Refusal = "refusal",
     }
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)] #[serde(rename_all = "snake_case")] pub enum AttachmentKind => "What an attachment block holds." {
-        Image => "An image.",
-        File => "Any other file.",
-        Audio => "Audio.",
-        Video => "Video.",
-    }
-    #[derive(Debug, Clone, PartialEq, Eq)] pub enum ContentPart => "One content block of a message." {
-        Text { kind: TextPartKind => "The block type.", text: String => "The text." } => "Visible text, including refusals.",
-        Attachment(AttachmentPart) => "An image, file, audio or video reference.",
-        Private { part_type: String => "The block type, for example `thinking`." } => "Private reasoning or hidden context. Only the block type is kept; it is never displayed.",
-        Unknown { part_type: String => "The block type.", detail: String => "The block's sanitised, bounded display text (see [`display::safe_display_text`]).", } => "A block type this client does not know.",
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKind {
+    Image,
+    File,
+    Audio,
+    Video,
 }
 
-wire_struct! {
-    /// A display-only descriptor of an attached file.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContentPart {
+    Text { kind: TextPartKind, text: String },
+    Attachment(AttachmentPart),
+    Private { part_type: String },
+    Unknown { part_type: String, detail: String },
+}
+
+eq_structs! {
     pub struct AttachmentPart {
-        #[doc = "The block type as sent, for example `input_image`."] #[serde(rename = "type")] part_type: String,
-        req kind: AttachmentKind => "What the block holds.",
-        opt file_id: String => "The session file id, when the block references an uploaded file.",
-        opt url: String => "A non-embedded URL reference (never a `data:` URL).",
-        opt filename: String => "The file name, when sent.",
-        opt mime_type: String => "The media type, when sent.",
-        #[doc = "The block carried its bytes inline (they were dropped)."] #[serde(default, skip_serializing_if = "crate::field::is_false")] embedded: bool,
+        #[serde(rename = "type")] part_type: String,
+        req kind: AttachmentKind,
+        opt { file_id: String, url: String, filename: String, mime_type: String },
+        #[serde(default, skip_serializing_if = "crate::field::is_false")] embedded: bool,
     }
 }
 
 impl AttachmentPart {
-    /// The display-only reference: the file id, else a non-embedded URL.
     #[must_use]
     pub fn reference(&self) -> Option<&str> {
         self.file_id.as_deref().or(self.url.as_deref())
@@ -72,9 +64,6 @@ const ATTACHMENT_TYPES: &[&str] = &[
 ];
 
 impl ContentPart {
-    /// Decodes one block.
-    /// # Errors
-    /// The block is not an object, has no string `type`, or is a text block without its text.
     pub fn from_value(value: Value) -> Result<Self, DecodeError> {
         let Value::Object(fields) = value else {
             return Err(DecodeError::NotAnObject {
@@ -113,7 +102,6 @@ impl ContentPart {
         Ok(Self::Unknown { part_type, detail })
     }
 
-    /// The visible text of a text or refusal block.
     #[must_use]
     pub fn text(&self) -> Option<&str> {
         match self {
@@ -122,7 +110,6 @@ impl ContentPart {
         }
     }
 
-    /// The block type.
     #[must_use]
     pub fn part_type(&self) -> &str {
         match self {
@@ -143,77 +130,62 @@ fn attachment(part_type: String, fields: &Map<String, Value>) -> AttachmentPart 
     } else {
         AttachmentKind::File
     };
-    let string = |key: &str| fields.get(key).and_then(Value::as_str).map(str::to_owned);
+    let s = |key: &str| fields.get(key).and_then(Value::as_str).map(str::to_owned);
     let source = fields.get("source").and_then(Value::as_object);
     let image_url = fields.get("image_url");
-    let raw_url = string("file_url")
+    let raw_url = s("file_url")
         .or_else(|| image_url.and_then(Value::as_str).map(str::to_owned))
-        .or_else(|| {
-            image_url
-                .and_then(|url| url.get("url"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .or_else(|| string("url"))
-        .or_else(|| {
-            source
-                .and_then(|source| source.get("url"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
-    let present = |value: Option<&Value>| value.is_some_and(|value| !value.is_null());
+        .or_else(|| image_url?.get("url")?.as_str().map(str::to_owned))
+        .or_else(|| s("url"))
+        .or_else(|| source?.get("url")?.as_str().map(str::to_owned));
+    let present = |v: Option<&Value>| v.is_some_and(|v| !v.is_null());
     let embedded = raw_url
         .as_deref()
-        .is_some_and(|url| url.to_lowercase().starts_with("data:"))
+        .is_some_and(|u| u.to_lowercase().starts_with("data:"))
         || present(fields.get("file_data"))
         || present(fields.get("data"))
-        || present(source.and_then(|source| source.get("data")))
+        || present(source.and_then(|src| src.get("data")))
         || fields.get("embedded") == Some(&Value::Bool(true));
     AttachmentPart {
         part_type,
         kind,
-        file_id: string("file_id"),
-        url: if embedded { None } else { raw_url },
-        filename: string("filename").or_else(|| string("name")),
-        mime_type: string("mime_type")
-            .or_else(|| string("media_type"))
-            .or_else(|| {
-                source
-                    .and_then(|source| source.get("media_type"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            }),
+        file_id: s("file_id"),
+        url: (!embedded).then_some(raw_url).flatten(),
+        filename: s("filename").or_else(|| s("name")),
+        mime_type: s("mime_type")
+            .or_else(|| s("media_type"))
+            .or_else(|| source?.get("media_type")?.as_str().map(str::to_owned)),
         embedded,
     }
 }
 
 impl Serialize for ContentPart {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        fn pair<S: Serializer, V: Serialize>(
+            s: S,
+            t: &str,
+            k: &str,
+            v: &V,
+        ) -> Result<S::Ok, S::Error> {
+            let mut map = s.serialize_map(Some(2))?;
+            map.serialize_entry("type", t)?;
+            map.serialize_entry(k, v)?;
+            map.end()
+        }
         match self {
-            Self::Text { kind, text } => {
-                let mut map = serializer.serialize_map(Some(2))?;
-                map.serialize_entry("type", kind)?;
-                let key = if *kind == TextPartKind::Refusal {
+            Self::Text { kind, text } => pair(
+                serializer,
+                kind.as_str(),
+                if *kind == TextPartKind::Refusal {
                     "refusal"
                 } else {
                     "text"
-                };
-                map.serialize_entry(key, text)?;
-                map.end()
-            }
+                },
+                text,
+            ),
             Self::Attachment(part) => part.serialize(serializer),
-            Self::Private { part_type } => {
-                let mut map = serializer.serialize_map(Some(2))?;
-                map.serialize_entry("type", part_type)?;
-                map.serialize_entry("private", &true)?;
-                map.end()
-            }
-            Self::Unknown { part_type, detail } => {
-                let mut map = serializer.serialize_map(Some(2))?;
-                map.serialize_entry("type", part_type)?;
-                map.serialize_entry("detail", detail)?;
-                map.end()
-            }
+            Self::Private { part_type } => pair(serializer, part_type, "private", &true),
+            Self::Unknown { part_type, detail } => pair(serializer, part_type, "detail", detail),
         }
     }
 }
@@ -234,7 +206,7 @@ pub(crate) fn content_parts<'de, D: Deserializer<'de>>(
         }]),
         Value::Array(values) => values
             .into_iter()
-            .map(|value| ContentPart::from_value(value).map_err(serde::de::Error::custom))
+            .map(|v| ContentPart::from_value(v).map_err(serde::de::Error::custom))
             .collect(),
         other => Err(serde::de::Error::custom(format!(
             "content must be a list of blocks or a string, not {}",
@@ -243,7 +215,6 @@ pub(crate) fn content_parts<'de, D: Deserializer<'de>>(
     }
 }
 
-/// The visible text of some blocks: text and refusal blocks joined with newlines.
 #[must_use]
 pub fn visible_text(parts: &[ContentPart]) -> String {
     parts

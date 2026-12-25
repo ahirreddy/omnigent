@@ -13,9 +13,7 @@ const PREVIEW_LINES: usize = 3;
 
 pub_structs! {
     #[derive(Debug, Clone, PartialEq, Eq, Hash)] #[cfg_attr(feature = "uniffi", derive(uniffi::Record))] pub struct LatestOutput => "A session's latest output." {
-        pub item_id: String => "The item it came from, to tell a newer answer apart.",
-        pub preview: String => "The first lines, cut to the budget.",
-        pub full_text: Option<String> => "The whole text when the preview cut some of it.",
+        pub item_id: String, pub preview: String, pub full_text: Option<String>,
     }
 }
 
@@ -95,16 +93,12 @@ pub fn last_reply(items: &[ConversationItem]) -> Option<String> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// `session_id`'s last agent reply, from its newest items; `None` when they hold none.
-    /// # Errors
-    /// As [`Self::history_page`].
     pub async fn last_reply(&self, session_id: &str) -> Result<Option<String>, SessionError> {
         let page = self.history_page(session_id, None, SCAN_ITEMS).await?;
         Ok(last_reply(&page.items))
     }
 
     /// `session_id`'s latest agent output, from its newest items.
-    /// # Errors
-    /// As [`Self::history_page`].
     pub async fn latest_output(
         &self,
         session_id: &str,
@@ -116,52 +110,33 @@ impl<T: HttpTransport> ClientCore<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{RouteTransport, connected};
+    use super::super::test_support::prelude::*;
     use super::*;
-    use futures::executor::block_on;
-    use serde_json::json;
 
     #[test]
     fn previews_last_reply_and_latest_output() {
-        assert_eq!(preview_text("\n a \n\n b \n c \n d", 100, 3), "a\nb\nc");
-        assert_eq!(
-            (preview_text("abcdef", 4, 3), preview_text("abc", 3, 3)),
-            ("abc\u{2026}".into(), "abc".into())
-        );
         let item: ConversationItem = serde_json::from_value(json!({
             "id": "a", "type": "message", "role": "assistant",
             "content": [{"type": "input_text", "text": "typed"}, {"type": "output_text", "text": "said"}]
         }))
         .unwrap();
-        assert_eq!(latest_output(&[item]).unwrap().preview, "said");
         let items: Vec<ConversationItem> = serde_json::from_value(json!([
             {"id": "a", "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": " Fixed it. "}]},
             {"id": "b", "type": "error", "code": "x", "message": "Runner exited", "level": "error"},
             {"id": "c", "type": "function_call", "name": "ls", "call_id": "c1", "arguments": "{}"}
         ]))
         .unwrap();
-        assert_eq!(
-            (last_reply(&items).as_deref(), last_reply(&items[1..])),
-            (Some("Fixed it."), None)
-        );
         let t = RouteTransport::local();
-        t.ok("/v1/sessions/s1/items", r#"{"data":[{"id":"i4","type":"function_call","name":"ls","call_id":"c","arguments":"{}"},{"id":"i3","type":"message","role":"assistant","content":[{"type":"output_text","text":"Done.\nAll 24 tests pass."}]},{"id":"i2","type":"message","role":"user","content":[{"type":"input_text","text":"go"}]}],"has_more":false}"#);
-        t.ok("/v1/sessions/s2/items", r#"{"data":[{"id":"e1","type":"error","code":"x","message":"Runner exited","level":"error"},{"id":"e0","type":"error","code":"y","message":"FYI","level":"info"}],"has_more":false}"#);
-        t.ok("/v1/sessions/s3/items", r#"{"data":[{"id":"u1","type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}],"has_more":false}"#);
+        t.ok("/v1/sessions/s1/items", r#"{"data":[{"id":"i4","type":"function_call","name":"ls","call_id":"c","arguments":"{}"},{"id":"i3","type":"message","role":"assistant","content":[{"type":"output_text","text":"Done.\nAll 24 tests pass."}]},{"id":"i2","type":"message","role":"user","content":[{"type":"input_text","text":"go"}]}],"has_more":false}"#)
+            .ok("/v1/sessions/s2/items", r#"{"data":[{"id":"e1","type":"error","code":"x","message":"Runner exited","level":"error"},{"id":"e0","type":"error","code":"y","message":"FYI","level":"info"}],"has_more":false}"#)
+            .ok("/v1/sessions/s3/items", r#"{"data":[{"id":"u1","type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}],"has_more":false}"#);
         let core = connected(t);
-        let reply = block_on(core.latest_output("s1")).unwrap().unwrap();
-        assert_eq!(
-            (
-                reply.item_id.as_str(),
-                reply.preview.as_str(),
-                reply.full_text
-            ),
-            ("i3", "Done.\nAll 24 tests pass.", None)
-        );
-        assert_eq!(
-            block_on(core.latest_output("s2")).unwrap().unwrap().preview,
-            "Runner exited"
-        );
-        assert_eq!(block_on(core.latest_output("s3")), Ok(None));
+        let reply = run(core.latest_output("s1")).unwrap().unwrap();
+        eqs! {
+            (preview_text("\n a \n\n b \n c \n d", 100, 3), preview_text("abcdef", 4, 3), preview_text("abc", 3, 3)) => ("a\nb\nc".into(), "abc\u{2026}".into(), "abc".into());
+            (latest_output(&[item]).unwrap().preview.as_str(), last_reply(&items).as_deref(), last_reply(&items[1..])) => ("said", Some("Fixed it."), None);
+            (reply.item_id.as_str(), reply.preview.as_str(), reply.full_text) => ("i3", "Done.\nAll 24 tests pass.", None);
+            (run(core.latest_output("s2")).unwrap().unwrap().preview.as_str(), run(core.latest_output("s3"))) => ("Runner exited", Ok(None));
+        }
     }
 }

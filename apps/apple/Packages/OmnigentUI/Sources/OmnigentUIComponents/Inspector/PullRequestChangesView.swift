@@ -8,7 +8,6 @@ import OmnigentWorkspaceUI
 #else
   public import UIKit
 #endif
-
 /// Every file's diff in one scroll beside a resizable tree, or the commit history.
 public struct PullRequestChangesView {
   let state: PullRequestChangesState
@@ -42,8 +41,7 @@ private final class RequestChangesContent: NativeLayoutView {
   private let (findFocused, notices) = (NativeValue<Bool>.local(false), NativeSlot())
   private let (bar, inline, filter) = (PullRequestChangesToolbar(), NativeSlot(), NativeSlot())
   private let (commit, tree) = (NativeSlot(), NativeSlot())
-  private let divider = contentDivider(vertical: true)
-  private let document = NativeSlot()
+  private let (divider, document) = (contentDivider(vertical: true), NativeSlot())
   private var showingDiff = false
   private let failure = NativeSlot()
   private var showsSidebar: Bool { manualSidebar ?? !isCompactHorizontalSizeClass }
@@ -334,13 +332,12 @@ private final class RequestFindBar: NativeSlot {
     identify("pr-find-bar")
   }
   func show(
-    _ state: PullRequestFindState, actions: PullRequestChangesActions,
-    focused: NativeValue<Bool>, in ctx: NativeViewContext
+    _ state: PullRequestFindState, actions: PullRequestChangesActions, focused: NativeValue<Bool>,
+    in ctx: NativeViewContext
   ) {
     field.mount(
       SearchField(
-        "Find in changes…",
-        text: NativeValue({ state.query }, { actions.setFindQuery?($0) }),
+        "Find in changes…", text: NativeValue({ state.query }, { actions.setFindQuery?($0) }),
         identifier: "pr-find-field", isFocused: focused,
         submit: { actions.stepFind?(!isShiftHeld) },
         escape: {
@@ -440,8 +437,7 @@ private final class TreeResizeHandle: NativeView {
     configureAccessibility(label: "Resize file list", isElement: true)
     configureResizeControl()
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
   private func nudge(_ forward: Bool) {
     change?((isLayoutRightToLeft ? -16 : 16) * (forward ? 1 : -1))
   }
@@ -479,8 +475,7 @@ private final class TreeResizeHandle: NativeView {
   #endif
 }
 private func showPathFilter(
-  _ value: String, set: (@MainActor (String) -> Void)?, in slot: NativeSlot,
-  ctx: NativeViewContext
+  _ value: String, set: (@MainActor (String) -> Void)?, in slot: NativeSlot, ctx: NativeViewContext
 ) {
   let small = smallControlContext(ctx)
   let field = SearchField(
@@ -668,8 +663,7 @@ func prCommitBar(
       String(state.sha.prefix(7)), font: .monospaced(size: ctx.font(.caption1).pointSize),
       color: .secondaryText))
   for (label, symbol, sha) in [
-    ("Previous commit", "chevron.up", state.previous),
-    ("Next commit", "chevron.down", state.next),
+    ("Previous commit", "chevron.up", state.previous), ("Next commit", "chevron.down", state.next),
   ] {
     row.append(
       ctx.prIcon(label, symbol, enabled: ctx.isEnabled && sha != nil) {
@@ -879,8 +873,9 @@ struct PullRequestSinceOptions {
       switch self {
       case .base: "PR base (all changes)"
       case .commit(let commit, let prefix):
-        [commit.headOfLabel(numberPrefix: prefix), commit.shortSha, commit.historyTitle]
-          .compactMap(\.self).joined(separator: ", ")
+        [commit.headOfLabel(numberPrefix: prefix), commit.shortSha, commit.historyTitle].compactMap(
+          \.self
+        ).joined(separator: ", ")
       case .note(let text), .failure(let text): text
       case .loading: "Loading commits\u{2026}"
       }
@@ -1021,8 +1016,7 @@ typealias MacPullRequestSinceCell = PullRequestSinceRowView
 final class PullRequestSinceRowView: PullRequestPressableRow {
   private let title = NativeLabel(lines: 1)
   private let indicator = NativeIcon(symbol: "checkmark", pointSize: 12)
-  private let spinner = NativeSpinner(size: .small, spinning: false)
-  private let leading = NativeSlot()
+  private let (spinner, leading) = (NativeSpinner(size: .small, spinning: false), NativeSlot())
   private let rowStack = prRow(
     insets: .init(horizontal: Theme.Spacing.small, vertical: Theme.Spacing.extraSmall))
   private var row: PullRequestSinceOptions.Row = .base

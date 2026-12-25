@@ -1,41 +1,32 @@
-//! The 24-byte little-endian `RB` media header that starts every binary frame (design doc section 5.2).
+//! The 24-byte little-endian `RB` media header starting every binary frame.
 
-use crate::wire_enum::{pub_enums, pub_structs};
-
-/// `magic`: the bytes `52 42` ("RB") read as a little-endian `u16`.
 pub const MAGIC: u16 = 0x4252;
-/// The binary header version of protocol v1.
 pub const HEADER_VERSION: u8 = 1;
-/// Header length in v1. Receivers accept longer headers and skip the extra bytes.
 pub const HEADER_LEN: usize = 24;
-/// Largest binary frame, header included. Larger frames close the connection with 1009.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 const FLAG_KEYFRAME: u16 = 1;
 const FLAG_NEW_STREAM: u16 = 1 << 1;
 
-pub_enums! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum MediaKind => "What a binary frame carries." {
-        H264 => "One H.264 access unit, Annex-B.",
-        JpegStill => "A full-viewport JPEG.",
-        JpegThumbnail => "A JPEG thumbnail, at most 320 px wide.",
-        Unknown(u8) => "A kind newer than this client. Ack it, then ignore it.",
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MediaKind {
+    H264,
+    JpegStill,
+    JpegThumbnail,
+    Unknown(u8),
 }
 
 impl MediaKind {
-    /// The wire value.
     #[must_use]
     pub const fn to_wire(self) -> u8 {
         match self {
             Self::H264 => 1,
             Self::JpegStill => 2,
             Self::JpegThumbnail => 3,
-            Self::Unknown(value) => value,
+            Self::Unknown(v) => v,
         }
     }
 
-    /// Maps a wire value.
     #[must_use]
     pub const fn from_wire(value: u8) -> Self {
         match value {
@@ -47,29 +38,35 @@ impl MediaKind {
     }
 }
 
-pub_structs! {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub struct MediaHeader => "A decoded media header." {
-        pub kind: MediaKind => "What the payload is.",
-        pub keyframe: bool => "The access unit is an IDR.",
-        pub new_stream: bool => "The first frame of `stream_id`.",
-        pub seq: u32 => "Per-connection sequence number, from 1. Acked by the client.",
-        pub stream_id: u32 => "The H.264 stream (0 for JPEG).",
-        pub pts_us: u64 => "Host monotonic capture time, µs.",
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MediaHeader {
+    pub kind: MediaKind,
+    pub keyframe: bool,
+    pub new_stream: bool,
+    pub seq: u32,
+    pub stream_id: u32,
+    pub pts_us: u64,
 }
 
-pub_enums! {
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)] pub enum HeaderError => "Why a binary frame could not be decoded." {
-        #[error("binary frame of {len} bytes is shorter than the 24-byte media header")] Truncated { len: usize => "The frame length." } => "Fewer bytes than a header.",
-        #[error("binary frame magic is {found:#06x}, not 0x4252")] BadMagic { found: u16 => "The value read." } => "The first two bytes are not `RB`.",
-        #[error("binary frame header version {version} is not supported")] UnsupportedVersion { version: u8 => "The version read.", seq: u32 => "The sequence number, so the frame can still be acked.", } => "A header version this client does not speak.",
-        #[error("binary frame header length {header_len} does not fit a {frame_len}-byte frame")] BadHeaderLen { header_len: u16 => "The value read.", frame_len: usize => "The frame length.", seq: u32 => "The sequence number, so the frame can still be acked.", } => "`header_len` is below 24 or past the end of the frame.",
-        #[error("binary frame of {len} bytes exceeds the 16 MiB limit")] TooLarge { len: usize => "The frame length." } => "The frame is over [`MAX_FRAME_BYTES`].",
-    }
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum HeaderError {
+    #[error("binary frame of {len} bytes is shorter than the 24-byte media header")]
+    Truncated { len: usize },
+    #[error("binary frame magic is {found:#06x}, not 0x4252")]
+    BadMagic { found: u16 },
+    #[error("binary frame header version {version} is not supported")]
+    UnsupportedVersion { version: u8, seq: u32 },
+    #[error("binary frame header length {header_len} does not fit a {frame_len}-byte frame")]
+    BadHeaderLen {
+        header_len: u16,
+        frame_len: usize,
+        seq: u32,
+    },
+    #[error("binary frame of {len} bytes exceeds the 16 MiB limit")]
+    TooLarge { len: usize },
 }
 
 impl HeaderError {
-    /// The sequence number of a frame whose header could be read far enough, for acking.
     #[must_use]
     pub const fn seq(&self) -> Option<u32> {
         match self {
@@ -79,41 +76,21 @@ impl HeaderError {
     }
 }
 
-/// One decoded binary frame, borrowing its payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MediaFrame<'a> {
-    /// The header.
     pub header: MediaHeader,
-    /// The bytes after the header (and any extension bytes).
     pub payload: &'a [u8],
 }
 
-fn u16_at(bytes: &[u8], offset: usize) -> Option<u16> {
-    let pair = bytes.get(offset..offset.checked_add(2)?)?;
-    Some(u16::from_le_bytes(pair.try_into().ok()?))
-}
-
-fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
-    let quad = bytes.get(offset..offset.checked_add(4)?)?;
-    Some(u32::from_le_bytes(quad.try_into().ok()?))
-}
-
-fn u64_at(bytes: &[u8], offset: usize) -> Option<u64> {
-    let octet = bytes.get(offset..offset.checked_add(8)?)?;
-    Some(u64::from_le_bytes(octet.try_into().ok()?))
+fn chunk_at<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
+    bytes.get(offset..offset.checked_add(N)?)?.try_into().ok()
 }
 
 impl MediaHeader {
-    /// The 24 header bytes.
     #[must_use]
     pub fn encode(&self) -> [u8; HEADER_LEN] {
-        let mut flags = 0;
-        if self.keyframe {
-            flags |= FLAG_KEYFRAME;
-        }
-        if self.new_stream {
-            flags |= FLAG_NEW_STREAM;
-        }
+        let flags = (u16::from(self.keyframe) * FLAG_KEYFRAME)
+            | (u16::from(self.new_stream) * FLAG_NEW_STREAM);
         let mut out = [0_u8; HEADER_LEN];
         let fields: [(usize, &[u8]); 8] = [
             (0, &MAGIC.to_le_bytes()),
@@ -133,7 +110,6 @@ impl MediaHeader {
         out
     }
 
-    /// A complete frame: this header, then `payload`.
     #[must_use]
     pub fn encode_frame(&self, payload: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
@@ -143,32 +119,29 @@ impl MediaHeader {
     }
 }
 
-/// Decodes one binary frame.
-/// # Errors
-/// [`HeaderError`] for a short, oversized or malformed frame.
 pub fn decode_frame(bytes: &[u8]) -> Result<MediaFrame<'_>, HeaderError> {
     let len = bytes.len();
     if len > MAX_FRAME_BYTES {
         return Err(HeaderError::TooLarge { len });
     }
-    let truncated = HeaderError::Truncated { len };
+    let truncated = || HeaderError::Truncated { len };
     if len < HEADER_LEN {
-        return Err(truncated);
+        return Err(truncated());
     }
-    let magic = u16_at(bytes, 0).ok_or_else(|| truncated.clone())?;
+    let magic = u16::from_le_bytes(chunk_at(bytes, 0).ok_or_else(truncated)?);
     if magic != MAGIC {
         return Err(HeaderError::BadMagic { found: magic });
     }
-    let version = bytes.get(2).copied().ok_or_else(|| truncated.clone())?;
-    let seq = u32_at(bytes, 8).ok_or_else(|| truncated.clone())?;
+    let version = bytes.get(2).copied().ok_or_else(truncated)?;
+    let seq = u32::from_le_bytes(chunk_at(bytes, 8).ok_or_else(truncated)?);
     if version != HEADER_VERSION {
         return Err(HeaderError::UnsupportedVersion { version, seq });
     }
-    let kind = MediaKind::from_wire(bytes.get(3).copied().ok_or_else(|| truncated.clone())?);
-    let flags = u16_at(bytes, 4).ok_or_else(|| truncated.clone())?;
-    let header_len = u16_at(bytes, 6).ok_or_else(|| truncated.clone())?;
-    let stream_id = u32_at(bytes, 12).ok_or_else(|| truncated.clone())?;
-    let pts_us = u64_at(bytes, 16).ok_or(truncated)?;
+    let kind = MediaKind::from_wire(bytes.get(3).copied().ok_or_else(truncated)?);
+    let flags = u16::from_le_bytes(chunk_at(bytes, 4).ok_or_else(truncated)?);
+    let header_len = u16::from_le_bytes(chunk_at(bytes, 6).ok_or_else(truncated)?);
+    let stream_id = u32::from_le_bytes(chunk_at(bytes, 12).ok_or_else(truncated)?);
+    let pts_us = u64::from_le_bytes(chunk_at(bytes, 16).ok_or_else(truncated)?);
     let payload = usize::from(header_len)
         .checked_sub(HEADER_LEN)
         .and_then(|_| bytes.get(usize::from(header_len)..))
@@ -244,12 +217,8 @@ mod tests {
     proptest! {
         #[test]
         fn header_round_trips(
-            kind in any::<u8>(),
-            keyframe in any::<bool>(),
-            new_stream in any::<bool>(),
-            seq in any::<u32>(),
-            stream_id in any::<u32>(),
-            pts_us in any::<u64>(),
+            kind in any::<u8>(), keyframe in any::<bool>(), new_stream in any::<bool>(),
+            seq in any::<u32>(), stream_id in any::<u32>(), pts_us in any::<u64>(),
             payload in proptest::collection::vec(any::<u8>(), 0..256),
         ) {
             let h = MediaHeader { kind: MediaKind::from_wire(kind), keyframe, new_stream, seq, stream_id, pts_us };

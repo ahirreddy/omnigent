@@ -3,7 +3,6 @@
   import OmnigentCoreFFI
   import OmnigentPlatform
   import UIKit
-
   struct MobileProjectDirectory: NativeControlConfiguration {
     nonisolated struct Key: Hashable, Sendable {
       let project: String
@@ -27,7 +26,6 @@
     let sidebar: SidebarView
     private(set) var items: [Key: Item] = [:]
     private(set) var groups: [(name: String, keys: [Key])] = []
-
     init(sidebar: SidebarView, index: SidebarFamilies.Index? = nil) {
       self.sidebar = sidebar
       let index = index ?? SidebarFamilies.Index(sidebar.state.list.sessions)
@@ -57,18 +55,15 @@
         groups.append((project.name, keys))
       }
     }
-
     func matching(_ query: String) -> [Key] {
       groups.flatMap { query.isEmpty || $0.name.localizedStandardContains(query) ? $0.keys : [] }
     }
-
-    typealias Coordinator = Void
     typealias Control = MobileProjectDirectoryController
+    typealias Coordinator = Void
     func makeControl(context: Context) -> MobileProjectDirectoryController { .init(style: .plain) }
     func refresh(_ controller: MobileProjectDirectoryController, context: Context) {
       controller.show(self, environment: context.environment)
     }
-
     func configure(_ cell: UITableViewCell, key: Key, environment: NativeViewContext) {
       guard let item = items[key] else { return }
       cell.selectionStyle = .none
@@ -83,8 +78,7 @@
         let model = resolve()
         (box, selected) = (model.box ?? .bottom, sidebar.rowIsSelected(summary))
         (cell as? MobileRecentSessionCell)?.show(model, environment: environment)
-      case .more(let more):
-        (cell as? MobileProjectMoreCell)?.show(more, environment: environment)
+      case .more(let more): (cell as? MobileProjectMoreCell)?.show(more, environment: environment)
       case .composing(let part):
         (selected, box) = (true, part)
         cell.showProjectNote(title: String(localized: "New session"), composing: key.project)
@@ -93,9 +87,9 @@
       }
       cell.showProjectBox(box, selected: selected)
     }
-
-    @discardableResult
-    func open(_ cell: UITableViewCell, key: Key, environment: NativeViewContext) -> Bool {
+    @discardableResult func open(_ cell: UITableViewCell, key: Key, environment: NativeViewContext)
+      -> Bool
+    {
       guard environment.isEnabled, let item = items[key] else { return false }
       switch item {
       case .header:
@@ -109,22 +103,18 @@
       return true
     }
   }
-
   final class MobileProjectDirectoryController: MobileSessionTableController {
     private typealias Key = MobileProjectDirectory.Key
     private var directory: MobileProjectDirectory?
     private var environment = NativeViewContext()
-    private let search = UISearchTextField()
-    private let empty = UILabel()
+    private let (search, empty) = (UISearchTextField(), UILabel())
     private var displayed: [Key] = []
-    private lazy var source = UITableViewDiffableDataSource<Int, Key>(
-      tableView: tableView
-    ) { [weak self] table, path, key in
+    private lazy var source = UITableViewDiffableDataSource<Int, Key>(tableView: tableView) {
+      [weak self] table, path, key in
       let cell = table.dequeueReusableCell(withIdentifier: key.reuseID, for: path)
       self?.configure(cell, key: key)
       return cell
     }
-
     override func viewDidLoad() {
       super.viewDidLoad()
       registerProjectCells()
@@ -146,7 +136,6 @@
       ) = (header, .secondaryLabel, 0, .center, .preferredFont(forTextStyle: .body), true, empty)
       _ = source
     }
-
     override func viewDidLayoutSubviews() {
       super.viewDidLayoutSubviews()
       guard let header = tableView.tableHeaderView else { return }
@@ -157,7 +146,6 @@
       }
       search.frame = header.bounds.insetBy(dx: 24, dy: 6)
     }
-
     func show(_ model: MobileProjectDirectory, environment: NativeViewContext) {
       loadViewIfNeeded()
       beginCellUpdates()
@@ -168,16 +156,13 @@
       filterProjects()
       refreshVisibleCells()
     }
-
     override func refresh(_ cell: UITableViewCell, at path: IndexPath) {
       if let key = source.itemIdentifier(for: path) { configure(cell, key: key) }
     }
-
     @objc private func endSearch() { search.resignFirstResponder() }
-
     @objc private func filterProjects() {
       guard let directory else { return }
-      let query = (search.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let query = (search.text ?? "").trimmed
       let keys = directory.matching(query)
       empty.isHidden = !keys.isEmpty
       if keys.isEmpty {
@@ -187,7 +172,6 @@
       displayed = keys
       applySnapshot(to: source, sections: [(0, keys)])
     }
-
     private func configure(_ cell: UITableViewCell, key: Key) {
       didConfigure(cell)
       directory?.configure(cell, key: key, environment: environment)
@@ -198,31 +182,26 @@
           return directory?.open(cell, key: key, environment: environment) ?? false
         })
     }
-
     override func tableView(_ tableView: UITableView, didSelectRowAt path: IndexPath) {
       tableView.deselectRow(at: path, animated: false)
       if let key = source.itemIdentifier(for: path), let cell = tableView.cellForRow(at: path) {
         directory?.open(cell, key: key, environment: environment)
       }
     }
-
     override func tableView(
       _ tableView: UITableView, contextMenuConfigurationForRowAt path: IndexPath, point: CGPoint
     ) -> UIContextMenuConfiguration? { defaultContextMenu(at: path) }
   }
-
   final class MobileProjectHeaderCell: MobileSidebarHomeController.Cell {
     private let name = TouchPrimaryActionButton(type: .system)
     private let mute = NativeIcon(symbol: "bell.slash")
     private let activity = SidebarHiddenBadgeView(frame: .zero)
     private let toggle = TouchPrimaryActionButton(type: .system)
     private var hoverActions: UIStackView?
-    private let pager = SidebarProjectSource.Pager()
-    private let dragDrop = MobileStringDragDrop()
+    private let (pager, dragDrop) = (SidebarProjectSource.Pager(), MobileStringDragDrop())
     private var account: String?
     private(set) var source: SidebarProjectSource?
     private var environment = NativeViewContext()
-
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
       super.init(style: style, reuseIdentifier: reuseIdentifier)
       name.contentHorizontalAlignment = .leading
@@ -252,8 +231,7 @@
         canDrop: { [weak self] in
           guard let self, let id = source?.project.id else { return false }
           return matches(id, account: account)
-        },
-        highlight: { [weak self] in self?.isHighlighted = $0 },
+        }, highlight: { [weak self] in self?.isHighlighted = $0 },
         prepareDrop: { [weak self] in
           guard let self, let id = source?.project.id else { return nil }
           let account = self.account
@@ -265,7 +243,6 @@
       isAccessibilityElement = false
     }
     required init?(coder: NSCoder) { nil }
-
     override func prepareForReuse() {
       super.prepareForReuse()
       showHoverActions(false)
@@ -273,7 +250,6 @@
       pager.update(nil)
       source = nil
     }
-
     func show(_ header: SidebarProjectSource, account: String?, environment: NativeViewContext) {
       if self.account != account || source?.project.id != header.project.id {
         showHoverActions(false)
@@ -326,26 +302,20 @@
         value: String(localized: expanded ? "Expanded" : "Collapsed"))
       pager.update(header)
     }
-
     private func matches(_ id: String, account: String?) -> Bool {
-      self.account == account && source?.project.id == id
-        && source?.project.isPlaceholder == false && environment.isEnabled
+      self.account == account && source?.project.id == id && source?.project.isPlaceholder == false
+        && environment.isEnabled
     }
-
     func menuConfiguration() -> UIContextMenuConfiguration? {
       guard let id = source?.project.id, matches(id, account: account) else { return nil }
-      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) {
-        [weak self, account] _ in self?.menu(id, account: account)
-      }
+      return .menu { [weak self, account] in self?.menu(id, account: account) }
     }
-
     private func menu(_ id: String, account: String?) -> UIMenu? {
       guard matches(id, account: account), let source else { return nil }
       return source.menu.nativeMenu(in: environment) { [weak self] in
         self?.matches(id, account: account) == true
       }
     }
-
     func showHoverActions(_ visible: Bool) {
       guard visible, let source, matches(source.project.id, account: account),
         let line = activity.superview as? UIStackView
@@ -360,8 +330,7 @@
         hoverActions.arrangedSubviews.first?.isHidden = !canCreate
         return
       }
-      let id = source.project.id
-      let create = TouchPrimaryActionButton(type: .system)
+      let (id, create) = (source.project.id, TouchPrimaryActionButton(type: .system))
       create.setImage(UIImage(systemName: "plus.bubble"), for: .normal)
       create.configureAccessibility(
         id: "project-new-session", label: String(localized: "New session in project"))
@@ -387,20 +356,15 @@
       line.insertArrangedSubview(controls, at: line.arrangedSubviews.count - 1)
     }
   }
-
   final class MobileProjectMoreCell: UITableViewCell {
-    private let moreView = SidebarMoreView(frame: .zero)
-    private let observation = SidebarHiddenActivity()
-    private var projectID: String?
-    private var hidden: SidebarHiddenMarker?
-
+    private let (moreView, observation) = (SidebarMoreView(frame: .zero), SidebarHiddenActivity())
+    private var (projectID, hidden): (String?, SidebarHiddenMarker?) = (nil, nil)
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
       super.init(style: style, reuseIdentifier: reuseIdentifier)
       moreView.horizontalInset = 28
       pinToContentView(moreView, leading: 0, trailing: 0, minHeight: 48)
     }
     required init?(coder: NSCoder) { nil }
-
     override func prepareForReuse() {
       super.prepareForReuse()
       observation.cancel()
@@ -410,7 +374,6 @@
       super.didMoveToWindow()
       if window == nil { observation.cancel() } else { observe() }
     }
-
     func show(_ more: SidebarProjectMore, environment: NativeViewContext) {
       let changed = projectID != more.projectID
       if changed { observation.cancel() }
@@ -418,23 +381,18 @@
       moreView.show(more, environment: environment, resetMarker: changed)
       if window != nil { observe() }
     }
-
     private func observe() {
       observation.show(hidden) { [weak self] in self?.moreView.showMarker($0) }
     }
   }
-
   final class MobileSidebarHeadingCell: UITableViewCell {
     private let disclosure = TouchPrimaryActionButton(type: .system)
-    private let activity = SidebarHiddenBadgeView(frame: .zero)
-    private let line = UIStackView()
+    private let (activity, line) = (SidebarHiddenBadgeView(frame: .zero), UIStackView())
     let actions = MobileSidebarHeadingActions(frame: .zero)
     private let dragDrop = MobileStringDragDrop()
-    private var source: SidebarHeadingSource?
-    private var account: String?
+    private var (source, account): (SidebarHeadingSource?, String?) = (nil, nil)
     private var environment = NativeViewContext()
     private let inset = Theme.Spacing.medium
-
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
       super.init(style: style, reuseIdentifier: reuseIdentifier)
       (
@@ -451,8 +409,8 @@
         .isActive = true
       dragDrop.configure(
         on: self,
-        canDrop: { [weak self] in self?.source?.drop != nil && self?.environment.isEnabled == true },
-        highlight: { [weak self] in self?.target($0) },
+        canDrop: { [weak self] in self?.source?.drop != nil && self?.environment.isEnabled == true
+        }, highlight: { [weak self] in self?.target($0) },
         prepareDrop: { [weak self] in
           guard let self, let title = source?.title else { return nil }
           let account = self.account
@@ -464,7 +422,6 @@
         })
     }
     required init?(coder: NSCoder) { nil }
-
     override func prepareForReuse() {
       super.prepareForReuse()
       source = nil
@@ -472,7 +429,6 @@
       activity.clear()
       target(false)
     }
-
     func show(
       _ section: SidebarSections.Section, sidebar: SidebarView, environment: NativeViewContext
     ) {
@@ -480,13 +436,11 @@
         sidebar.heading(section, expanded: sidebar.expansion(of: section.title)),
         account: sidebar.state.disclosureAccount, environment: environment)
     }
-
     func showGrids(sidebar: SidebarView, environment: NativeViewContext) {
       show(
         .init(title: "Grids", expansion: sidebar.expansion(of: "Grids")),
         account: sidebar.state.disclosureAccount, environment: environment)
     }
-
     func show(_ next: SidebarHeadingSource, account: String?, environment: NativeViewContext) {
       if self.account != account || source?.title != next.title {
         activity.clear()
@@ -512,7 +466,6 @@
       actions.show(next.controls, title: next.title, account: account, environment: environment)
       setNeedsLayout()
     }
-
     private func showDisclosure(_ next: SidebarHeadingSource) {
       line.applyDirection(environment)
       let font = UIFont.systemFont(
@@ -531,17 +484,16 @@
       )
       disclosure.configureAccessibility(
         id: control.id, label: next.title,
-        value: String(localized: next.expanded ? "Expanded" : "Collapsed", locale: environment.locale))
+        value: String(
+          localized: next.expanded ? "Expanded" : "Collapsed", locale: environment.locale))
       (disclosure.accessibilityTraits, disclosure.toolTip) = ([.button, .header], control.title)
     }
-
     private func target(_ active: Bool) {
       if active {
         contentView.layer.borderColor = ThemeColor.border.resolve(in: environment).cgColor
       }
       contentView.layer.borderWidth = active ? 1.5 : 0
     }
-
     override func layoutSubviews() {
       actions.fit(
         in: bounds.width - 2 * inset - disclosure.intrinsicContentSize.width
@@ -549,28 +501,23 @@
       super.layoutSubviews()
     }
   }
-
   final class MobileSidebarHeadingActions: UIStackView {
     private var controls: [UIButton] = []
     private lazy var overflow = makeButton()
     private var inlineCount = 0
-    private var title: String?
-    private var buttons: [SidebarHeadingSource.Control] = []
+    private var (title, buttons): (String?, [SidebarHeadingSource.Control]) = (nil, [])
     private var account: String?
     private var environment = NativeViewContext()
-
     override init(frame: CGRect) {
       super.init(frame: frame)
       overflow.isHidden = true
       addArrangedSubview(overflow)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
     func clear() {
       (title, buttons) = (nil, [])
       if !isHidden { isHidden = true }
     }
-
     func show(
       _ buttons: [SidebarHeadingSource.Control], title: String, account: String?,
       environment: NativeViewContext
@@ -596,11 +543,8 @@
             symbol: "ellipsis"))
       }
     }
-
     var idealWidth: CGFloat { CGFloat(buttons.count) * Theme.Control.target }
-
-    @discardableResult
-    func fit(in room: CGFloat) -> CGFloat {
+    @discardableResult func fit(in room: CGFloat) -> CGFloat {
       guard !isHidden else { return 0 }
       inlineCount = SidebarHeadingSource.inlineCount(
         total: controls.count, room: room, slotWidth: Theme.Control.target)
@@ -612,7 +556,6 @@
       return min(
         idealWidth, CGFloat(max(1, Int(floor(room / Theme.Control.target)))) * Theme.Control.target)
     }
-
     private func makeButton(index: Int? = nil) -> UIButton {
       let button = UIButton(type: .system)
       button.isPointerInteractionEnabled = true
@@ -631,7 +574,6 @@
       }
       return button
     }
-
     private func configure(_ button: UIButton, _ control: SidebarHeadingSource.Control) {
       let menu = button === overflow || control.menu != nil
       let localized = String(
@@ -651,7 +593,6 @@
         button.menu = nil
       }
     }
-
     func menuItems(for id: String) -> [UIMenuElement] {
       guard let title else { return [] }
       let locale = environment.locale
@@ -678,14 +619,12 @@
       }
     }
   }
-
   final class SidebarHeadingMenu {
     var title = ""
     private var items: [(@escaping () -> Bool) -> UIMenuElement] = []
     static func sidebarMenu() -> SidebarHeadingMenu { SidebarHeadingMenu() }
     func addSidebarSeparator() {}
     func addSidebarHeader(_ heading: String) { title = heading }
-
     func sidebarSubmenu(_ title: String, symbol: String? = nil, enabled: Bool = true)
       -> SidebarHeadingMenu
     {
@@ -697,7 +636,6 @@
       }
       return submenu
     }
-
     func sidebarAction(
       _ title: String, symbol: String? = nil, checked: Bool = false, enabled: Bool = true,
       destructive: Bool = false, perform: @escaping @MainActor () -> Void
@@ -706,25 +644,23 @@
         var attributes: UIMenuElement.Attributes = destructive ? .destructive : []
         if !enabled { attributes.insert(.disabled) }
         return UIAction(
-          title: title, image: symbol.flatMap { UIImage(systemName: $0) },
-          attributes: attributes, state: checked ? .on : .off
+          title: title, image: symbol.flatMap { UIImage(systemName: $0) }, attributes: attributes,
+          state: checked ? .on : .off
         ) { _ in if enabled && valid() { perform() } }
       }
     }
-
     func elements(_ valid: @escaping () -> Bool) -> [UIMenuElement] {
       let children = items.map { $0(valid) }
       return title.isEmpty
         ? children : [UIMenu(title: title, options: .displayInline, children: children)]
     }
   }
-
   struct MobilePhoneSidebarHeader: NativeControlConfiguration {
     let sidebar: SidebarView
     let page: PhoneSidebarSection
     let back: () -> Void
-    typealias Coordinator = Void
     typealias Control = MobilePhoneSidebarHeaderView
+    typealias Coordinator = Void
     func makeControl(context: Context) -> MobilePhoneSidebarHeaderView { .init() }
     func refresh(_ view: MobilePhoneSidebarHeaderView, context: Context) {
       view.show(self, environment: context.environment)
@@ -733,10 +669,8 @@
       _ proposal: ControlSizeLimit, control uiView: MobilePhoneSidebarHeaderView, context: Context
     ) -> CGSize? { uiView.size(width: proposal.width) }
   }
-
   final class MobilePhoneSidebarHeaderView: UIView {
-    private let home = SidebarHeaderView()
-    private let back = TouchPrimaryActionButton(type: .system)
+    private let (home, back) = (SidebarHeaderView(), TouchPrimaryActionButton(type: .system))
     private let title = NativeLabel("", lines: 1)
     private let actions = MobileSidebarHeadingActions(frame: .zero)
     private let close = TouchPrimaryActionButton(type: .system)
@@ -744,7 +678,6 @@
     private var dismiss: (() -> Void)?
     private let closeSize: CGFloat = 48
     private let homeInset: CGFloat = 28
-
     override init(frame: CGRect) {
       super.init(frame: frame)
       (title.textColor, title.isHeading, actions.tintColor) = (
@@ -762,7 +695,6 @@
       for view in [home, back, title, actions, close] as [UIView] { addSubview(view) }
     }
     required init?(coder: NSCoder) { nil }
-
     func show(_ next: MobilePhoneSidebarHeader, environment: NativeViewContext) {
       let (sidebar, isHome) = (next.sidebar, next.page == .home)
       applyDirection(environment)
@@ -798,9 +730,7 @@
       invalidateIntrinsicContentSize()
       setNeedsLayout()
     }
-
     override var intrinsicContentSize: CGSize { size(width: nil) }
-
     func size(width: CGFloat?) -> CGSize {
       let proposed = width.flatMap { $0.isFinite ? max(0, $0) : nil }
       let button = close.isHidden ? 0 : closeSize
@@ -818,7 +748,6 @@
       return CGSize(
         width: proposed ?? (content.width + button), height: max(content.height, button))
     }
-
     override func layoutSubviews() {
       super.layoutSubviews()
       let (rtl, end) = (isLayoutRightToLeft, bounds.width - (close.isHidden ? 0 : closeSize))
@@ -844,13 +773,11 @@
       }
     }
   }
-
   struct MobileSidebarSearchBar: NativeControlConfiguration {
     let text: String
     let relay: SearchTextRelay
     func makeCoordinator() -> Coordinator { Coordinator(relay) }
     typealias Control = UISearchBar
-
     func makeControl(context: Context) -> UISearchBar {
       let bar = UISearchBar()
       (bar.searchBarStyle, bar.autocapitalizationType, bar.autocorrectionType, bar.delegate) = (
@@ -860,7 +787,6 @@
       bar.searchTextField.identify("sidebar-session-search")
       return bar
     }
-
     func measure(_ proposal: ControlSizeLimit, control bar: UISearchBar, context: Context)
       -> CGSize?
     {
@@ -868,7 +794,6 @@
       let size = bar.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
       return CGSize(width: width, height: max(Theme.Control.target, size.height))
     }
-
     func refresh(_ bar: UISearchBar, context: Context) {
       let (environment, field) = (context.environment, bar.searchTextField)
       let prompt = String(localized: "Search sessions", locale: environment.locale)
@@ -883,7 +808,6 @@
       if field.isEnabled != environment.isEnabled { field.isEnabled = environment.isEnabled }
       if bar.text != text, field.markedTextRange == nil { bar.text = text }
     }
-
     final class Coordinator: NSObject, UISearchBarDelegate {
       private let relay: SearchTextRelay
       init(_ relay: SearchTextRelay) { self.relay = relay }

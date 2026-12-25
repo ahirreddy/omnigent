@@ -1,11 +1,6 @@
 //! Automations: decoding, ordering, draft diffs, CRUD, run history, sharing, cloning, and `/v1/info` pages.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
-use super::super::SessionError as E;
-use super::super::test_support::{
-    RouteTransport, body_json, connected, core_ok, fixture_json, json_str, path_of, query_value,
-    run,
-};
+use super::super::test_support::prelude::*;
 use super::{
     Automation, AutomationDraft, AutomationFilter as F, AutomationRunStatus as RunSt,
     AutomationSort as S, AutomationState as St, AutomationWorkflowChange as Wf,
@@ -13,8 +8,7 @@ use super::{
     parse_cost_limit, run_from, run_pull_requests_summary,
 };
 use crate::session_families::SiblingDestinations;
-use crate::testing::{asserts, chk, eqs};
-use serde_json::{Value, json};
+use SessionError as E;
 const TASK: &str = r#"{"id":"t1","name":"Standup","prompt":"Summarize","rrule":"FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=8;BYMINUTE=0","agent_id":"a1","timezone":"America/New_York","session_mode":"continue","state":"active","last_run_at":1793800000,"last_run_status":"succeeded","last_run_conversation_id":"c9","next_run_at":"2026-11-05T08:00:00+00:00","updated_at":1793700000.5}"#;
 const TASKS: &str = "/v1/scheduled-tasks";
 fn auto(id: &str, name: &str, state: St, next: Option<i64>) -> Automation {

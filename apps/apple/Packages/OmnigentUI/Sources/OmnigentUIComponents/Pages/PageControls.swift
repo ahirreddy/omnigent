@@ -7,7 +7,6 @@ import WebKit
 #else
   public import UIKit
 #endif
-
 extension ContentField {
   func focusWhenShown() {
     attachmentDidChange = { [weak self] attached in
@@ -17,9 +16,9 @@ extension ContentField {
     }
   }
 }
-func bindAction<Value>(
-  _ value: Value?, to perform: (@MainActor (Value) -> Void)?
-) -> (@MainActor () -> Void)? {
+func bindAction<Value>(_ value: Value?, to perform: (@MainActor (Value) -> Void)?) -> (
+  @MainActor () -> Void
+)? {
   guard let value, let perform else { return nil }
   return { perform(value) }
 }
@@ -59,9 +58,7 @@ func vCol(
 func hRow(
   _ spacing: CGFloat = Theme.Spacing.small, insets: ContentInsets = .zero,
   alignment: NativeStack.Alignment = .center, _ views: [NativeView?] = []
-) -> NativeStack {
-  NativeStack.row(spacing: spacing, insets: insets, alignment: alignment, views)
-}
+) -> NativeStack { NativeStack.row(spacing: spacing, insets: insets, alignment: alignment, views) }
 func hRow(
   _ views: [NativeView?], insets: ContentInsets = .zero, alignment: NativeStack.Alignment = .center
 ) -> NativeStack {
@@ -115,9 +112,7 @@ extension TabMenuEntry {
       .init(title: title, symbol: symbol, identifier: id, help: help, enabled: enabled, run: run))
   }
 }
-enum PageButtonStyle {
-  case plain, secondary, primary
-}
+enum PageButtonStyle { case plain, secondary, primary }
 final class PageSheet: NativeLayoutView {
   struct Validation {
     let enabled: Bool
@@ -145,8 +140,6 @@ final class PageSheet: NativeLayoutView {
     (title.isHeading, spinner.isHidden) = (true, true)
     addSubview(assembleBody(name: name, action: action, identifier: identifier))
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   func validate(_ read: @escaping @MainActor () -> Validation) {
     validation.observe { [weak self] in
       guard let self else { return }
@@ -222,8 +215,6 @@ final class PageColumn: NativeLayoutView {
     super.init(frame: .zero)
     addSubview(fields)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     fields.contentSizeThatFits(width: min(limit.width ?? maximum, maximum))
   }
@@ -292,8 +283,6 @@ final class PageCard: ContentMenuHost {
       stack?.backdrop = AutomationStyle.card(in: context, highlighted: $0)
     }
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 }
 extension NativeViewContext {
   func pageHeading(_ title: String) -> NativeView {
@@ -310,9 +299,9 @@ extension NativeViewContext {
   func cardSection(_ title: String?, _ views: [NativeView?]) -> NativeStack {
     formSection(title, views: views.compactMap(\.self))
   }
-  func muted(
-    _ value: String, style: NativeFont.TextStyle = .callout, lines: Int = 0
-  ) -> ContentLabel { text(value, style: style, color: .secondaryText, lines: lines) }
+  func muted(_ value: String, style: NativeFont.TextStyle = .callout, lines: Int = 0)
+    -> ContentLabel
+  { text(value, style: style, color: .secondaryText, lines: lines) }
   func errDetail(_ value: String) -> NativeView { formDetail(value, color: .systemRed) }
   func text(
     _ value: String, style: NativeFont.TextStyle = .body, weight: NativeFont.Weight? = nil,
@@ -327,8 +316,8 @@ extension NativeViewContext {
     ContentPair(text(title), control, minimumLeading: minimumLeading, spacing: spacing)
   }
   func button(
-    _ title: String, symbol: String? = nil, iconOnly: Bool = false,
-    style: PageButtonStyle = .plain, help: String? = nil, id: String? = nil, enabled: Bool = true,
+    _ title: String, symbol: String? = nil, iconOnly: Bool = false, style: PageButtonStyle = .plain,
+    help: String? = nil, id: String? = nil, enabled: Bool = true,
     action: @escaping @MainActor () -> Void
   ) -> ContentAction {
     let control = ContentAction(title, symbol: symbol, iconOnly: iconOnly, in: self, action: action)
@@ -403,8 +392,8 @@ extension NativeViewContext {
     return bar
   }
   func segmentedPicker<Option: Equatable>(
-    _ title: String, options: [Option], label: (Option) -> String,
-    selection: NativeValue<Option>, id: String, onChange: (@MainActor (Option) -> Void)? = nil
+    _ title: String, options: [Option], label: (Option) -> String, selection: NativeValue<Option>,
+    id: String, onChange: (@MainActor (Option) -> Void)? = nil
   ) -> ContentSegments {
     let chosen = NativeValue<Int>(
       { options.firstIndex(of: selection.value) ?? 0 },
@@ -446,9 +435,7 @@ extension NativeViewContext {
   }
 }
 final class PageDatePicker: NativeSlot {
-  enum Component {
-    case date, time
-  }
+  enum Component { case date, time }
   private let selection: NativeValue<Date>
   private let (observation, picker) = (NativeObservation(), PlatformDatePicker())
   init(
@@ -472,8 +459,6 @@ final class PageDatePicker: NativeSlot {
       if picker.dateSelection != date { picker.dateSelection = date }
     }
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   @objc private func picked() {
     let value = picker.dateSelection
     if selection.value != value { selection.value = value }
@@ -504,8 +489,6 @@ final class ScheduleStepper: NativeSlot {
         invalidateMeasurement()
       })
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 }
 #if os(macOS)
   private typealias PlatformDatePicker = NSDatePicker
@@ -687,8 +670,7 @@ extension NativeViewContext {
   }
 }
 /// Relays lifecycle events and JSON messages between an extension frame and its host.
-@MainActor
-public final class ExtensionFrameChannel {
+@MainActor public final class ExtensionFrameChannel {
   /// The frame loaded for the first time and is ready for `init`.
   public var loaded: () -> Void = {}
   /// The frame loaded again unexpectedly.
@@ -812,8 +794,7 @@ private final class ExtensionPageContent: NativeLayoutView {
   private var reported: InterfaceScheme?
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addSubview(frameSlot)
-    addSubview(overlay)
+    addSubviews([frameSlot, overlay])
   }
   func show(_ input: ExtensionPageView, in context: NativeViewContext) {
     let state = input.state

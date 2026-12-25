@@ -14,7 +14,6 @@ nonisolated struct SegmentEntry: Hashable, Sendable, Identifiable {
     (self.segment, self.decorations, self.duration) = (segment, decorations, duration)
   }
 }
-
 @MainActor final class TranscriptLayoutMemo {
   private struct Inputs: Equatable {
     var revision: UInt64
@@ -36,7 +35,6 @@ nonisolated struct SegmentEntry: Hashable, Sendable, Identifiable {
       )
     }
   }
-
   struct DecorationInputs: Equatable {
     var lastAnswerID: String?
     var activePromptID: String?
@@ -46,7 +44,6 @@ nonisolated struct SegmentEntry: Hashable, Sendable, Identifiable {
     var viewerName: String?
     var pullRequests: ChatPullRequestReferences
   }
-
   struct Prefix {
     var rows: ArraySlice<Row>
     var decorations: DecorationInputs
@@ -260,9 +257,7 @@ nonisolated struct SegmentEntry: Hashable, Sendable, Identifiable {
           .queued
         } else if row.awaitingAgentSince != nil || (row.isEphemeral && row.startupDelivery == nil) {
           .submitted
-        } else {
-          nil
-        }
+        } else { nil }
       result[row.id] = MessageDecoration(
         timestamp: state.timestamps[row.id] ?? row.createdAt, showsActions: row.id == lastAnswerID,
         showsAvatar: isOtherAuthor(row, state: state),
@@ -286,7 +281,6 @@ nonisolated struct SegmentEntry: Hashable, Sendable, Identifiable {
     state.isShared && row.role == .user && row.author != nil && row.author != state.viewerName
   }
 }
-
 extension ConversationActions: FocusedActions {
   /// Which actions exist; rows show or hide controls by it.
   public var menuSignature: [Bool] {
@@ -299,7 +293,6 @@ extension ConversationActions: FocusedActions {
       typeIntoComposer != nil, pendingSubmission != nil,
     ]
   }
-
   /// Forwards the available actions to the most recent conversation controls.
   public func forwarding(to latest: @escaping @MainActor () -> Self?) -> Self {
     func forward1<Input>(_ path: KeyPath<Self, (@MainActor (Input) -> Void)?>) -> (
@@ -349,19 +342,16 @@ extension ConversationActions: FocusedActions {
     return copy
   }
 }
-
 extension TranscriptView {
   static func lastAnswerID(_ rows: [Row]) -> String? {
     rows.last { $0.role == .assistant && !$0.isStreaming && !$0.text.isEmpty }?.id
   }
 }
-
 nonisolated struct CLIBlockEntry: Hashable, Sendable, Identifiable {
   let block: CLIBlock
   let decorations: [String: MessageDecoration]
   var id: String { block.id }
 }
-
 extension TranscriptLayoutMemo {
   struct CLIFooterFormat: Equatable {
     let calendar = Calendar.current
@@ -487,7 +477,6 @@ extension TranscriptLayoutMemo {
       retained: .init(identity: history.identity, oldStart: first, newStart: added.count))
   }
 }
-
 @MainActor @Observable final class TranscriptRowsPacer {
   typealias Rows = (rows: [Row], revision: UInt64)
   static let defaultInterval: Duration = .milliseconds(50)
@@ -509,8 +498,7 @@ extension TranscriptLayoutMemo {
   @ObservationIgnored private let preparingLimit: Duration
   @ObservationIgnored private let clock = ContinuousClock()
   init(interval: Duration = defaultInterval, preparingLimit: Duration = .milliseconds(400)) {
-    self.interval = interval
-    self.preparingLimit = preparingLimit
+    (self.interval, self.preparingLimit) = (interval, preparingLimit)
   }
   func rows(from reader: LiveTranscriptRows, trackingPublications: Bool = true) -> Rows {
     self.reader = reader
@@ -535,8 +523,7 @@ extension TranscriptLayoutMemo {
     }
     var state = state
     let live = rows(from: liveRows, trackingPublications: trackingPublications)
-    state.rows = live.rows
-    state.revision = live.revision
+    (state.rows, state.revision) = (live.rows, live.revision)
     if isPreparing { state.isHydrating = true }
     return state
   }
@@ -621,8 +608,7 @@ extension TranscriptLayoutMemo {
       return
     }
     if latest.rows.isEmpty, !hasPrepared, let ready = warmup.warm(reader.read().rows) {
-      hasPrepared = true
-      isPreparing = true
+      (hasPrepared, isPreparing) = (true, true)
       nativeList?.rowsDidChange()
       let limit = preparingLimit
       pending = Task { [weak self] in
@@ -654,12 +640,10 @@ extension TranscriptLayoutMemo {
     }
   }
 }
-
 @MainActor protocol TranscriptRowsSubscriber: AnyObject {
   func flushPendingRows()
   func rowsDidChange()
 }
-
 @MainActor private final class ResumeOnce {
   private var continuation: CheckedContinuation<Void, Never>?
   init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
@@ -668,13 +652,11 @@ extension TranscriptLayoutMemo {
     continuation = nil
   }
 }
-
 @MainActor @Observable final class TranscriptDisclosures {
   @MainActor @Observable final class Choice {
     // swiftlint:disable:next discouraged_optional_boolean
     var isExpanded: Bool?
   }
-
   private enum ReasoningTime {
     case started(Date)
     case finished(TimeInterval)
@@ -708,7 +690,6 @@ extension TranscriptLayoutMemo {
   }
   func reset() { (choices, reasoning) = ([:], [:]) }
 }
-
 extension NativeViewContext {
   private enum TranscriptDisclosuresOption: NativeContextKey {
     static let defaultValue: TranscriptDisclosures? = nil
@@ -718,7 +699,6 @@ extension NativeViewContext {
     set { self[TranscriptDisclosuresOption.self] = newValue }
   }
 }
-
 @MainActor struct RowDisclosure {
   let store: TranscriptDisclosures
   init(_ context: NativeViewContext = .init()) {

@@ -15,10 +15,9 @@ import QuartzCore
   public typealias ContentButton = TouchPrimaryActionButton
 #endif
 /// Creates a label measured at its final wrapping width.
-@MainActor
-public func contentLabel(
-  _ text: String, font: NativeFont, color: NativeColor = .primaryText,
-  lines: Int = 0, selectable: Bool = false
+@MainActor public func contentLabel(
+  _ text: String, font: NativeFont, color: NativeColor = .primaryText, lines: Int = 0,
+  selectable: Bool = false
 ) -> ContentLabel {
   let label = NativeLabel(text, font: font, lines: lines)
   label.textColor = color
@@ -31,8 +30,8 @@ public func contentLabel(
   public var invoke: @MainActor () -> Void
   /// Creates a labeled action button, optionally displaying only its symbol.
   public init(
-    _ label: String, symbol: String? = nil, iconOnly: Bool = false,
-    in context: NativeViewContext, action: @escaping @MainActor () -> Void
+    _ label: String, symbol: String? = nil, iconOnly: Bool = false, in context: NativeViewContext,
+    action: @escaping @MainActor () -> Void
   ) {
     invoke = action
     super.init(frame: .zero)
@@ -41,8 +40,7 @@ public func contentLabel(
     isEnabled = context.isEnabled
   }
   /// Unavailable coder initializer.
-  @available(*, unavailable)
-  public required init?(coder: NSCoder) { nil }
+  @available(*, unavailable) public required init?(coder: NSCoder) { nil }
   @objc fileprivate func pressed() { if isEnabled { invoke() } }
   public override var intrinsicContentSize: CGSize {
     let size = super.intrinsicContentSize
@@ -67,9 +65,6 @@ public func contentLabel(
     super.init(frame: .zero)
     observation.observe { [weak self] in self?.content = render() }
   }
-  /// Unavailable coder initializer.
-  @available(*, unavailable)
-  public required init?(coder: NSCoder) { nil }
 }
 /// Slot constraining its child to an optional fixed width or height.
 @MainActor public final class SizedContent: NativeSlot {
@@ -81,9 +76,6 @@ public func contentLabel(
     super.init(frame: .zero)
     content = view
   }
-  /// Unavailable coder initializer.
-  @available(*, unavailable)
-  public required init?(coder: NSCoder) { nil }
   public override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     if let width, let height { return CGSize(width: width, height: height) }
     let fit =
@@ -162,8 +154,7 @@ class InteractiveRowButton: ContentButton, NativeMeasuring {
       self?.updateHighlight()
     }
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
   func preferredSize(in limit: ControlSizeLimit) -> CGSize { .zero }
   func arrange(in rect: CGRect) {}
   func updateHighlight() {}
@@ -189,9 +180,8 @@ class InteractiveRowButton: ContentButton, NativeMeasuring {
 }
 /// Creates a button that presents a contextual menu of entries.
 @MainActor public func contentMenu(
-  _ title: String, symbol: String? = "ellipsis", iconOnly: Bool = true,
-  sectionTitle: String? = nil, in context: NativeViewContext,
-  entries: @escaping @MainActor () -> [TabMenuEntry]
+  _ title: String, symbol: String? = "ellipsis", iconOnly: Bool = true, sectionTitle: String? = nil,
+  in context: NativeViewContext, entries: @escaping @MainActor () -> [TabMenuEntry]
 ) -> ContentAction {
   let button = ContentAction(title, symbol: symbol, iconOnly: iconOnly, in: context) {}
   button.attachTabMenu(title: title, sectionTitle: sectionTitle, entries: entries)
@@ -211,9 +201,6 @@ public final class PressableContent: NativeSlot {
     button.makeTransparentOverlay()
     addSubview(button)
   }
-  /// Unavailable coder initializer.
-  @available(*, unavailable)
-  public required init?(coder: NSCoder) { nil }
   public override func arrange(in rect: CGRect) {
     super.arrange(in: rect)
     button.place(in: rect)
@@ -412,8 +399,9 @@ public final class PressableContent: NativeSlot {
       super.init(frame: frame, pullsDown: flag)
       menu?.delegate = self
     }
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    @available(*, unavailable) required init?(coder: NSCoder) {
+      fatalError("init(coder:) is not supported")
+    }
     func menuNeedsUpdate(_ menu: NSMenu) {
       guard needsItems, let entries else { return }
       needsItems = false
@@ -498,11 +486,7 @@ public final class PressableContent: NativeSlot {
       title: String, sectionTitle: String?, entries: @escaping @MainActor () -> [TabMenuEntry]
     ) {
       showsMenuAsPrimaryAction = true
-      menu = UIMenu(children: [
-        UIDeferredMenuElement.uncached { complete in
-          MainActor.assumeIsolated { complete(MobileTabMenu.elements(entries())) }
-        }
-      ])
+      menu = .deferred { MobileTabMenu.elements(entries()) }
     }
   }
   extension InteractiveRowButton {
@@ -540,9 +524,6 @@ public final class ContentToggle: NativeSlot {
     configurePlatformToggle(title, in: context)
     observer.bind({ selection.value }, update: { [weak self] value in self?.syncToggle(value) })
   }
-  /// Unavailable coder initializer.
-  @available(*, unavailable)
-  public required init?(coder: NSCoder) { nil }
   /// Controls whether the user can change the selection.
   public func setEnabled(_ enabled: Bool) { toggle.isEnabled = enabled }
 }
@@ -586,9 +567,8 @@ extension NativeViewContext {
 private final class BoundChoicePicker: NativeSlot {
   private let observer = NativeObservation()
   init<Value: Equatable>(
-    _ title: String, selection: NativeValue<Value>, options: [(Value, String)],
-    identifier: String?, stacked: Bool, isEnabled: Bool,
-    enabled: @escaping @MainActor (Value) -> Bool
+    _ title: String, selection: NativeValue<Value>, options: [(Value, String)], identifier: String?,
+    stacked: Bool, isEnabled: Bool, enabled: @escaping @MainActor (Value) -> Bool
   ) {
     let items = options.enumerated().map { index, option in
       NativeMenuItem(title: option.1, identifier: String(index), isEnabled: enabled(option.0))
@@ -611,8 +591,6 @@ private final class BoundChoicePicker: NativeSlot {
         picker.syncFormSelection(title: title, selectedLabel: index.map { options[$0].1 })
       })
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 }
 /// Runs an asynchronous load for the lifetime of its mounted view.
 public final class ContentLoad: NativeSlot {
@@ -628,9 +606,6 @@ public final class ContentLoad: NativeSlot {
     content = placeholder
     attachmentDidChange = { [weak self] attached in self?.activate(attached) }
   }
-  /// Unavailable coder initializer.
-  @available(*, unavailable)
-  public required init?(coder: NSCoder) { nil }
   private func activate(_ attached: Bool) {
     pending?.cancel()
     pending = nil
@@ -648,8 +623,6 @@ final class ContentFormHost<Input>: NativeSlot {
     super.init(frame: .zero)
     content = build(input)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 }
 extension ContentField {
   /// Retains edits locally while an owner publishes its next snapshot.
@@ -682,10 +655,10 @@ class ContentMenuHost: NativeSlot {
     self.entries = entries
     super.init(frame: .zero)
     content = view
-    configurePlatformContextMenu()
+    #if os(iOS)
+      configurePlatformContextMenu()
+    #endif
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   #if os(macOS)
     override func menu(for event: NSEvent) -> NSMenu? {
       let commands = entries(self)
@@ -724,11 +697,8 @@ final class ContentPair: NativeLayoutView {
       leading, trailing, minimumLeading, spacing
     )
     super.init(frame: .zero)
-    addSubview(leading)
-    addSubview(trailing)
+    addSubviews([leading, trailing])
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     position(width: limit.width, bounds: nil)
   }
@@ -748,8 +718,8 @@ final class ContentPair: NativeLayoutView {
       let rtl = isLayoutRightToLeft
       leading.place(
         x: rtl ? rect.maxX - titleWidth : rect.minX,
-        y: wraps ? rect.minY : rect.midY - title.height / 2, width: titleWidth,
-        height: title.height)
+        y: wraps ? rect.minY : rect.midY - title.height / 2, width: titleWidth, height: title.height
+      )
       trailing.place(
         x: rtl ? rect.minX : rect.maxX - actionWidth,
         y: wraps ? rect.maxY - actionSize.height : rect.midY - actionSize.height / 2,
@@ -766,8 +736,6 @@ final class ContentColumn: NativeSlot {
     super.init(frame: .zero)
     content = child
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? min(Theme.transcriptWidth, maximum) + insets.horizontal
     let fit =
@@ -806,8 +774,6 @@ final class ContentColumn: NativeSlot {
         }
       })
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 }
 #if os(macOS)
   extension ContentToggle {
@@ -830,7 +796,6 @@ final class ContentColumn: NativeSlot {
       if selectedLabel == nil { selectItem(at: -1) }
     }
   }
-  extension ContentMenuHost { fileprivate func configurePlatformContextMenu() {} }
   extension NativeView {
     /// Opens the system share interface for the supplied text.
     public func shareContent(_ text: String) {
@@ -879,10 +844,7 @@ final class ContentColumn: NativeSlot {
       _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
     ) -> UIContextMenuConfiguration? {
       let items = entries(self)
-      guard !items.isEmpty else { return nil }
-      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-        MobileTabMenu.menu(items)
-      }
+      return items.isEmpty ? nil : .menu { MobileTabMenu.menu(items) }
     }
   }
   extension NativeView {

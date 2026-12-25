@@ -36,16 +36,11 @@ public final class RemoteVideoRenderer {
   public init() {
     layer.videoGravity = .resize
     let renderer = layer.sampleBufferRenderer
-    observers = [AVSampleBufferVideoRenderer.didFailToDecodeNotification,
-      AVSampleBufferVideoRenderer.requiresFlushToResumeDecodingDidChangeNotification].map {
-      NotificationCenter.default.addObserver(forName: $0, object: renderer, queue: .main) {
-        [weak self] _ in MainActor.assumeIsolated { self?.recoverIfNeeded() }
-      }
+    observers = [AVSampleBufferVideoRenderer.didFailToDecodeNotification, AVSampleBufferVideoRenderer.requiresFlushToResumeDecodingDidChangeNotification].map {
+      NotificationCenter.default.addObserver(forName: $0, object: renderer, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.recoverIfNeeded() } }
     }
   }
-  isolated deinit {
-    for observer in observers { NotificationCenter.default.removeObserver(observer) }
-  }
+  isolated deinit { for obs in observers { NotificationCenter.default.removeObserver(obs) } }
   /// Decodes and shows `frame`, or drops it while waiting for a keyframe.
   public func enqueue(_ frame: VideoFrame) {
     recoverIfNeeded()
@@ -55,41 +50,37 @@ public final class RemoteVideoRenderer {
         fail(.noFormat, reason: .decoderError)
         return
       }
-      if frame.formatChanged || sets != parameterSets || format == nil {
-        do {
-          let description = try H264SampleBuffers.formatDescription(sets)
-          if format != nil { renderer.flush() }
-          (format, parameterSets) = (description, sets)
-          let size = CGSize(
-            width: Int(description.dimensions.width), height: Int(description.dimensions.height))
-          if size != videoSize {
-            videoSize = size
-            videoSizeChanged(size)
-          }
-          let report = HardwareDecodeReport.probe(description)
-          hardwareDecode = report
-          Self.log.log(level: report.usingHardware ? .default : .error,
-            "H.264 \(report.description, privacy: .public)")
-        } catch {
-          fail(error, reason: .decoderError)
-          return
-        }
-      }
+      if frame.formatChanged || sets != parameterSets || format == nil { guard updateFormat(sets, renderer: renderer) else { return } }
       (waitingForKeyframe, keyframeRequested) = (false, false)
     }
     guard !waitingForKeyframe, let format else { return }
     do {
-      renderer.enqueue(try H264SampleBuffers.sampleBuffer(
-          avcc: frame.avcc, format: format, presentationMicroseconds: frame.ptsUs))
+      renderer.enqueue(try H264SampleBuffers.sampleBuffer(avcc: frame.avcc, format: format, presentationMicroseconds: frame.ptsUs))
       if frame.keyframe { keyframeEnqueued() }
-      framesEnqueued += 1
-      lastError = nil
+      (framesEnqueued, lastError) = (framesEnqueued + 1, nil)
     } catch { fail(error, reason: .decoderError) }
   }
-  /// The colour along the top edge of the picture on screen.
-  public func sampleTopEdge() -> RemoteEdgeColor? {
-    layer.sampleBufferRenderer.displayedPixelBuffer().flatMap { RemoteEdgeColor.sample($0) }
+  private func updateFormat(_ sets: H264ParameterSets, renderer: AVSampleBufferVideoRenderer) -> Bool {
+    do {
+      let desc = try H264SampleBuffers.formatDescription(sets)
+      if format != nil { renderer.flush() }
+      (format, parameterSets) = (desc, sets)
+      let size = CGSize(width: Int(desc.dimensions.width), height: Int(desc.dimensions.height))
+      if size != videoSize {
+        videoSize = size
+        videoSizeChanged(size)
+      }
+      let report = HardwareDecodeReport.probe(desc)
+      hardwareDecode = report
+      Self.log.log(level: report.usingHardware ? .default : .error, "H.264 \(report.description, privacy: .public)")
+      return true
+    } catch {
+      fail(error, reason: .decoderError)
+      return false
+    }
   }
+  /// The colour along the top edge of the picture on screen.
+  public func sampleTopEdge() -> RemoteEdgeColor? { layer.sampleBufferRenderer.displayedPixelBuffer().flatMap { RemoteEdgeColor.sample($0) } }
   /// Drops the shown picture and waits for the next keyframe, asking for one.
   public func reset() {
     layer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
@@ -97,15 +88,14 @@ public final class RemoteVideoRenderer {
   }
   private func recoverIfNeeded() {
     let renderer = layer.sampleBufferRenderer
-    recover(failed: renderer.status == .failed, error: renderer.error,
-      needsFlush: renderer.requiresFlushToResumeDecoding)
+    recover(failed: renderer.status == .failed, error: renderer.error, needsFlush: renderer.requiresFlushToResumeDecoding)
   }
   func recover(failed: Bool, error: (any Error)?, needsFlush: Bool) {
     let renderer = layer.sampleBufferRenderer
     if failed {
-      let message = error.map { String(describing: $0) } ?? "unknown decoder error"
-      Self.log.error("Decoder failed: \(message, privacy: .public)")
-      lastError = message
+      let msg = error.map { String(describing: $0) } ?? "unknown decoder error"
+      Self.log.error("Decoder failed: \(msg, privacy: .public)")
+      lastError = msg
       renderer.flush()
       awaitKeyframe(.decoderError)
     } else if needsFlush {
@@ -120,9 +110,7 @@ public final class RemoteVideoRenderer {
   }
   private func awaitKeyframe(_ reason: KeyframeReason) {
     waitingForKeyframe = true
-    guard !keyframeRequested else { return }
-    keyframeRequested = true
-    requestKeyframe(reason)
+    if !exchange(&keyframeRequested, true) { requestKeyframe(reason) }
   }
 }
 /// The colour along the top edge of the page.
@@ -134,25 +122,19 @@ nonisolated public struct RemoteEdgeColor: Hashable, Sendable {
   /// sRGB components, 0–1.
   public var blue: Double
   /// Creates a colour.
-  public init(red: Double, green: Double, blue: Double) {
-    (self.red, self.green, self.blue) = (red, green, blue)
-  }
+  public init(red: Double, green: Double, blue: Double) { (self.red, self.green, self.blue) = (red, green, blue) }
   /// Relative luminance.
   public var luminance: Double { 0.2126 * red + 0.7152 * green + 0.0722 * blue }
   /// Whether light text reads better on it.
   public var isDark: Bool { luminance < 0.5 }
   /// Whether two samples differ by less than 2% on every channel.
-  public func isClose(to other: Self) -> Bool {
-    abs(red - other.red) < 0.02 && abs(green - other.green) < 0.02 && abs(blue - other.blue) < 0.02
-  }
+  public func isClose(to other: Self) -> Bool { abs(red - other.red) < 0.02 && abs(green - other.green) < 0.02 && abs(blue - other.blue) < 0.02 }
   /// The top edge's uniform colour from a biplanar YCbCr or BGRA pixel buffer, or `nil` if busy.
   public static func sample(_ pixelBuffer: CVPixelBuffer, rows: Int = 4) -> Self? {
     let (width, height) = (CVPixelBufferGetWidth(pixelBuffer), CVPixelBufferGetHeight(pixelBuffer))
-    guard width > 0, height > 0, CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess
-    else { return nil }
+    guard width > 0, height > 0, CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else { return nil }
     defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-    let bt601 = (CVBufferCopyAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, nil) as? String)
-      == (kCVImageBufferYCbCrMatrix_ITU_R_601_4 as String)
+    let bt601 = (CVBufferCopyAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, nil) as? String) == (kCVImageBufferYCbCrMatrix_ITU_R_601_4 as String)
     let reader: PixelReader
     switch CVPixelBufferGetPixelFormatType(pixelBuffer) {
     case kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange: reader = .yCbCr(fullRange: false, bt601: bt601)
@@ -162,8 +144,8 @@ nonisolated public struct RemoteEdgeColor: Hashable, Sendable {
     }
     var samples: [Self] = []
     for row in 0..<min(rows, height) {
-      for column in stride(from: 0, to: width, by: max(1, width / 64)) {
-        if let color = reader.read(pixelBuffer, column: column, row: row) { samples.append(color) }
+      for col in stride(from: 0, to: width, by: max(1, width / 64)) {
+        if let color = reader.read(pixelBuffer, column: col, row: row) { samples.append(color) }
       }
     }
     return dominant(samples)
@@ -171,14 +153,9 @@ nonisolated public struct RemoteEdgeColor: Hashable, Sendable {
   static func dominant(_ samples: [Self]) -> Self? {
     guard !samples.isEmpty else { return nil }
     let count = Double(samples.count)
-    let mean = Self(red: samples.map(\.red).reduce(0, +) / count,
-      green: samples.map(\.green).reduce(0, +) / count,
-      blue: samples.map(\.blue).reduce(0, +) / count)
-    let near = samples.count {
-      abs($0.red - mean.red) < 0.06 && abs($0.green - mean.green) < 0.06
-        && abs($0.blue - mean.blue) < 0.06
-    }
-    return Double(near) >= count * 0.85 ? mean : nil
+    let sum = samples.reduce(Self(red: 0, green: 0, blue: 0)) { Self(red: $0.red + $1.red, green: $0.green + $1.green, blue: $0.blue + $1.blue) }
+    let mean = Self(red: sum.red / count, green: sum.green / count, blue: sum.blue / count)
+    return Double(samples.count { abs($0.red - mean.red) < 0.06 && abs($0.green - mean.green) < 0.06 && abs($0.blue - mean.blue) < 0.06 }) >= count * 0.85 ? mean : nil
   }
   private enum PixelReader {
     case yCbCr(fullRange: Bool, bt601: Bool)
@@ -189,36 +166,22 @@ nonisolated public struct RemoteEdgeColor: Hashable, Sendable {
         let pixel = bytes(buffer, plane: nil, column: column * 4, row: row, count: 3)
         return pixel.count == 3 ? RemoteEdgeColor(red: pixel[2], green: pixel[1], blue: pixel[0]) : nil
       case .yCbCr(let fullRange, let bt601):
-        let luma = bytes(buffer, plane: 0, column: column, row: row, count: 1)
-        let chroma = bytes(buffer, plane: 1, column: (column / 2) * 2, row: row / 2, count: 2)
+        let (luma, chroma) = (bytes(buffer, plane: 0, column: column, row: row, count: 1), bytes(buffer, plane: 1, column: (column / 2) * 2, row: row / 2, count: 2))
         guard luma.count == 1, chroma.count == 2 else { return nil }
-        let lumaValue = fullRange ? luma[0] : (luma[0] * 255 - 16) / 219
-        let blueDiff = fullRange ? chroma[0] - 0.5 : (chroma[0] * 255 - 128) / 224
-        let redDiff = fullRange ? chroma[1] - 0.5 : (chroma[1] * 255 - 128) / 224
-        let (redWeight, blueWeight) = bt601 ? (0.299, 0.114) : (0.2126, 0.0722)
-        let red = lumaValue + 2 * (1 - redWeight) * redDiff
-        let blue = lumaValue + 2 * (1 - blueWeight) * blueDiff
-        let green = (lumaValue - redWeight * red - blueWeight * blue) / (1 - redWeight - blueWeight)
-        return RemoteEdgeColor(
-          red: min(max(red, 0), 1), green: min(max(green, 0), 1), blue: min(max(blue, 0), 1))
+        let lumaVal = fullRange ? luma[0] : (luma[0] * 255 - 16) / 219
+        let (blueDiff, redDiff) = fullRange ? (chroma[0] - 0.5, chroma[1] - 0.5) : ((chroma[0] * 255 - 128) / 224, (chroma[1] * 255 - 128) / 224)
+        let (redW, blueW) = bt601 ? (0.299, 0.114) : (0.2126, 0.0722)
+        let (red, blue) = (lumaVal + 2 * (1 - redW) * redDiff, lumaVal + 2 * (1 - blueW) * blueDiff)
+        let green = (lumaVal - redW * red - blueW * blue) / (1 - redW - blueW)
+        return RemoteEdgeColor(red: min(max(red, 0), 1), green: min(max(green, 0), 1), blue: min(max(blue, 0), 1))
       }
     }
-    private func bytes(_ buffer: CVPixelBuffer, plane: Int?, column: Int, row: Int, count: Int)
-      -> [Double] {
-      let rowBytes = plane.map { CVPixelBufferGetBytesPerRowOfPlane(buffer, $0) }
-        ?? CVPixelBufferGetBytesPerRow(buffer)
-      let rows =
-        plane.map { CVPixelBufferGetHeightOfPlane(buffer, $0) } ?? CVPixelBufferGetHeight(buffer)
-      guard row < rows, column + count <= rowBytes,
-        let base = unsafe baseAddress(buffer, plane: plane) else { return [] }
-      return (0..<count).map { offset in
-        Double(unsafe base.load(fromByteOffset: row * rowBytes + column + offset, as: UInt8.self))
-          / 255
-      }
-    }
-    private func baseAddress(_ buffer: CVPixelBuffer, plane: Int?) -> UnsafeMutableRawPointer? {
-      if let plane { return unsafe CVPixelBufferGetBaseAddressOfPlane(buffer, plane) }
-      return unsafe CVPixelBufferGetBaseAddress(buffer)
+    private func bytes(_ buffer: CVPixelBuffer, plane: Int?, column: Int, row: Int, count: Int) -> [Double] {
+      let rowBytes = plane.map { CVPixelBufferGetBytesPerRowOfPlane(buffer, $0) } ?? CVPixelBufferGetBytesPerRow(buffer)
+      let rows = plane.map { CVPixelBufferGetHeightOfPlane(buffer, $0) } ?? CVPixelBufferGetHeight(buffer)
+      let base = if let plane { unsafe CVPixelBufferGetBaseAddressOfPlane(buffer, plane) } else { unsafe CVPixelBufferGetBaseAddress(buffer) }
+      guard row < rows, column + count <= rowBytes, let base = unsafe base else { return [] }
+      return (0..<count).map { Double(unsafe base.load(fromByteOffset: row * rowBytes + column + $0, as: UInt8.self)) / 255 }
     }
   }
 }
@@ -239,29 +202,17 @@ nonisolated public enum RemoteVideoError: Error, Hashable, Sendable, CustomStrin
 /// CoreMedia wrapping for the stream the core delivers.
 nonisolated public enum H264SampleBuffers {
   /// The format description for a keyframe's parameter sets (4-byte NAL lengths).
-  public static func formatDescription(_ parameterSets: H264ParameterSets) throws(RemoteVideoError)
-    -> CMVideoFormatDescription {
-    guard !parameterSets.sps.isEmpty, !parameterSets.pps.isEmpty else {
-      throw .badParameterSets("an empty SPS or PPS")
-    }
-    do {
-      return try CMFormatDescription(
-        h264ParameterSets: [parameterSets.sps, parameterSets.pps], nalUnitHeaderLength: 4)
-    } catch { throw .badParameterSets(String(describing: error)) }
+  public static func formatDescription(_ parameterSets: H264ParameterSets) throws(RemoteVideoError) -> CMVideoFormatDescription {
+    guard !parameterSets.sps.isEmpty, !parameterSets.pps.isEmpty else { throw .badParameterSets("an empty SPS or PPS") }
+    do { return try CMFormatDescription(h264ParameterSets: [parameterSets.sps, parameterSets.pps], nalUnitHeaderLength: 4) } catch { throw .badParameterSets(String(describing: error)) }
   }
   /// A ready sample buffer for one access unit, marked `DisplayImmediately`.
-  public static func sampleBuffer(
-    avcc: Data, format: CMVideoFormatDescription, presentationMicroseconds: UInt64
-  ) throws(RemoteVideoError) -> CMSampleBuffer {
+  public static func sampleBuffer(avcc: Data, format: CMVideoFormatDescription, presentationMicroseconds: UInt64) throws(RemoteVideoError) -> CMSampleBuffer {
     do {
       let block = try CMBlockBuffer(length: avcc.count)
       try unsafe avcc.withUnsafeBytes { try unsafe block.replaceDataBytes(with: $0) }
-      let timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMTime(
-          value: CMTimeValue(clamping: presentationMicroseconds), timescale: 1_000_000),
-        decodeTimeStamp: .invalid)
-      let sample = try CMSampleBuffer(
-        dataBuffer: block, formatDescription: format, numSamples: 1, sampleTimings: [timing],
-        sampleSizes: [avcc.count])
+      let timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMTime(value: CMTimeValue(clamping: presentationMicroseconds), timescale: 1_000_000), decodeTimeStamp: .invalid)
+      let sample = try CMSampleBuffer(dataBuffer: block, formatDescription: format, numSamples: 1, sampleTimings: [timing], sampleSizes: [avcc.count])
       sample.sampleAttachments[0][.displayImmediately] = true
       return sample
     } catch { throw .sampleBufferFailed(String(describing: error)) }
@@ -278,59 +229,37 @@ nonisolated public struct HardwareDecodeReport: Hashable, Sendable, CustomString
   /// The creation or property status when something failed.
   public var status: OSStatus
   /// A one-line summary for logs.
-  public var description: String {
-    "hardware decode: codec \(codecSupported), session \(sessionCreated), "
-      + "using hardware \(usingHardware), status \(status)"
-  }
+  public var description: String { "hardware decode: codec \(codecSupported), session \(sessionCreated), using hardware \(usingHardware), status \(status)" }
   /// Probes `format` with a session that requires the hardware decoder.
   public static func probe(_ format: CMVideoFormatDescription) -> Self {
     let supported = VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)
     var session: VTDecompressionSession?
-    let specification =
-      [kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: true] as CFDictionary
-    let created = unsafe VTDecompressionSessionCreate(
-      allocator: nil, formatDescription: format, decoderSpecification: specification,
-      imageBufferAttributes: nil, outputCallback: nil, decompressionSessionOut: &session)
-    guard created == noErr, let session else {
-      return Self(codecSupported: supported, sessionCreated: false, usingHardware: false, status: created)
-    }
+    let spec = [kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: true] as CFDictionary
+    let created = unsafe VTDecompressionSessionCreate(allocator: nil, formatDescription: format, decoderSpecification: spec, imageBufferAttributes: nil, outputCallback: nil, decompressionSessionOut: &session)
+    guard created == noErr, let session else { return Self(codecSupported: supported, sessionCreated: false, usingHardware: false, status: created) }
     defer { VTDecompressionSessionInvalidate(session) }
     var value: CFTypeRef?
-    let read = withUnsafeMutablePointer(to: &value) { pointer in
-      unsafe VTSessionCopyProperty(
-        session, key: kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
-        allocator: nil, valueOut: UnsafeMutableRawPointer(pointer))
+    let read = withUnsafeMutablePointer(to: &value) {
+      unsafe VTSessionCopyProperty(session, key: kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder, allocator: nil, valueOut: UnsafeMutableRawPointer($0))
     }
-    return Self(
-      codecSupported: supported, sessionCreated: true, usingHardware: (value as? Bool) ?? false,
-      status: read)
+    return Self(codecSupported: supported, sessionCreated: true, usingHardware: (value as? Bool) ?? false, status: read)
   }
 }
 nonisolated struct ChromePicture: Sendable {
   let image: CGImage
   let viewport: RemoteViewport
-  enum DecodeError: Error {
-    case invalidImage
-    case excessiveDimensions
-  }
+  enum DecodeError: Error { case invalidImage, excessiveDimensions }
   @concurrent static func decode(_ frame: ChromeBrowserFrame) async throws -> Self? {
-    guard frame.width > 0, frame.height > 0,
-      let source = CGImageSourceCreateWithData(frame.jpeg as CFData, nil),
-      CGImageSourceGetType(source) as String? == "public.jpeg",
-      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-      let width = properties[kCGImagePropertyPixelWidth] as? Int,
-      let height = properties[kCGImagePropertyPixelHeight] as? Int, width > 0, height > 0
-    else { throw DecodeError.invalidImage }
-    guard width <= 8192, height <= 8192, width * height <= 16_777_216 else {
-      throw DecodeError.excessiveDimensions
-    }
+    guard frame.width > 0, frame.height > 0, let src = CGImageSourceCreateWithData(frame.jpeg as CFData, nil),
+      CGImageSourceGetType(src) as String? == "public.jpeg",
+      let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+      let width = props[kCGImagePropertyPixelWidth] as? Int, let height = props[kCGImagePropertyPixelHeight] as? Int,
+      width > 0, height > 0 else { throw DecodeError.invalidImage }
+    guard width <= 8192, height <= 8192, width * height <= 16_777_216 else { throw DecodeError.excessiveDimensions }
     let ratio = Double(frame.width) / Double(frame.height)
     guard abs(Double(width) / Double(height) - ratio) <= ratio * 0.02 else { return nil }
-    let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
-    guard let image = CGImageSourceCreateImageAtIndex(source, 0, options),
-      CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
-    else { throw DecodeError.invalidImage }
-    return Self(
-      image: image, viewport: RemoteViewport(width: frame.width, height: frame.height, dpr: 1))
+    guard let image = CGImageSourceCreateImageAtIndex(src, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),
+      CGImageSourceGetStatusAtIndex(src, 0) == .statusComplete else { throw DecodeError.invalidImage }
+    return Self(image: image, viewport: RemoteViewport(width: frame.width, height: frame.height, dpr: 1))
   }
 }

@@ -1,21 +1,14 @@
 //! Session creation REST tests, ported from `NativeLab`'s `SessionCreationTests`.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
-use super::ClientEvent;
-use super::SessionError::{
-    Creation, DeliveryUncertain, ExecutionUnavailable, InvalidIdentifier, InvalidPagination,
-    Unauthorized,
-};
 use super::create::{FirstMessage, first_message_title};
-use super::test_support::{
-    RouteTransport, body_json, cache_row, connected, core_ok, envelopes, header, json_str,
-    query_value, record, run, still_pending,
-};
+use super::test_support::prelude::*;
 use crate::creation::CreationError::{Rejected, Unavailable, Uncertain};
 use crate::creation::{CreationCapabilities, CreationGit, CreationSelection, SandboxTarget};
 use crate::sandbox::SandboxModelStatus::{Empty, Ready, Unsupported};
-use crate::testing::{asserts, chk, eqs, for_cases};
-use serde_json::{Value, json};
+use SessionError::{
+    Creation, DeliveryUncertain, ExecutionUnavailable, InvalidIdentifier, InvalidPagination,
+    Unauthorized,
+};
 use std::pin::pin;
 const CREATION: &str = "sessions/SessionCreation--";
 const PREVIEW: &str = "/v1/sandbox-providers/modal/harnesses/codex-native/model-options";

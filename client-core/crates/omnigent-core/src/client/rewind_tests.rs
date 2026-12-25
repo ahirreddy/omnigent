@@ -1,18 +1,12 @@
 //! `/rewind`: picker prompts, rewind request/decoding, composer restoration, and safety guards.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
-use super::super::SessionError as E;
-use super::super::test_support::{
-    LOCAL, MOUNT, Reply, RouteTransport, body_json, cache_row, connected, connected_hosted,
-    json_str, lines_after_connect, live, query_value, run, still_pending,
-};
+use super::super::test_support::prelude::*;
 use super::*;
 use crate::attachments::UploadState;
 use crate::attachments::policy::MAX_UNCOMPRESSED_IMAGE_BYTES;
 use crate::auth::endpoint::ServerEndpoint;
 use crate::http::HttpHeader;
-use crate::testing::{asserts, chk, eqs};
-use serde_json::json;
+use SessionError as E;
 type Core = ClientCore<RouteTransport>;
 const SCRIPT: &str = "sessions/ComposerParity--RewindPromptsAndRewind.jsonl";
 const ITEMS: &str = "/v1/sessions/conv_a/items";

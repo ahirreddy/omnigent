@@ -8,7 +8,6 @@ import OmnigentWorkspaceUI
 #else
   public import UIKit
 #endif
-
 /// One line of the Keyboard Shortcuts sheet.
 nonisolated public struct ShortcutRow: Hashable, Sendable, Identifiable {
   /// What the keys do.
@@ -56,8 +55,7 @@ enum ShortcutGuide {
           R(
             "Jump to a sidebar session (1–10)",
             "\(t(K.sidebarSession(0)))–9 / \(t(K.sidebarSession(9)))"),
-        ] + navTail),
-      view(isMac: isMac),
+        ] + navTail), view(isMac: isMac),
       ShortcutGroup(
         title: "Tabs",
         rows: [
@@ -66,8 +64,7 @@ enum ShortcutGuide {
           R("Select tab 1–8 / last tab", "\(t(K.selectTab(0)))–8 / \(t(K.selectTab(8)))"),
           R("Next / previous tab", keys(K.nextTab, K.previousTab)),
           row("Show all tabs", K.showAllTabs), row("Session terminal / chat", K.showTerminal),
-        ]),
-      panes(terminalSplit: terminalSplit),
+        ]), panes(terminalSplit: terminalSplit),
       ShortcutGroup(
         title: "Inbox", note: "when the list has focus",
         rows: [
@@ -178,10 +175,8 @@ private final class ShortcutGuideList: NativeLayoutView {
     .horizontal, spacing: 12, insets: .init(top: 12, leading: 16, bottom: 10, trailing: 16),
     alignment: .center)
   private let showsHeader: Bool
-  private var groups: [ShortcutGroup] = []
-  private var headingsByID: [String: String] = [:]
-  private var rowsByID: [ShortcutGuideRowID: ShortcutRow] = [:]
-  private var locale: Locale?
+  private var (groups, headingsByID): ([ShortcutGroup], [String: String]) = ([], [:])
+  private var (rowsByID, locale): ([ShortcutGuideRowID: ShortcutRow], Locale?) = ([:], nil)
   var dismiss: (() -> Void)?
   init(showsHeader: Bool) {
     self.showsHeader = showsHeader
@@ -201,8 +196,9 @@ private final class ShortcutGuideList: NativeLayoutView {
       header.append(done)
       list.makeHeader = { _ in ShortcutRowView(heading: true) }
       list.configureHeader = { [weak self] view, groupID in
-        guard let cell = view as? ShortcutRowView, let heading = self?.headingsByID[groupID]
-        else { return }
+        guard let cell = view as? ShortcutRowView, let heading = self?.headingsByID[groupID] else {
+          return
+        }
         cell.show(title: heading, keys: nil)
       }
       addSubview(header)
@@ -254,8 +250,7 @@ private final class ShortcutGuideList: NativeLayoutView {
   }
 }
 private final class ShortcutRowView: NativeLayoutView {
-  private static let horizontalInset: CGFloat = 14
-  private static let gap: CGFloat = 12
+  private static let (horizontalInset, gap): (CGFloat, CGFloat) = (14, 12)
   private static let measureLabel = NativeLabel(lines: 0)
   private static let measureKeys = NativeLabel(lines: 0)
   private static var keysFont: NativeFont { .monospaced(size: TabPlatform.shortcutKeysFontSize) }
@@ -316,8 +311,7 @@ private final class ShortcutRowView: NativeLayoutView {
         x: rect.minX + inset, y: rect.minY + top + labelHeight + 4, width: inner,
         height: keys.height(for: max(1, inner)))
     } else {
-      let labelWidth = max(0, inner - keysWidth - Self.gap)
-      let rtl = isLayoutRightToLeft
+      let (labelWidth, rtl) = (max(0, inner - keysWidth - Self.gap), isLayoutRightToLeft)
       label.place(
         x: rtl ? rect.maxX - inset - labelWidth : rect.minX + inset, y: rect.minY + top,
         width: labelWidth, height: label.height(for: max(1, labelWidth)))
@@ -400,9 +394,8 @@ public final class KeyboardShortcutsSheet: NativeLayoutView {
       guide.dismiss = context.dismiss
       guide.show(
         ShortcutGuide.groups(
-          submitWithCommandReturn: submitWithCommandReturn, isMac: true,
-          nestedAgents: nestedAgents, terminalSplit: terminalSplit, quickPick: quickPick),
-        locale: context.locale)
+          submitWithCommandReturn: submitWithCommandReturn, isMac: true, nestedAgents: nestedAgents,
+          terminalSplit: terminalSplit, quickPick: quickPick), locale: context.locale)
     }
   }
 #else
@@ -441,9 +434,7 @@ public final class KeyboardShortcutsSheet: NativeLayoutView {
   }
   extension KeyboardShortcutsSheet {
     fileprivate func configurePlatformHost() {
-      registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (view: Self, _) in
-        view.refresh()
-      }
+      onHorizontalSizeClassChange { [weak self] in self?.refresh() }
       attachmentDidChange = { [weak self] attached in if attached { self?.refresh() } }
     }
     fileprivate func presentPlatformSheet(

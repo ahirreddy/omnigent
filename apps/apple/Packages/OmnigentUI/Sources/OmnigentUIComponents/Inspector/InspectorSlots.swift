@@ -8,7 +8,6 @@ public import OmnigentWorkspaceUI
 #else
   public import UIKit
 #endif
-
 /// Fixed tabs in the workspace inspector panel.
 nonisolated public enum InspectorTab: String, Hashable, Sendable, CaseIterable, Identifiable {
   case files, changes, pullRequests, tasks, agents, info, search
@@ -26,38 +25,28 @@ nonisolated public enum InspectorTab: String, Hashable, Sendable, CaseIterable, 
       }
     }
   }
-  @MainActor
-  static func shown(_ slots: WorkspaceSlots) -> [Self] {
+  @MainActor static func shown(_ slots: WorkspaceSlots) -> [Self] {
     shown(
       hasSearch: slots.hasSearch, hasTasks: slots.tasks?.isShown() == true,
       showsWorkspaceFiles: slots.showsWorkspaceFiles)
   }
-  /// Display title for the tab.
-  public var title: String {
+  private var tabSpec: (title: String, icon: String) {
     switch self {
-    case .files: "Files"
-    case .changes: "Changes"
-    case .pullRequests: "Pull Requests"
-    case .tasks: "Tasks"
-    case .agents: "Agents"
-    case .info: "Info"
-    case .search: "Search"
+    case .files: ("Files", "folder")
+    case .changes: ("Changes", "plus.forwardslash.minus")
+    case .pullRequests: ("Pull Requests", "arrow.triangle.pull")
+    case .tasks: ("Tasks", "checklist")
+    case .agents: ("Agents", "cpu")
+    case .info: ("Info", "info.circle")
+    case .search: ("Search", "magnifyingglass")
     }
   }
+  /// Display title for the tab.
+  public var title: String { tabSpec.title }
   /// Short title for compact tab pickers.
   public var shortTitle: String { self == .pullRequests ? "PRs" : title }
   /// SF Symbol name for the tab.
-  public var systemImage: String {
-    switch self {
-    case .files: "folder"
-    case .changes: "plus.forwardslash.minus"
-    case .pullRequests: "arrow.triangle.pull"
-    case .tasks: "checklist"
-    case .agents: "cpu"
-    case .info: "info.circle"
-    case .search: "magnifyingglass"
-    }
-  }
+  public var systemImage: String { tabSpec.icon }
 }
 /// File or diff open as a tab in the right panel.
 nonisolated public struct InspectorDocumentTab: Hashable, Sendable, Identifiable {
@@ -311,6 +300,11 @@ class InspectorMeasuredRow: NativeLayoutView {
       }
     #endif
   }
+  func measure(width: CGFloat) {
+    guard width > 0 else { return }
+    setMeasuredHeight(preferredSize(in: .init(width: width)).height)
+    requestLayout()
+  }
 }
 #if os(macOS)
   extension NativeColor { static var disabledLabel: NativeColor { .disabledControlTextColor } }
@@ -353,7 +347,6 @@ class InspectorMeasuredRow: NativeLayoutView {
 #else
   typealias PlanChecklistScrollBase = UIScrollView
 #endif
-
 /// A collapsible checklist that keeps the current step above the composer.
 public struct PlanAccordion {
   private let section: EventSection
@@ -375,9 +368,8 @@ private final class PlanContent: NativeLayoutView {
   private let steps = NativeSlot()
   private var todos: [SectionReading.Todo] = []
   private var (context, expanded) = (NativeViewContext(), false)
-  private lazy var toggle = PressableContent(
-    NativeSlot(), label: "Plan", in: context
-  ) { [weak self] in
+  private lazy var toggle = PressableContent(NativeSlot(), label: "Plan", in: context) {
+    [weak self] in
     self?.expanded.toggle()
     self?.refresh()
   }
@@ -409,9 +401,9 @@ private final class PlanContent: NativeLayoutView {
           } : nil,
       ])
     let line = NativeStack.iconRow(
-      ProgressRing(fraction: todos.isEmpty ? 0 : Double(done) / Double(todos.count))
-        .makeView(in: context),
-      text, trailing: [contentIcon(expanded ? "chevron.down" : "chevron.up", size: 12)],
+      ProgressRing(fraction: todos.isEmpty ? 0 : Double(done) / Double(todos.count)).makeView(
+        in: context), text,
+      trailing: [contentIcon(expanded ? "chevron.down" : "chevron.up", size: 12)],
       spacing: Theme.Spacing.medium,
       insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small),
       alignment: .center)
@@ -469,8 +461,8 @@ struct ProgressRing {
   }
 }
 struct PlanChecklist: NativeControlConfiguration {
-  typealias Coordinator = Void
   typealias Control = PlanChecklistScroll
+  typealias Coordinator = Void
   let todos: [SectionReading.Todo]
   let maxHeight: CGFloat
   let horizontalInset: CGFloat
@@ -497,8 +489,9 @@ final class PlanChecklistScroll: PlanChecklistScrollBase {
     super.init(frame: frame)
     setupScroller()
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+  @available(*, unavailable) required init?(coder: NSCoder) {
+    fatalError("init(coder:) is not supported")
+  }
   #if os(macOS)
     private func setupScroller() {
       (drawsBackground, contentView.drawsBackground, documentView) = (false, false, document)
@@ -555,8 +548,9 @@ final class PlanChecklistScroll: PlanChecklistScrollBase {
   }
   func size(at proposedWidth: CGFloat?) -> CGSize {
     let width =
-      proposedWidth.flatMap { $0.isFinite ? max(0, $0) : nil }
-      ?? rows.reduce(0) { max($0, $1.idealWidth) } + 2 * (checklist?.horizontalInset ?? 0)
+      proposedWidth.flatMap { $0.isFinite ? max(0, $0) : nil } ?? rows.reduce(0) {
+        max($0, $1.idealWidth)
+      } + 2 * (checklist?.horizontalInset ?? 0)
     return CGSize(width: width, height: min(documentHeight(at: width), checklist?.maxHeight ?? 0))
   }
   private func documentHeight(at width: CGFloat) -> CGFloat {
@@ -584,20 +578,15 @@ final class PlanChecklistScroll: PlanChecklistScrollBase {
   }
 }
 extension SectionReading.TodoState {
-  var accessibilityValue: String {
+  private var spec: (label: String, symbol: String) {
     switch self {
-    case .completed: String(localized: "Done")
-    case .inProgress: String(localized: "In progress")
-    case .pending: String(localized: "Not started")
+    case .completed: (String(localized: "Done"), "checkmark.circle.fill")
+    case .inProgress: (String(localized: "In progress"), "circle.dotted.circle")
+    case .pending: (String(localized: "Not started"), "circle")
     }
   }
-  var symbolName: String {
-    switch self {
-    case .completed: "checkmark.circle.fill"
-    case .inProgress: "circle.dotted.circle"
-    case .pending: "circle"
-    }
-  }
+  var accessibilityValue: String { spec.label }
+  var symbolName: String { spec.symbol }
 }
 struct PlanChecklistStyle: Equatable {
   let font: PlatformFont
@@ -609,13 +598,16 @@ struct PlanChecklistStyle: Equatable {
   let rtl: Bool
   init(_ environment: NativeViewContext) {
     let (size, bold) = (environment.font(.callout).pointSize, environment.legibilityWeight == .bold)
-    font = .systemFont(ofSize: size, weight: bold ? .semibold : .regular)
-    activeFont = .systemFont(ofSize: size, weight: bold ? .bold : .medium)
-    primary = NativeColor.primaryText.resolved(in: environment)
-    secondary = NativeColor.secondaryText.resolved(in: environment)
+    (font, activeFont) = (
+      .systemFont(ofSize: size, weight: bold ? .semibold : .regular),
+      .systemFont(ofSize: size, weight: bold ? .bold : .medium)
+    )
+    (primary, secondary, completed, rtl) = (
+      NativeColor.primaryText.resolved(in: environment),
+      NativeColor.secondaryText.resolved(in: environment), Theme.running.resolve(in: environment),
+      environment.isRightToLeft
+    )
     tertiary = MessageTextPlatform.labelColors(isDark: environment.colorScheme == .dark).tertiary
-    completed = Theme.running.resolve(in: environment)
-    rtl = environment.isRightToLeft
   }
 }
 struct PlanStepAppearance {
@@ -625,8 +617,7 @@ struct PlanStepAppearance {
   let rtl: Bool
   let accessibilityValue: String
   init(_ state: SectionReading.TodoState, style: PlanChecklistStyle) {
-    let completed = state == .completed
-    let paragraph = NSMutableParagraphStyle()
+    let (completed, paragraph) = (state == .completed, NSMutableParagraphStyle())
     paragraph.alignment = style.rtl ? .right : .left
     var attributes: [NSAttributedString.Key: Any] = [
       .font: state == .inProgress ? style.activeFont : style.font,
@@ -642,8 +633,7 @@ struct PlanStepAppearance {
 final class PlanChecklistStep: NativeLayoutView {
   private var title = NSAttributedString(string: "")
   private var (stepAppearance, measuredWidth): (PlanStepAppearance?, CGFloat?) = (nil, nil)
-  private var measuredHeight: CGFloat = 0
-  private var naturalSize: CGSize?
+  private var (measuredHeight, naturalSize): (CGFloat, CGSize?) = (0, nil)
   @objc var drawnText: String { title.string }
   func configure(_ todo: SectionReading.Todo, appearance: PlanStepAppearance) {
     stepAppearance = appearance
@@ -678,7 +668,6 @@ final class PlanChecklistStep: NativeLayoutView {
     title.draw(
       with: CGRect(
         x: appearance.rtl ? 0 : textStart, y: 0, width: max(0, width - textStart),
-        height: bounds.height),
-      options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+        height: bounds.height), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
   }
 }

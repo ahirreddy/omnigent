@@ -1,19 +1,5 @@
 #!/usr/bin/env python3
-"""Seed the session the iOS UI tests tap through: a short exchange with a tool call and a web
-link, bound to the online host and a small workspace (folders for `@` mentions, files to edit,
-`notes.md` and `notes.pdf` to preview, and `media/demo.mp4` with its chapters to play).
-
-Stored test data, no model call; the host launches the session's runner so its file APIs work.
-Reruns keep the session (fixed id) and restore the workspace files, so a test that edited one
-starts from the same text. A session whose history has grown (every terminal a test opens adds
-an item) is deleted, with its terminals, and seeded again. Prints the session id and the
-workspace path.
-
-Also seeds a second session with a few pages of short history (its id is `fixed_id("ui-test",
-"paged")`, which the Mac flows know): enough to page, small enough for UI automation to read.
-And a third with the agent's own task list and two of its task markers (`fixed_id("ui-test",
-"tasks")`), for the Tasks tab.
-"""
+"""Seed UI test fixture sessions (conversation, paged history, tasks) and workspace."""
 
 import argparse
 import hashlib
@@ -25,10 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-TITLE = "UI test fixture"
-PAGED_TITLE = "UI test paged history"
-TASKS_TITLE = "UI test tasks"
-# The agent's own task list, as a native forwarder reports it (Claude's task ids).
+TITLE, PAGED_TITLE, TASKS_TITLE = "UI test fixture", "UI test paged history", "UI test tasks"
 TASK_TODOS = [
     {
         "id": "task-read",
@@ -49,11 +32,9 @@ TASK_TODOS = [
         "activeForm": "Writing a test",
     },
 ]
-# The chapters of `media/demo.mp4`, which its player lists.
 DEMO_CHAPTERS = (
     "WEBVTT\n\n00:00.000 --> 00:01.000\nSay hello\n\n00:01.000 --> 00:02.000\nSay goodbye\n"
 )
-# The server pages history 50 items at a time; a turn here is two items.
 PAGED_TURNS = 60
 WORKSPACE_FILES = {
     "README.md": "# UI test fixture\n\nA workspace the native UI tests browse and edit.\n",
@@ -62,7 +43,6 @@ WORKSPACE_FILES = {
     "src/model/user.swift": "struct User {\n  let name: String\n}\n",
     "notes.md": "# Notes\n\nOpened in Quick Look and shared by the browser tests.\n",
 }
-# A one-page PDF with no text: enough for Quick Look.
 NOTES_PDF = (
     b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
     b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
@@ -72,7 +52,6 @@ NOTES_PDF = (
 
 
 def load_large_seeder():
-    """The large seeder's API helpers (`fixed_id`, `mock_agent`, `online_host`)."""
     path = Path(__file__).with_name("seed-large-fixtures.py")
     spec = importlib.util.spec_from_file_location("seed_large_fixtures", path)
     if spec is None or spec.loader is None:
@@ -83,13 +62,12 @@ def load_large_seeder():
 
 
 def write_workspace(root: Path) -> None:
-    """Recreates the fixture workspace under `root`."""
     if root.is_symlink():
         raise SystemExit(f"Refusing a symlinked workspace: {root}")
     if root.exists():
         shutil.rmtree(root)
-    for relative, text in WORKSPACE_FILES.items():
-        path = root / relative
+    for rel, text in WORKSPACE_FILES.items():
+        path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
     (root / "notes.pdf").write_bytes(NOTES_PDF)
@@ -97,10 +75,9 @@ def write_workspace(root: Path) -> None:
 
 
 def write_demo_video(folder: Path) -> None:
-    """A two-second spoken MPEG-4 recording and its chapters, made with macOS's `say`."""
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "demo.mp4.chapters.vtt").write_text(DEMO_CHAPTERS)
-    command = [
+    cmd = [
         "say",
         "-o",
         str(folder / "demo.mp4"),
@@ -109,17 +86,14 @@ def write_demo_video(folder: Path) -> None:
         "Hello. Goodbye.",
     ]
     try:
-        subprocess.run(command, check=True, capture_output=True, timeout=60)
+        subprocess.run(cmd, check=True, capture_output=True, timeout=60)
     except (OSError, subprocess.SubprocessError) as error:
-        # The workspace stays usable without it; the video flow then fails on the missing file.
         print(f"Could not record media/demo.mp4: {error}", file=sys.stderr)
 
 
 def items(session_id: str, agent: str, fixed_id) -> list[tuple[str, str, dict, str]]:
-    """The exchange: a question, one `bash` call with its output, and the answer."""
     response = f"resp_{fixed_id(session_id, 'resp')}"
     call_id = f"call_{fixed_id(session_id, 'call')[:24]}"
-    question = "List the workspace and summarize it."
     answer = (
         "The workspace has a **README**, a `docs` folder and Swift sources under `src`. "
         "See [Example Domain](https://example.com) for the format."
@@ -128,7 +102,12 @@ def items(session_id: str, agent: str, fixed_id) -> list[tuple[str, str, dict, s
         (
             "message",
             f"turn_{fixed_id(session_id, 'user')}",
-            {"role": "user", "content": [{"type": "input_text", "text": question}]},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": "List the workspace and summarize it."}
+                ],
+            },
             fixed_id(session_id, "user"),
         ),
         (
@@ -161,62 +140,58 @@ def items(session_id: str, agent: str, fixed_id) -> list[tuple[str, str, dict, s
     ]
 
 
-def seed_paged(large, conversations, permissions, agent: dict) -> None:
-    """Seeds the session with several pages of history, once."""
-    from omnigent.entities import MessageData, NewConversationItem
-
-    session_id = large.fixed_id("ui-test", "paged")
+def _seed_once(
+    conversations, permissions, session_id: str, title: str, agent_id: str, new_items, todos=None
+) -> None:
     existing = conversations.get_conversation(session_id)
     if existing is not None:
-        if existing.title != PAGED_TITLE:
+        if existing.title != title:
             raise SystemExit(f"Refusing to modify an unexpected session: {session_id}")
         return
-    conversations.create_conversation(
-        conversation_id=session_id, title=PAGED_TITLE, agent_id=agent["id"]
-    )
-    conversations.append(
-        session_id,
-        [
-            NewConversationItem(
-                type=spec.type,
-                response_id=spec.response_id,
-                data=MessageData(**spec.data),
-                stable_id=spec.stable_id,
-            )
-            for turn in range(1, PAGED_TURNS + 1)
-            for spec in large.short_turn_items(session_id, turn, agent["name"])
-        ],
-    )
+    conversations.create_conversation(conversation_id=session_id, title=title, agent_id=agent_id)
+    conversations.append(session_id, new_items)
+    if todos is not None:
+        conversations.set_session_todos(session_id, todos)
     permissions.grant("local", session_id, 4)
 
 
+def seed_paged(large, conversations, permissions, agent: dict) -> None:
+    from omnigent.entities import MessageData, NewConversationItem
+
+    session_id = large.fixed_id("ui-test", "paged")
+    new_items = [
+        NewConversationItem(
+            type=s.type,
+            response_id=s.response_id,
+            data=MessageData(**s.data),
+            stable_id=s.stable_id,
+        )
+        for turn in range(1, PAGED_TURNS + 1)
+        for s in large.short_turn_items(session_id, turn, agent["name"])
+    ]
+    _seed_once(conversations, permissions, session_id, PAGED_TITLE, agent["id"], new_items)
+
+
 def seed_tasks(large, conversations, permissions, agent: dict) -> None:
-    """Seeds a session with the agent's own task list and its first two task markers, once."""
     from omnigent.entities import MessageData, NewConversationItem, ResourceEventData
 
     session_id = large.fixed_id("ui-test", "tasks")
-    existing = conversations.get_conversation(session_id)
-    if existing is not None:
-        if existing.title != TASKS_TITLE:
-            raise SystemExit(f"Refusing to modify an unexpected session: {session_id}")
-        return
-    conversations.create_conversation(
-        conversation_id=session_id, title=TASKS_TITLE, agent_id=agent["id"]
-    )
-    question = "Fix the greeting and test it."
-    items = [
+    new_items = [
         NewConversationItem(
             type="message",
             response_id=f"turn_{large.fixed_id(session_id, 'user')}",
-            data=MessageData(role="user", content=[{"type": "input_text", "text": question}]),
+            data=MessageData(
+                role="user",
+                content=[{"type": "input_text", "text": "Fix the greeting and test it."}],
+            ),
             stable_id=large.fixed_id(session_id, "user"),
         )
     ]
-    # The markers the server writes as the tasks start and finish (`record_todo_markers`).
     for todo, status in ((TASK_TODOS[0], "done"), (TASK_TODOS[1], "started")):
-        key = f"todo:{todo['id']}:{status}:seed"
-        stable = hashlib.sha256(f"{session_id}:{key}".encode()).hexdigest()[:32]
-        items.append(
+        stable = hashlib.sha256(
+            f"{session_id}:todo:{todo['id']}:{status}:seed".encode()
+        ).hexdigest()[:32]
+        new_items.append(
             NewConversationItem(
                 type="resource_event",
                 response_id=f"journal_{stable}",
@@ -235,15 +210,20 @@ def seed_tasks(large, conversations, permissions, agent: dict) -> None:
                 ),
             )
         )
-    conversations.append(session_id, items)
-    conversations.set_session_todos(session_id, TASK_TODOS)
-    permissions.grant("local", session_id, 4)
+    _seed_once(
+        conversations, permissions, session_id, TASKS_TITLE, agent["id"], new_items, TASK_TODOS
+    )
 
 
 def has_grown(large, server: str, session_id: str, seeded: int) -> bool:
-    """Whether the session's history holds more than its `seeded` items."""
-    path = f"/v1/sessions/{session_id}/items?limit={seeded + 1}"
-    return len(large.request_json(server, "GET", path)["data"]) > seeded
+    return (
+        len(
+            large.request_json(
+                server, "GET", f"/v1/sessions/{session_id}/items?limit={seeded + 1}"
+            )["data"]
+        )
+        > seeded
+    )
 
 
 def main() -> None:
@@ -253,16 +233,13 @@ def main() -> None:
         "--runtime",
         type=Path,
         default=Path(os.environ.get("OMNIGENT_LAB_RUNTIME", repo / ".native-lab-server")),
-        help="the local server's runtime directory (default: $OMNIGENT_LAB_RUNTIME or this "
-        "checkout's .native-lab-server)",
+        help="local server runtime directory",
     )
     parser.add_argument("--server", default="http://127.0.0.1:6767")
-    args = parser.parse_args()
-    seed(args)
+    seed(parser.parse_args())
 
 
 def seed(args: argparse.Namespace) -> None:
-    """Writes the workspace and, when missing, the session and its items."""
     runtime = args.runtime.resolve()
     database = runtime / "data" / "chat.db"
     if not database.is_file() or database.is_symlink():
@@ -280,13 +257,10 @@ def seed(args: argparse.Namespace) -> None:
     from omnigent.stores.conversation_store.sqlalchemy_store import SqlAlchemyConversationStore
     from omnigent.stores.permission_store.sqlalchemy_store import SqlAlchemyPermissionStore
 
-    large = load_large_seeder()
-    workspace = runtime / "ui-test-workspace"
+    large, workspace = load_large_seeder(), runtime / "ui-test-workspace"
     write_workspace(workspace)
-    session_id = large.fixed_id("ui-test", "conversation")
-    uri = f"sqlite:///{database}"
-    conversations = SqlAlchemyConversationStore(uri)
-    permissions = SqlAlchemyPermissionStore(uri)
+    session_id, uri = large.fixed_id("ui-test", "conversation"), f"sqlite:///{database}"
+    conversations, permissions = SqlAlchemyConversationStore(uri), SqlAlchemyPermissionStore(uri)
     agent = large.mock_agent(args.server)
     seed_paged(large, conversations, permissions, agent)
     seed_tasks(large, conversations, permissions, agent)
@@ -300,8 +274,6 @@ def seed(args: argparse.Namespace) -> None:
                 launch_runner(large, args.server, existing.host_id, session_id, workspace)
             print(session_id, workspace)
             return
-        # After a page of added items a new window shows none of the seeded messages. Deleting
-        # through the server also ends the session's runner and the terminals tests left.
         large.request_json(args.server, "DELETE", f"/v1/sessions/{session_id}")
         write_workspace(workspace)
     host_id = large.online_host(args.server)
@@ -320,10 +292,8 @@ def seed(args: argparse.Namespace) -> None:
     conversations.append(
         session_id,
         [
-            NewConversationItem(
-                type=kind, response_id=response, data=models[kind](**data), stable_id=stable
-            )
-            for kind, response, data, stable in items(session_id, agent["name"], large.fixed_id)
+            NewConversationItem(type=k, response_id=r, data=models[k](**d), stable_id=s)
+            for k, r, d, s in items(session_id, agent["name"], large.fixed_id)
         ],
     )
     permissions.grant("local", session_id, 4)
@@ -332,9 +302,12 @@ def seed(args: argparse.Namespace) -> None:
 
 
 def launch_runner(large, server: str, host_id: str, session_id: str, workspace: Path) -> None:
-    """Has the host launch a runner bound to the session, which the file APIs go through."""
-    body = {"session_id": session_id, "workspace": str(workspace)}
-    large.request_json(server, "POST", f"/v1/hosts/{host_id}/runners", body)
+    large.request_json(
+        server,
+        "POST",
+        f"/v1/hosts/{host_id}/runners",
+        {"session_id": session_id, "workspace": str(workspace)},
+    )
 
 
 if __name__ == "__main__":

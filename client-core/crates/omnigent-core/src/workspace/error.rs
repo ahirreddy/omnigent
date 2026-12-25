@@ -5,42 +5,35 @@ use serde_json::Value;
 use super::path::PathError;
 use crate::client::SessionError;
 use crate::http::HttpResponse;
-use crate::macros::pub_enums;
+use crate::macros::{pub_enums, pub_structs};
 
 const MAX_MESSAGE_CHARS: usize = 1000;
 
 pub_enums! {
-    #[derive(Debug, Clone, PartialEq, thiserror::Error)] pub enum WorkspaceError => "Why a workspace operation failed." {
-        #[error("{0}")] InvalidPath(PathError) => "A path that cannot be sent. Nothing was sent.",
-        #[error("The session or environment identifier is invalid.")] InvalidIdentifier { value: String => "The rejected value." } => "A session or environment id that cannot be a path segment. Nothing was sent.",
-        #[error("{reason}")] InvalidQuery { reason: String => "What to fix." } => "A query, limit or glob the server would refuse. Nothing was sent.",
-        #[error("{0}")] Session(SessionError) => "Connection, transport, redirect and authentication failures, with the session client's meaning.",
-        #[error("{message}")] Rejected { status: u16 => "The status.", code: Option<String> => "The server's machine code, when it sent one.", message: String => "The server's explanation.", } => "The server refused the path or query (400 or 422).",
-        #[error("{message}")] Forbidden { message: String => "The server's explanation." } => "HTTP 403 without reachable roots.",
-        #[error("{message}")] PathUnreachable { message: String => "The server's explanation.", reachable_roots: Vec<String> => "Absolute roots the environment can reach.", } => "HTTP 403 for a path outside everything the environment can reach.",
-        #[error("{message}")] NotFound { path: String => "The path asked for.", message: String => "The server's explanation.", } => "HTTP 404 for a file or directory.",
-        #[error("This file has no changes in this session.")] NotChanged { path: String => "The path asked for." } => "HTTP 404 from the diff route: the file has no changes this session.",
-        #[error("{message}")] Unavailable { message: String => "The server's explanation." } => "HTTP 404 meaning the session has no filesystem (no `os_env`), or the session is gone.",
-        #[error("Content search is not enabled on this server.")] ContentSearchDisabled => "The server has content search turned off (`workspace_content_search`).",
-        #[error("{message}")] SearchFailed { message: String => "The server's explanation." } => "Content search ran but failed, for example an invalid regular expression.",
-        #[error("{message}")] ChangesUnavailable { message: String => "The server's explanation." } => "The change list could not be computed (500 `git_status_failed`).",
-        #[error("{message}")] RunnerOffline { message: String => "The server's explanation." } => "The session has no connected runner to serve this read.",
-        #[error("{message}")] Server { status: u16 => "The status.", code: Option<String> => "The server's machine code, when it sent one.", message: String => "The server's explanation, or a generic one.", } => "Any other status.",
-        #[error("{path} is a {actual}, not a {expected}.")] UnexpectedKind { path: String => "The path asked for.", expected: &'static str => "What the operation needs.", actual: &'static str => "What the server returned.", } => "A directory came back where a file was asked for, or the reverse.",
-        #[error("The server returned workspace data this app could not read. Check the server version.")] MalformedResponse { detail: String => "What was wrong, for logs." } => "The body is not the shape the contract promises.",
+    #[derive(Debug, Clone, PartialEq, thiserror::Error)] pub enum WorkspaceError {
+        #[error("{0}")] InvalidPath(#[from] PathError),
+        #[error("The session or environment identifier is invalid.")] InvalidIdentifier { value: String },
+        #[error("{reason}")] InvalidQuery { reason: String },
+        #[error("{0}")] Session(#[from] SessionError),
+        #[error("{message}")] Rejected { status: u16, code: Option<String>, message: String },
+        #[error("{message}")] Forbidden { message: String },
+        #[error("{message}")] PathUnreachable { message: String, reachable_roots: Vec<String> },
+        #[error("{message}")] NotFound { path: String, message: String },
+        #[error("This file has no changes in this session.")] NotChanged { path: String },
+        #[error("{message}")] Unavailable { message: String },
+        #[error("Content search is not enabled on this server.")] ContentSearchDisabled,
+        #[error("{message}")] SearchFailed { message: String },
+        #[error("{message}")] ChangesUnavailable { message: String },
+        #[error("{message}")] RunnerOffline { message: String },
+        #[error("{message}")] Server { status: u16, code: Option<String>, message: String },
+        #[error("{path} is a {actual}, not a {expected}.")] UnexpectedKind { path: String, expected: &'static str, actual: &'static str },
+        #[error("The server returned workspace data this app could not read. Check the server version.")] MalformedResponse { detail: String },
     }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub(super) enum NotFoundMeaning { Path, Diff, ContentSearch, Environment, Session }
 }
 
-impl From<PathError> for WorkspaceError {
-    fn from(error: PathError) -> Self {
-        Self::InvalidPath(error)
-    }
-}
-
-impl From<SessionError> for WorkspaceError {
-    fn from(error: SessionError) -> Self {
-        Self::Session(error)
-    }
+pub_structs! {
+    #[derive(Debug, Clone, PartialEq, Eq, Default)] pub(super) struct ServerFailure { pub(super) code: Option<String>, pub(super) message: Option<String>, pub(super) reachable_roots: Vec<String> }
 }
 
 impl WorkspaceError {
@@ -55,13 +48,6 @@ impl WorkspaceError {
     pub const fn ends_connection(&self) -> bool {
         matches!(self, Self::Session(SessionError::Unauthorized { .. }))
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(super) struct ServerFailure {
-    pub(super) code: Option<String>,
-    pub(super) message: Option<String>,
-    pub(super) reachable_roots: Vec<String>,
 }
 
 impl ServerFailure {
@@ -110,15 +96,6 @@ impl ServerFailure {
     fn message_or(&self, fallback: impl FnOnce() -> String) -> String {
         self.message.clone().unwrap_or_else(fallback)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum NotFoundMeaning {
-    Path,
-    Diff,
-    ContentSearch,
-    Environment,
-    Session,
 }
 
 pub(super) fn check(
@@ -216,6 +193,7 @@ fn not_found(meaning: NotFoundMeaning, path: &str, failure: &ServerFailure) -> W
 mod tests {
     use super::*;
     use crate::http::HttpHeader;
+    use crate::testing::{chk, eqs};
     fn fail(status: u16, body: &str, m: NotFoundMeaning) -> WorkspaceError {
         let resp = HttpResponse {
             status,
@@ -227,77 +205,22 @@ mod tests {
 
     #[test]
     fn failure_parsing_and_status_policy() {
-        use NotFoundMeaning as M;
-        use WorkspaceError as E;
-        assert_eq!(
-            ServerFailure::from_body(br#"{"detail":"nope"}"#)
-                .message
-                .as_deref(),
-            Some("nope")
-        );
+        use {NotFoundMeaning as M, WorkspaceError as E};
         let long = format!(r#"{{"detail":"{}"}}"#, "x".repeat(5000));
-        assert_eq!(
-            ServerFailure::from_body(long.as_bytes())
-                .message
-                .unwrap()
-                .chars()
-                .count(),
-            MAX_MESSAGE_CHARS
-        );
         assert!(fail(401, r#"{"error":"expired"}"#, M::Path).ends_connection());
-        assert_eq!(
-            fail(302, "", M::Path),
-            E::Session(SessionError::RedirectNotAllowed { status: 302 })
-        );
-        assert!(matches!(
-            fail(
-                403,
-                r#"{"error":{"message":"no","reachable_roots":["/w"]}}"#,
-                M::Path
-            ),
-            E::PathUnreachable { .. }
-        ));
-        assert_eq!(
-            fail(
-                404,
-                r#"{"error":{"code":"not_found","message":"x"}}"#,
-                M::Diff
-            ),
-            E::NotChanged {
-                path: "src/a.rs".into()
-            }
-        );
-        assert_eq!(
-            fail(
-                404,
-                r#"{"detail":"Workspace content search is disabled"}"#,
-                M::ContentSearch
-            ),
-            E::ContentSearchDisabled
-        );
-        assert!(matches!(
-            fail(
-                409,
-                r#"{"error":{"code":"conflict","message":"not bound to a runner"}}"#,
-                M::Session
-            ),
-            E::RunnerOffline { .. }
-        ));
-        assert!(matches!(
-            fail(
-                500,
-                r#"{"error":{"code":"git_status_failed","message":"t"}}"#,
-                M::Session
-            ),
-            E::ChangesUnavailable { .. }
-        ));
-        assert!(matches!(
-            fail(503, r#"{"error":{"code":"runner_unavailable"}}"#, M::Path),
-            E::RunnerOffline { .. }
-        ));
-        assert!(matches!(
-            fail(200, "not json", M::Path),
-            E::MalformedResponse { .. }
-        ));
+        eqs! {
+            ServerFailure::from_body(br#"{"detail":"nope"}"#).message.as_deref() => Some("nope");
+            ServerFailure::from_body(long.as_bytes()).message.unwrap().chars().count() => MAX_MESSAGE_CHARS;
+            fail(302, "", M::Path) => E::Session(SessionError::RedirectNotAllowed { status: 302 });
+            fail(404, r#"{"error":{"code":"not_found","message":"x"}}"#, M::Diff) => E::NotChanged { path: "src/a.rs".into() };
+            fail(404, r#"{"detail":"Workspace content search is disabled"}"#, M::ContentSearch) => E::ContentSearchDisabled;
+        }
+        chk! {
+            fail(403, r#"{"error":{"message":"no","reachable_roots":["/w"]}}"#, M::Path) => E::PathUnreachable { .. };
+            fail(409, r#"{"error":{"code":"conflict","message":"not bound to a runner"}}"#, M::Session) => E::RunnerOffline { .. };
+            fail(500, r#"{"error":{"code":"git_status_failed","message":"t"}}"#, M::Session) => E::ChangesUnavailable { .. };
+            fail(503, r#"{"error":{"code":"runner_unavailable"}}"#, M::Path) => E::RunnerOffline { .. };
+            fail(200, "not json", M::Path) => E::MalformedResponse { .. };
+        }
     }
 }

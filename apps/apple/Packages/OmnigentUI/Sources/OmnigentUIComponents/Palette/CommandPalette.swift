@@ -7,7 +7,6 @@ public import OmnigentPlatform
 #else
   public import UIKit
 #endif
-
 /// Floating command and session search palette shared by macOS and iPadOS.
 public final class CommandPalette: NativeLayoutView {
   private let state: PaletteViewState
@@ -51,8 +50,6 @@ public final class CommandPalette: NativeLayoutView {
     attachmentDidChange = { [weak self] in self?.setAttached($0) }
     reload(reset: true)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   deinit {
     searchTask?.cancel()
     recentTask?.cancel()
@@ -552,8 +549,8 @@ private final class SessionPaletteHost {
   }
   private func presentProject() {
     ProjectDialogs(
-      prompt: value(\.projectPrompt), name: value(\.projectName),
-      confirmingDelete: .constant(nil), actions: actions
+      prompt: value(\.projectPrompt), name: value(\.projectName), confirmingDelete: .constant(nil),
+      actions: actions
     ).present(in: context)
   }
   func commands(_ id: String) -> [PagePaletteAction] {

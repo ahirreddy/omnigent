@@ -33,9 +33,33 @@ import OmnigentUIComponents
     (self.environment, self.agent, self.logger, self.keyboardShortcuts) = (
       environment, agent, logger, keyboardShortcuts
     )
-    environment.onOpenTab = { [weak self] model, context in self?.adopt(model, context) }
-    environment.onSwitchToTab = { [weak self] id in self?.switchTo(modelID: id) }
-    environment.onCloseTab = { [weak self] model in self?.pageClosed(model) }
+    environment.onOpenTab = { [weak self] model, context in
+      guard let self else { return }
+      let opener = context.opener.flatMap(pageID(of:)).flatMap(location(of:))
+      guard let tabs = opener?.window ?? windows.values.first(where: { $0.current != nil }) else {
+        logger.error("A page opened a tab, but no session can show it; it was closed.")
+        model.close()
+        return
+      }
+      models[model.id] = model
+      if let opener { tabs.select(opener.tab.id) }
+      tabs.open(
+        .browser(browserID: model.id), select: context.disposition != .backgroundTab,
+        browserState: encode(model), browserLinkSessionID: opener?.tab.browserLinkSessionID)
+    }
+    environment.onSwitchToTab = { [weak self] id in
+      guard let self, let pageID = models.first(where: { $0.value.id == id })?.key,
+        let location = location(of: pageID)
+      else { return }
+      location.window.select(location.tab.id)
+    }
+    environment.onCloseTab = { [weak self] model in
+      guard let self, let pageID = pageID(of: model), let location = location(of: pageID) else {
+        model.close()
+        return
+      }
+      location.window.close(location.tab.id)
+    }
     environment.designRequestSender = { [weak self] request, model throws(BrowserError) in
       guard let self else { throw .designToolFailed("The browser is closing.") }
       try self.queueDesignRequest(request, from: model)
@@ -183,33 +207,6 @@ import OmnigentUIComponents
     }
     return nil
   }
-  private func adopt(_ model: BrowserTabModel, _ context: BrowserTabOpenContext) {
-    let opener = context.opener.flatMap(pageID(of:)).flatMap(location(of:))
-    guard let tabs = opener?.window ?? windows.values.first(where: { $0.current != nil }) else {
-      logger.error("A page opened a tab, but no session can show it; it was closed.")
-      model.close()
-      return
-    }
-    models[model.id] = model
-    if let opener { tabs.select(opener.tab.id) }
-    tabs.open(
-      .browser(browserID: model.id), select: context.disposition != .backgroundTab,
-      browserState: encode(model), browserLinkSessionID: opener?.tab.browserLinkSessionID)
-  }
-  private func switchTo(modelID: UUID) {
-    if let pageID = models.first(where: { $0.value.id == modelID })?.key,
-      let location = location(of: pageID)
-    {
-      location.window.select(location.tab.id)
-    }
-  }
-  private func pageClosed(_ model: BrowserTabModel) {
-    guard let pageID = pageID(of: model), let location = location(of: pageID) else {
-      model.close()
-      return
-    }
-    location.window.close(location.tab.id)
-  }
   func queueDesignRequest(_ request: BrowserDesignRequest, from model: BrowserTabModel)
     throws(BrowserError)
   {
@@ -233,19 +230,32 @@ import OmnigentUIComponents
   private static let targetWait = Duration.seconds(5)
   private static let targetPoll = Duration.milliseconds(100)
   static func badge(_ control: BrowserAgentControl) -> TabAgentControl {
-    switch control {
-    case .active: .active
-    case .idle: .idle
-    case .user: .user
-    }
+    control == .active ? .active : control == .idle ? .idle : .user
   }
   /// Lists `sessionID`'s browser tabs in every window, building pages it has not shown yet.
   public func devToolsTabs(sessionID: String) async -> [BrowserDevToolsTab] {
     var listed: [BrowserDevToolsTab] = []
     for tab in sessionBrowserTabs(sessionID) {
-      guard let id = tab.browserPageID, let model = livePage(id, state: tab.browserState),
-        let target = await devToolsTarget(of: id, model: model, waiting: false)
-      else { continue }
+      guard let id = tab.browserPageID else { continue }
+      let model: BrowserTabModel
+      if let existing = models[id] {
+        if !existing.isActivated { existing.activate() }
+        model = existing
+      } else {
+        do {
+          let restored = try restore(id, from: tab.browserState)
+          restored.activate()
+          model = restored
+        } catch {
+          logger.error(
+            "An agent's browser tab could not be restored: \(String(describing: error), privacy: .public)"
+          )
+          continue
+        }
+      }
+      guard let target = await devToolsTarget(of: id, model: model, waiting: false) else {
+        continue
+      }
       listed.append(record(tabID: tab.id, targetID: target, model: model))
     }
     return listed
@@ -319,22 +329,6 @@ import OmnigentUIComponents
   private func sessionBrowserTabs(_ sessionID: String) -> [AppTab] {
     windows.values.compactMap { $0.groups[sessionID] }.flatMap(\.tabs).filter {
       $0.browserPageID != nil
-    }
-  }
-  private func livePage(_ id: UUID, state: Data?) -> BrowserTabModel? {
-    if let model = models[id] {
-      if !model.isActivated { model.activate() }
-      return model
-    }
-    do {
-      let model = try restore(id, from: state)
-      model.activate()
-      return model
-    } catch {
-      logger.error(
-        "An agent's browser tab could not be restored: \(String(describing: error), privacy: .public)"
-      )
-      return nil
     }
   }
   private func devToolsTarget(of id: UUID, model: BrowserTabModel, waiting: Bool) async -> String? {
@@ -431,14 +425,14 @@ private final class BrowserHostPage: NativeLayoutView {
     #endif
     let model = controller.model
     var last = model.restoreRevision
-    revision.bind {
-      model.restoreRevision
-    } update: { next in
-      if next != last {
-        last = next
-        onChange()
-      }
-    }
+    revision.bind(
+      { model.restoreRevision },
+      update: { next in
+        if next != last {
+          last = next
+          onChange()
+        }
+      })
     update(in: context)
   }
   func update(in context: NativeViewContext) {
@@ -446,12 +440,13 @@ private final class BrowserHostPage: NativeLayoutView {
     page.apply(page.configuration, in: context)
     let model = controller.model
     #if os(macOS)
-      focusTarget.bind {
-        model.showsEmptyPage ? nil : model.tab?.keyboardView
-      } update: { [weak focus] keyboard in
-        focus?.update(
-          target: keyboard, isShown: !context.isTabContentHidden, isActive: context.isActiveTabPane)
-      }
+      focusTarget.bind(
+        { model.showsEmptyPage ? nil : model.tab?.keyboardView },
+        update: { [weak focus] keyboard in
+          focus?.update(
+            target: keyboard, isShown: !context.isTabContentHidden,
+            isActive: context.isActiveTabPane)
+        })
     #endif
     title.cancel()
     guard controller.commandsActive else { return }
@@ -463,11 +458,7 @@ private final class BrowserHostPage: NativeLayoutView {
       return controller
     }
     output.workspaceCommands?(output)
-    title.bind {
-      model.displayTitle
-    } update: {
-      context.sessionTitle?($0, "")
-    }
+    title.bind({ model.displayTitle }, update: { context.sessionTitle?($0, "") })
   }
 }
 enum DesignRequestMessage {

@@ -1,20 +1,16 @@
 //! Queued messages: held composer files, lost-ack recovery, native submission modes, and reviewed retries.
 
-#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 use super::events::SendPayload;
-use super::test_support::{
-    RouteTransport, TOKEN, body_json, core as make_core, json_str, lines_after_connect, live, run,
-    still_pending,
-};
-use super::{ClientCore, SessionError as E, lock};
+use super::lock;
+use super::test_support::prelude::*;
 use crate::attachments::{DraftError, DraftItemId, DraftKey, HoldId, UploadFile};
 use crate::auth::SecretString;
 use crate::auth::endpoint::ServerEndpoint;
 use crate::ledger::SubmissionOutcome;
-use crate::testing::{asserts, eqs, for_cases};
+use SessionError as E;
+use core as make_core;
 use omnigent_protocol::FromWire;
 use omnigent_protocol::events::ServerStreamEvent;
-use serde_json::Value;
 type Core = ClientCore<RouteTransport>;
 const SESS: &str = "/v1/sessions/conv_a";
 const ITEMS: &str = "/v1/sessions/conv_a/items";

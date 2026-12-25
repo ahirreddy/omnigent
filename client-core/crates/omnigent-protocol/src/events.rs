@@ -16,346 +16,166 @@ use crate::sessions::{
 use crate::wire_enum::{eq_structs, pub_structs, wire_enum, wire_structs};
 
 wire_enum! {
-    /// `session.codex_approval_mode.approval_mode`.
     pub enum CodexApprovalMode {
-        AskForApproval = "ask-for-approval" => "`ask-for-approval`.",
-        ApproveForMe = "approve-for-me" => "`approve-for-me`.",
-        FullAccess = "full-access" => "`full-access`.",
-        ReadOnly = "read-only" => "`read-only`.",
+        AskForApproval = "ask-for-approval", ApproveForMe = "approve-for-me",
+        FullAccess = "full-access", ReadOnly = "read-only",
     }
-    /// `session.superseded.reason`.
-    pub enum SupersededReason {
-        Clear = "clear" => "`clear`: the conversation was cleared into a new session.",
-    }
-    /// `ResponseObject.status`.
+    pub enum SupersededReason { Clear = "clear" }
     pub enum ResponseStatus {
-        Queued = "queued" => "`queued`.",
-        InProgress = "in_progress" => "`in_progress`.",
-        Completed = "completed" => "`completed`.",
-        Failed = "failed" => "`failed`.",
-        Cancelled = "cancelled" => "`cancelled`.",
-        Incomplete = "incomplete" => "`incomplete`.",
+        Queued = "queued", InProgress = "in_progress", Completed = "completed",
+        Failed = "failed", Cancelled = "cancelled", Incomplete = "incomplete",
     }
-    /// A native plan item's status.
     pub enum TodoStatus {
-        Pending = "pending" => "`pending`.",
-        InProgress = "in_progress" => "`in_progress`.",
-        Completed = "completed" => "`completed`.",
+        Pending = "pending", InProgress = "in_progress", Completed = "completed",
     }
 }
 
 macro_rules! session_eq_events {
-    ( $( $(#[$meta:meta])* pub struct $name:ident { $($body:tt)* } )+ ) => {
-        $(
-            $crate::wire_enum::wire_struct! {
-                $(#[$meta])*
-                #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-                pub struct $name {
-                    opt conversation_id: String => "The session.",
-                    $($body)*
-                }
-            }
-        )+
+    ($( pub struct $name:ident { $($body:tt)* } )+) => {
+        $($crate::wire_enum::wire_struct! {
+            #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+            pub struct $name { opt conversation_id: String, $($body)* }
+        })+
     };
 }
 
 session_eq_events! {
-    /// `session.status`.
     pub struct SessionStatusEvent {
-        req status: SessionStatus => "The new status.",
-        opt response_id: String => "The turn the status is about.",
-        opt error: ErrorDetail => "Why the session failed.",
-        tri background_task_count: u64 => "Running background shells.",
-        tri background_tasks: Vec<BackgroundTaskInfo> => "Running background shell details.",
-        opt blocked_on: String => "What a `waiting` session is blocked on.",
+        req status: SessionStatus, opt { response_id: String, error: ErrorDetail },
+        tri { background_task_count: u64, background_tasks: Vec<BackgroundTaskInfo> },
+        opt blocked_on: String,
     }
-    /// `session.background_tasks`: a session's background tasks changed between its turns.
     pub struct SessionBackgroundTasksEvent {
-        req background_task_count: u64 => "Background tasks still running.",
-        def background_tasks: Vec<BackgroundTaskInfo> => "What each counted task is.",
+        req background_task_count: u64, def background_tasks: Vec<BackgroundTaskInfo>,
     }
-    /// `session.journal.appended`: an entry was appended to the session's journal.
-    pub struct SessionJournalAppendedEvent { req entry: JournalEntryRef => "The new entry.", }
-    /// `session.model`.
-    pub struct SessionModelEvent { tri model: String => "The model, as reported.", }
-    /// `session.title`.
-    pub struct SessionTitleEvent { req title: String => "The new title.", }
-    /// `session.reasoning_effort`.
+    pub struct SessionJournalAppendedEvent { req entry: JournalEntryRef }
+    pub struct SessionModelEvent { tri model: String }
+    pub struct SessionTitleEvent { req title: String }
     pub struct SessionReasoningEffortEvent {
-        tri reasoning_effort: String => "The effort.",
-        tri reported_reasoning_effort: crate::sessions::NativeReasoningEffort => "Bound terminal observation.",
+        tri { reasoning_effort: String, reported_reasoning_effort: crate::sessions::NativeReasoningEffort },
     }
-    /// `session.collaboration_mode`.
-    pub struct SessionCollaborationModeEvent { req mode: String => "The mode, as sent.", }
-    /// `session.permission_mode`.
-    pub struct SessionPermissionModeEvent { req permission_mode: String => "The mode, as sent.", }
-    /// `session.codex_approval_mode`.
-    pub struct SessionCodexApprovalModeEvent { req approval_mode: CodexApprovalMode => "The mode.", }
-    /// `session.agent_changed`.
-    pub struct SessionAgentChangedEvent {
-        req agent_id: String => "The new agent id.",
-        req agent_name: String => "The new agent name.",
-    }
-    /// `session.todos`: replaces the whole plan.
-    pub struct SessionTodosEvent { req todos: Vec<Value> => "Plan items as sent.", }
-    /// `session.terminal_pending`.
-    pub struct SessionTerminalPendingEvent { req pending: bool => "True while the runner auto-creates a terminal.", }
-    /// `session.sandbox_status`.
+    pub struct SessionCollaborationModeEvent { req mode: String }
+    pub struct SessionPermissionModeEvent { req permission_mode: String }
+    pub struct SessionCodexApprovalModeEvent { req approval_mode: CodexApprovalMode }
+    pub struct SessionAgentChangedEvent { req { agent_id: String, agent_name: String } }
+    pub struct SessionTodosEvent { req todos: Vec<Value> }
+    pub struct SessionTerminalPendingEvent { req pending: bool }
     pub struct SessionSandboxStatusEvent {
-        req stage: SandboxStage => "Launch stage.",
-        opt error: String => "Failure message.",
-        opt provider: String => "Provider.",
-        opt details: String => "Extra detail.",
+        req stage: SandboxStage, opt { error: String, provider: String, details: String },
     }
-    /// `session.mcp_startup`: replaces the whole server map.
-    pub struct SessionMcpStartupEvent { req servers: BTreeMap<String, McpServerStartup> => "Startup state by server name.", }
-    /// `session.model_options`: refetch the model options.
+    pub struct SessionMcpStartupEvent { req servers: BTreeMap<String, McpServerStartup> }
     pub struct SessionModelOptionsEvent {}
-    /// `session.created`: a child session started (on the parent's stream).
     pub struct SessionCreatedEvent {
-        req child_session_id: String => "The child.",
-        opt agent_id: String => "The child's agent.",
-        opt parent_session_id: String => "The child's parent.",
+        req child_session_id: String, opt { agent_id: String, parent_session_id: String },
     }
-    /// `session.superseded`: the conversation continues in another session.
     pub struct SessionSupersededEvent {
-        req target_conversation_id: String => "The session to open instead.",
-        opt reason: SupersededReason => "Why.",
+        req target_conversation_id: String, opt reason: SupersededReason,
     }
-    /// `session.btw_sidechat`: a side question and its answer.
     pub struct SessionBtwSidechatEvent {
-        req question: String => "The question.",
-        req answer: String => "The answer.",
-        def truncated: bool => "The answer was cut.",
+        req { question: String, answer: String }, def truncated: bool,
     }
-    /// `session.presence`: replaces the viewer list.
-    pub struct SessionPresenceEvent { req viewers: Vec<PresenceViewer> => "Current viewers.", }
-    /// `session.child_session.updated`.
+    pub struct SessionPresenceEvent { req viewers: Vec<PresenceViewer> }
     pub struct SessionChildSessionUpdatedEvent {
-        req child_session_id: String => "The child.",
-        req child: Map<String, Value> => "The child's changed fields, as sent.",
+        req { child_session_id: String, child: Map<String, Value> },
     }
-    /// `response.policy_denied`.
-    pub struct PolicyDeniedEvent {
-        def reason: String => "Why.",
-        def phase: String => "Policy phase.",
-    }
+    pub struct PolicyDeniedEvent { def { reason: String, phase: String } }
 }
 
 eq_structs! {
-    /// The identity of a `session.journal.appended` entry (`SessionJournalEntry`).
     pub struct JournalEntryRef {
-        req id: String => "Entry id.",
-        req position: u64 => "The entry's place in the journal: 0, 1, 2, ...",
-        opt kind: String => "The entry kind, for example `plan` or `status`.",
-        /// The entry's other fields as sent.
-        #[serde(flatten)]
-        fields: Map<String, Value>,
+        req { id: String, position: u64 }, opt kind: String,
+        #[serde(flatten)] fields: Map<String, Value>,
     }
-    /// A native harness set, changed or cleared this session's goal.
     pub struct SessionGoalEvent {
-        req conversation_id: String => "The session whose harness reported this goal.",
-        /// The same timestamped observation served in session snapshots.
-        #[serde(flatten)]
-        observation: crate::goal::SessionGoalObservation,
+        req conversation_id: String,
+        #[serde(flatten)] observation: crate::goal::SessionGoalObservation,
     }
-    /// The nested payload of `session.input.consumed`.
     pub struct InputConsumed {
-        req item_id: String => "The persisted item id.",
-        /// The item type.
-        #[serde(rename = "type")]
-        item_type: String,
-        req data: Map<String, Value> => "The item data (nested shape).",
-        opt created_by: String => "The human author.",
-        opt cleared_pending_id: String => "Matches a POST acknowledgement's `pending_id`.",
+        req item_id: String, #[serde(rename = "type")] item_type: String,
+        req data: Map<String, Value>, opt { created_by: String, cleared_pending_id: String },
     }
-    /// `session.input.consumed`.
-    pub struct SessionInputConsumedEvent { req data: InputConsumed => "The consumed input.", }
-    /// The nested payload of `session.interrupted`.
-    pub struct Interrupted {
-        opt requested_at: i64 => "When the interrupt was requested (Unix seconds).",
-        opt response_id: String => "The interrupted turn.",
-    }
-    /// `session.interrupted`.
-    pub struct SessionInterruptedEvent {
-        opt data: Interrupted => "The nested payload.",
-        opt response_id: String => "A flat response id.",
-    }
-    /// One viewer of a session.
-    pub struct PresenceViewer {
-        req user_id: String => "The viewer.",
-        opt joined_at: String => "When they joined (ISO 8601).",
-        def idle: bool => "Idle.",
-    }
-    /// `session.resource.created`.
-    pub struct SessionResourceCreatedEvent { req resource: Map<String, Value> => "The resource object, as sent.", }
-    /// `session.resource.deleted`.
+    pub struct SessionInputConsumedEvent { req data: InputConsumed }
+    pub struct Interrupted { opt { requested_at: i64, response_id: String } }
+    pub struct SessionInterruptedEvent { opt { data: Interrupted, response_id: String } }
+    pub struct PresenceViewer { req user_id: String, opt joined_at: String, def idle: bool }
+    pub struct SessionResourceCreatedEvent { req resource: Map<String, Value> }
     pub struct SessionResourceDeletedEvent {
-        req resource_id: String => "The resource id.",
-        opt resource_type: String => "The resource kind.",
-        opt session_id: String => "The owning session.",
+        req resource_id: String, opt { resource_type: String, session_id: String },
     }
-    /// `session.changed_files.invalidated`: refetch changed files for an environment.
-    pub struct SessionChangedFilesInvalidatedEvent {
-        opt session_id: String => "The session.",
-        opt environment_id: String => "The environment; `default` when absent.",
-    }
-    /// `session.terminal.activity`.
-    pub struct SessionTerminalActivityEvent {
-        opt session_id: String => "The session.",
-        req terminal_id: String => "The terminal resource.",
-    }
-    /// `session.heartbeat` (stream ready on connect, then every 15 s).
-    pub struct SessionHeartbeatEvent { opt server_time: String => "Server time.", }
-    /// `response.output_text.delta`.
+    pub struct SessionChangedFilesInvalidatedEvent { opt { session_id: String, environment_id: String } }
+    pub struct SessionTerminalActivityEvent { opt session_id: String, req terminal_id: String }
+    pub struct SessionHeartbeatEvent { opt server_time: String }
     pub struct OutputTextDeltaEvent {
-        req delta: String => "The text to append.",
-        opt message_id: String => "The live message (native turns).",
-        opt index: u64 => "Chunk index; repeats are no-ops.",
-        opt r#final: bool => "The last chunk of the message.",
-        opt response_id: String => "Not sent by the current server; kept for older mocks.",
+        req delta: String,
+        opt { message_id: String, index: u64, r#final: bool, response_id: String },
     }
-    /// `response.function_call_output.delta`.
-    pub struct ToolOutputDeltaEvent {
-        req call_id: String => "The tool call.",
-        req delta: String => "The output to append.",
-        opt index: u64 => "Chunk index, when sent.",
-    }
-    /// `response.reasoning.started`.
-    pub struct ReasoningStartedEvent { opt item_id: String => "The reasoning item, when sent.", }
-    /// `response.reasoning_text.delta` and `response.reasoning_summary_text.delta`.
+    pub struct ToolOutputDeltaEvent { req { call_id: String, delta: String }, opt index: u64 }
+    pub struct ReasoningStartedEvent { opt item_id: String }
     pub struct ReasoningDeltaEvent {
-        req delta: String => "The text to append.",
-        opt item_id: String => "The reasoning item, when sent.",
-        opt index: u64 => "Chunk index, when sent.",
-        opt response_id: String => "Not sent by the current server; kept for older mocks.",
+        req delta: String, opt { item_id: String, index: u64, response_id: String },
     }
-    /// `response.output_item.done`: a persisted item, flat shape.
-    pub struct OutputItemDoneEvent { req item: ConversationItem => "The committed item.", }
-    /// `response.output_file.done`.
+    pub struct OutputItemDoneEvent { req item: ConversationItem }
     pub struct OutputFileDoneEvent {
-        req file_id: String => "The session file id.",
-        opt filename: String => "File name.",
-        opt content_type: String => "Media type.",
+        req file_id: String, opt { filename: String, content_type: String },
     }
-    /// `response.heartbeat`.
-    pub struct ResponseHeartbeatEvent {
-        opt server_time: String => "Server time.",
-        opt last_event_seq: i64 => "Last event sequence number.",
-    }
-    /// `browser.action_request`: a desktop embedded-browser action.
+    pub struct ResponseHeartbeatEvent { opt { server_time: String, last_event_seq: i64 } }
     pub struct BrowserActionRequestEvent {
-        req action_id: String => "Action id.",
-        req action: String => "Action name.",
-        def args: Map<String, Value> => "Action arguments, as sent.",
+        req { action_id: String, action: String }, def args: Map<String, Value>,
     }
-    /// `ui.open_file`: an ignorable UI hint.
-    pub struct UiOpenFileEvent { req path: String => "The file path.", }
-    /// Why a response stopped early.
-    pub struct IncompleteDetails { req reason: String => "For example `user_interrupt` or `max_output_tokens`.", }
-    /// The error of `response.retry` and `response.error` (`RetryErrorDetail`).
+    pub struct UiOpenFileEvent { req path: String }
+    pub struct IncompleteDetails { req reason: String }
     pub struct StreamErrorDetail {
-        req code: String => "Stable classifier.",
-        req message: String => "Human-readable message.",
-        opt detail: Map<String, Value> => "Extra detail, as sent.",
+        req { code: String, message: String }, opt detail: Map<String, Value>,
     }
-    /// `response.error`.
     pub struct ErrorEvent {
-        opt source: ErrorSource => "Where it failed.",
-        opt tool_name: String => "The failing tool.",
-        req error: StreamErrorDetail => "The error.",
+        opt { source: ErrorSource, tool_name: String }, req error: StreamErrorDetail,
     }
-    /// `response.compaction.in_progress`.
-    pub struct CompactionInProgressEvent { opt started_at: i64 => "Unix seconds.", }
-    /// `response.compaction.completed`.
+    pub struct CompactionInProgressEvent { opt started_at: i64 }
     pub struct CompactionCompletedEvent {
-        opt total_tokens: u64 => "Tokens in context after compaction.",
-        opt summary: String => "The summary.",
-        opt summary_model: String => "The summarising model.",
+        opt { total_tokens: u64, summary: String, summary_model: String },
     }
-    /// `response.compaction.failed` (no fields).
     pub struct CompactionFailedEvent {}
-    /// `response.client_task.cancel`.
-    pub struct ClientTaskCancelEvent {
-        req task_id: String => "The client task.",
-        opt call_id: String => "The tool call it served.",
-    }
-    /// `turn.started`, `turn.completed` and `turn.cancelled`: lifecycle edges, never transcript items.
-    pub struct TurnEvent { opt session_id: String => "The session.", }
-    /// `turn.failed`.
-    pub struct TurnFailedEvent {
-        opt session_id: String => "The session.",
-        def error: Map<String, Value> => "The error, as sent.",
-    }
+    pub struct ClientTaskCancelEvent { req task_id: String, opt call_id: String }
+    pub struct TurnEvent { opt session_id: String }
+    pub struct TurnFailedEvent { opt session_id: String, def error: Map<String, Value> }
 }
 
 wire_structs! {
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct SessionUsageEvent => "`session.usage`." {
-        opt conversation_id: String => "The session.",
-        opt context_tokens: u64 => "Tokens in context.",
-        opt context_window: u64 => "Context window.",
-        opt total_cost_usd: f64 => "Cumulative cost in USD.",
-        opt usage_by_model: BTreeMap<String, ModelUsage> => "Per-model usage; replaces the known map.",
-        opt cost_hidden: bool => "The operator hides costs (`OMNIGENT_HIDE_COST`).",
-
+    pub struct SessionUsageEvent {
+        opt {
+            conversation_id: String, context_tokens: u64, context_window: u64,
+            total_cost_usd: f64, usage_by_model: BTreeMap<String, ModelUsage>, cost_hidden: bool,
+        },
     }
-    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)] pub struct Usage => "Token usage of a response (`Usage`)." {
-        opt input_tokens: u64 => "Input tokens.",
-        opt output_tokens: u64 => "Output tokens.",
-        opt total_tokens: u64 => "Total tokens.",
-        opt context_tokens: u64 => "Tokens in context after the response.",
-        opt cache_read_input_tokens: u64 => "Cache-read input tokens.",
-        opt cache_creation_input_tokens: u64 => "Cache-creation input tokens.",
-        opt model: String => "The model.",
-        opt cost_usd: f64 => "Cost in USD.",
-
+    #[derive(Default)]
+    pub struct Usage {
+        opt {
+            input_tokens: u64, output_tokens: u64, total_tokens: u64, context_tokens: u64,
+            cache_read_input_tokens: u64, cache_creation_input_tokens: u64,
+            model: String, cost_usd: f64,
+        },
     }
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct ResponseObject => "A response (`ResponseObject`, or `FailedResponseObject` for failures before allocation)." {
-        opt id: String => "Response id; absent only on early failures.",
-        opt status: ResponseStatus => "Status.",
-        opt model: String => "Model.",
-        opt created_at: i64 => "Unix seconds.",
-        opt completed_at: i64 => "Unix seconds.",
-        def output: Vec<Value> => "Output items, as sent.",
-        opt usage: Usage => "Usage.",
-        opt previous_response_id: String => "The previous response in the conversation.",
-        opt error: ErrorDetail => "Failure details.",
-        opt incomplete_details: IncompleteDetails => "Why it stopped early.",
-
+    pub struct ResponseObject {
+        opt { id: String, status: ResponseStatus, model: String, created_at: i64, completed_at: i64 },
+        def output: Vec<Value>,
+        opt { usage: Usage, previous_response_id: String, error: ErrorDetail, incomplete_details: IncompleteDetails },
     }
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct ResponseLifecycleEvent => "`response.created`, `queued`, `in_progress`, `completed`, `cancelled` and `incomplete`." {
-        opt response: ResponseObject => "The response.",
-        opt response_id: String => "A flat response id.",
-
+    pub struct ResponseLifecycleEvent { opt { response: ResponseObject, response_id: String } }
+    pub struct ResponseFailedEvent {
+        opt { source: ErrorSource, response: ResponseObject, response_id: String },
     }
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct ResponseFailedEvent => "`response.failed`." {
-        opt source: ErrorSource => "Where it failed.",
-        opt response: ResponseObject => "The response.",
-        opt response_id: String => "A flat response id.",
-
-    }
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] pub struct RetryEvent => "`response.retry`." {
-        req source: ErrorSource => "`llm` or `tool`.",
-        opt tool_name: String => "The retried tool.",
-        req attempt: u64 => "This attempt (1-based).",
-        req max_attempts: u64 => "Attempt limit.",
-        req delay_seconds: f64 => "Delay before the retry.",
-        req error: StreamErrorDetail => "The error being retried.",
-
+    pub struct RetryEvent {
+        req source: ErrorSource, opt tool_name: String,
+        req { attempt: u64, max_attempts: u64, delay_seconds: f64, error: StreamErrorDetail },
     }
 }
 
 pub_structs! {
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize)] pub struct Todo => "A native plan item." {
-        pub key: String => "The task's own id, else `task-<n>` by its place in the list.",
-        pub content: String => "The task text.",
-        pub status: TodoStatus => "The task status.",
-        pub active_form: Option<String> => "Present-tense label while in progress.",
-    }
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    pub struct Todo { key: String, content: String, status: TodoStatus, active_form: Option<String> }
 }
 
 impl JournalEntryRef {
-    /// The whole entry, as the server sent it.
     #[must_use]
     pub fn to_value(&self) -> Value {
         let mut entry = self.fields.clone();
@@ -369,7 +189,6 @@ impl JournalEntryRef {
 }
 
 impl SessionTodosEvent {
-    /// The items with a string `content` and a known `status`, in order.
     #[must_use]
     pub fn valid_todos(&self) -> Vec<Todo> {
         self.todos
@@ -402,9 +221,6 @@ impl SessionTodosEvent {
 }
 
 impl InputConsumed {
-    /// The consumed input as an item.
-    /// # Errors
-    /// The nested data does not decode as its item type.
     pub fn item(&self) -> Result<ConversationItem, DecodeError> {
         ConversationItem::from_parts(
             &self.item_id,
@@ -416,24 +232,20 @@ impl InputConsumed {
 }
 
 impl SessionInterruptedEvent {
-    /// The interrupted turn: `data.response_id`, else the flat `response_id`.
     #[must_use]
     pub fn response_id(&self) -> Option<&str> {
         self.data
             .as_ref()
-            .and_then(|data| data.response_id.as_deref())
+            .and_then(|d| d.response_id.as_deref())
             .or(self.response_id.as_deref())
     }
 }
 
 impl SessionResourceCreatedEvent {
-    /// The resource id.
     #[must_use]
     pub fn resource_id(&self) -> Option<&str> {
         self.resource.get("id").and_then(Value::as_str)
     }
-
-    /// The owning session, when the resource names one.
     #[must_use]
     pub fn session_id(&self) -> Option<&str> {
         self.resource.get("session_id").and_then(Value::as_str)
@@ -441,7 +253,6 @@ impl SessionResourceCreatedEvent {
 }
 
 impl SessionChangedFilesInvalidatedEvent {
-    /// The environment id, defaulting to `default`.
     #[must_use]
     pub fn environment_id(&self) -> &str {
         self.environment_id.as_deref().unwrap_or("default")
@@ -456,7 +267,6 @@ fn response_id_of<'a>(
 }
 
 impl ResponseLifecycleEvent {
-    /// `response.id`, else the flat `response_id`.
     #[must_use]
     pub fn response_id(&self) -> Option<&str> {
         response_id_of(self.response.as_ref(), self.response_id.as_deref())
@@ -464,7 +274,6 @@ impl ResponseLifecycleEvent {
 }
 
 impl ResponseFailedEvent {
-    /// `response.id`, else the flat `response_id`.
     #[must_use]
     pub fn response_id(&self) -> Option<&str> {
         response_id_of(self.response.as_ref(), self.response_id.as_deref())
@@ -472,25 +281,16 @@ impl ResponseFailedEvent {
 }
 
 macro_rules! stream_events {
-    ( $( $variant:ident($payload:ty) = $wire:literal => $doc:literal, )+ ) => {
-        /// One live stream event, by its `type`.
+    ($( $variant:ident($payload:ty) = $wire:literal ),+ $(,)?) => {
         #[derive(Debug, Clone, PartialEq)]
         pub enum ServerStreamEvent {
-            $( #[doc = $doc] $variant($payload), )+
-            /// A type this client does not know.
-            Unknown {
-                /// The event `type`.
-                event_type: String,
-                /// The whole event as sent.
-                raw: Value,
-            },
+            $( $variant($payload), )+
+            Unknown { event_type: String, raw: Value },
         }
 
         impl ServerStreamEvent {
-            /// Every event type in the server's union.
             pub const KNOWN_TYPES: &'static [&'static str] = &[ $( $wire, )+ ];
 
-            /// The wire `type`.
             #[must_use]
             pub fn event_type(&self) -> &str {
                 match self {
@@ -499,10 +299,7 @@ macro_rules! stream_events {
                 }
             }
 
-            fn decode_known(
-                event_type: &str,
-                value: Value,
-            ) -> Result<Result<Self, DecodeError>, Value> {
+            fn decode_known(event_type: &str, value: Value) -> Result<Result<Self, DecodeError>, Value> {
                 let context = || format!("event `{event_type}`");
                 Ok(match event_type {
                     $( $wire => decode_as::<$payload>(value, context).map(Self::$variant), )+
@@ -529,77 +326,75 @@ macro_rules! stream_events {
 }
 
 stream_events! {
-    SessionStatus(SessionStatusEvent) = "session.status" => "`session.status`.",
-    SessionBackgroundTasks(SessionBackgroundTasksEvent) = "session.background_tasks" => "`session.background_tasks`.",
-    SessionUsage(SessionUsageEvent) = "session.usage" => "`session.usage`.",
-    SessionGoalUpdated(SessionGoalEvent) = "session.goal.updated" => "The native session goal changed.",
-    SessionModel(SessionModelEvent) = "session.model" => "`session.model`.",
-    SessionTitle(SessionTitleEvent) = "session.title" => "`session.title`.",
-    SessionReasoningEffort(SessionReasoningEffortEvent) = "session.reasoning_effort" => "`session.reasoning_effort`.",
-    SessionNativeReasoningEffort(SessionReasoningEffortEvent) = "session.native_reasoning_effort" => "Effective reasoning effort from the running terminal.",
-    SessionCollaborationMode(SessionCollaborationModeEvent) = "session.collaboration_mode" => "`session.collaboration_mode`.",
-    SessionPermissionMode(SessionPermissionModeEvent) = "session.permission_mode" => "`session.permission_mode`.",
-    SessionCodexApprovalMode(SessionCodexApprovalModeEvent) = "session.codex_approval_mode" => "`session.codex_approval_mode`.",
-    SessionAgentChanged(SessionAgentChangedEvent) = "session.agent_changed" => "`session.agent_changed`.",
-    SessionTodos(SessionTodosEvent) = "session.todos" => "`session.todos`.",
-    SessionTerminalPending(SessionTerminalPendingEvent) = "session.terminal_pending" => "`session.terminal_pending`.",
-    SessionSandboxStatus(SessionSandboxStatusEvent) = "session.sandbox_status" => "`session.sandbox_status`.",
-    SessionMcpStartup(SessionMcpStartupEvent) = "session.mcp_startup" => "`session.mcp_startup`.",
-    SessionModelOptions(SessionModelOptionsEvent) = "session.model_options" => "`session.model_options`.",
-    SessionInputConsumed(SessionInputConsumedEvent) = "session.input.consumed" => "`session.input.consumed`.",
-    SessionInterrupted(SessionInterruptedEvent) = "session.interrupted" => "`session.interrupted`.",
-    SessionCreated(SessionCreatedEvent) = "session.created" => "`session.created`.",
-    SessionSuperseded(SessionSupersededEvent) = "session.superseded" => "`session.superseded`.",
-    SessionBtwSidechat(SessionBtwSidechatEvent) = "session.btw_sidechat" => "`session.btw_sidechat`.",
-    SessionPresence(SessionPresenceEvent) = "session.presence" => "`session.presence`.",
-    SessionResourceCreated(SessionResourceCreatedEvent) = "session.resource.created" => "`session.resource.created`.",
-    SessionResourceDeleted(SessionResourceDeletedEvent) = "session.resource.deleted" => "`session.resource.deleted`.",
-    SessionChildSessionUpdated(SessionChildSessionUpdatedEvent) = "session.child_session.updated" => "`session.child_session.updated`.",
-    SessionChangedFilesInvalidated(SessionChangedFilesInvalidatedEvent) = "session.changed_files.invalidated" => "`session.changed_files.invalidated`.",
-    SessionTerminalActivity(SessionTerminalActivityEvent) = "session.terminal.activity" => "`session.terminal.activity`.",
-    SessionJournalAppended(SessionJournalAppendedEvent) = "session.journal.appended" => "`session.journal.appended`.",
-    OutputTextDelta(OutputTextDeltaEvent) = "response.output_text.delta" => "`response.output_text.delta`.",
-    ToolOutputDelta(ToolOutputDeltaEvent) = "response.function_call_output.delta" => "`response.function_call_output.delta`.",
-    ReasoningStarted(ReasoningStartedEvent) = "response.reasoning.started" => "`response.reasoning.started`.",
-    ReasoningTextDelta(ReasoningDeltaEvent) = "response.reasoning_text.delta" => "`response.reasoning_text.delta`.",
-    ReasoningSummaryTextDelta(ReasoningDeltaEvent) = "response.reasoning_summary_text.delta" => "`response.reasoning_summary_text.delta`.",
-    OutputItemDone(OutputItemDoneEvent) = "response.output_item.done" => "`response.output_item.done`.",
-    OutputFileDone(OutputFileDoneEvent) = "response.output_file.done" => "`response.output_file.done`.",
-    ResponseHeartbeat(ResponseHeartbeatEvent) = "response.heartbeat" => "`response.heartbeat`.",
-    SessionHeartbeat(SessionHeartbeatEvent) = "session.heartbeat" => "`session.heartbeat`.",
-    ElicitationRequest(ElicitationRequest) = "response.elicitation_request" => "`response.elicitation_request`.",
-    ElicitationResolved(ElicitationResolved) = "response.elicitation_resolved" => "`response.elicitation_resolved`.",
-    BrowserActionRequest(BrowserActionRequestEvent) = "browser.action_request" => "`browser.action_request`.",
-    BrowserDevtoolsRequest(BrowserActionRequestEvent) = "browser.devtools_request" => "`browser.devtools_request`.",
-    UiOpenFile(UiOpenFileEvent) = "ui.open_file" => "`ui.open_file`.",
-    PolicyDenied(PolicyDeniedEvent) = "response.policy_denied" => "`response.policy_denied`.",
-    ResponseCreated(ResponseLifecycleEvent) = "response.created" => "`response.created`.",
-    ResponseQueued(ResponseLifecycleEvent) = "response.queued" => "`response.queued`.",
-    ResponseInProgress(ResponseLifecycleEvent) = "response.in_progress" => "`response.in_progress`.",
-    ResponseCompleted(ResponseLifecycleEvent) = "response.completed" => "`response.completed`.",
-    ResponseFailed(ResponseFailedEvent) = "response.failed" => "`response.failed`.",
-    ResponseCancelled(ResponseLifecycleEvent) = "response.cancelled" => "`response.cancelled`.",
-    ResponseIncomplete(ResponseLifecycleEvent) = "response.incomplete" => "`response.incomplete`.",
-    Retry(RetryEvent) = "response.retry" => "`response.retry`.",
-    Error(ErrorEvent) = "response.error" => "`response.error`.",
-    CompactionInProgress(CompactionInProgressEvent) = "response.compaction.in_progress" => "`response.compaction.in_progress`.",
-    CompactionCompleted(CompactionCompletedEvent) = "response.compaction.completed" => "`response.compaction.completed`.",
-    CompactionFailed(CompactionFailedEvent) = "response.compaction.failed" => "`response.compaction.failed`.",
-    ClientTaskCancel(ClientTaskCancelEvent) = "response.client_task.cancel" => "`response.client_task.cancel`.",
-    TurnStarted(TurnEvent) = "turn.started" => "`turn.started`.",
-    TurnCompleted(TurnEvent) = "turn.completed" => "`turn.completed`.",
-    TurnFailed(TurnFailedEvent) = "turn.failed" => "`turn.failed`.",
-    TurnCancelled(TurnEvent) = "turn.cancelled" => "`turn.cancelled`.",
+    SessionStatus(SessionStatusEvent) = "session.status",
+    SessionBackgroundTasks(SessionBackgroundTasksEvent) = "session.background_tasks",
+    SessionUsage(SessionUsageEvent) = "session.usage",
+    SessionGoalUpdated(SessionGoalEvent) = "session.goal.updated",
+    SessionModel(SessionModelEvent) = "session.model",
+    SessionTitle(SessionTitleEvent) = "session.title",
+    SessionReasoningEffort(SessionReasoningEffortEvent) = "session.reasoning_effort",
+    SessionNativeReasoningEffort(SessionReasoningEffortEvent) = "session.native_reasoning_effort",
+    SessionCollaborationMode(SessionCollaborationModeEvent) = "session.collaboration_mode",
+    SessionPermissionMode(SessionPermissionModeEvent) = "session.permission_mode",
+    SessionCodexApprovalMode(SessionCodexApprovalModeEvent) = "session.codex_approval_mode",
+    SessionAgentChanged(SessionAgentChangedEvent) = "session.agent_changed",
+    SessionTodos(SessionTodosEvent) = "session.todos",
+    SessionTerminalPending(SessionTerminalPendingEvent) = "session.terminal_pending",
+    SessionSandboxStatus(SessionSandboxStatusEvent) = "session.sandbox_status",
+    SessionMcpStartup(SessionMcpStartupEvent) = "session.mcp_startup",
+    SessionModelOptions(SessionModelOptionsEvent) = "session.model_options",
+    SessionInputConsumed(SessionInputConsumedEvent) = "session.input.consumed",
+    SessionInterrupted(SessionInterruptedEvent) = "session.interrupted",
+    SessionCreated(SessionCreatedEvent) = "session.created",
+    SessionSuperseded(SessionSupersededEvent) = "session.superseded",
+    SessionBtwSidechat(SessionBtwSidechatEvent) = "session.btw_sidechat",
+    SessionPresence(SessionPresenceEvent) = "session.presence",
+    SessionResourceCreated(SessionResourceCreatedEvent) = "session.resource.created",
+    SessionResourceDeleted(SessionResourceDeletedEvent) = "session.resource.deleted",
+    SessionChildSessionUpdated(SessionChildSessionUpdatedEvent) = "session.child_session.updated",
+    SessionChangedFilesInvalidated(SessionChangedFilesInvalidatedEvent) = "session.changed_files.invalidated",
+    SessionTerminalActivity(SessionTerminalActivityEvent) = "session.terminal.activity",
+    SessionJournalAppended(SessionJournalAppendedEvent) = "session.journal.appended",
+    OutputTextDelta(OutputTextDeltaEvent) = "response.output_text.delta",
+    ToolOutputDelta(ToolOutputDeltaEvent) = "response.function_call_output.delta",
+    ReasoningStarted(ReasoningStartedEvent) = "response.reasoning.started",
+    ReasoningTextDelta(ReasoningDeltaEvent) = "response.reasoning_text.delta",
+    ReasoningSummaryTextDelta(ReasoningDeltaEvent) = "response.reasoning_summary_text.delta",
+    OutputItemDone(OutputItemDoneEvent) = "response.output_item.done",
+    OutputFileDone(OutputFileDoneEvent) = "response.output_file.done",
+    ResponseHeartbeat(ResponseHeartbeatEvent) = "response.heartbeat",
+    SessionHeartbeat(SessionHeartbeatEvent) = "session.heartbeat",
+    ElicitationRequest(ElicitationRequest) = "response.elicitation_request",
+    ElicitationResolved(ElicitationResolved) = "response.elicitation_resolved",
+    BrowserActionRequest(BrowserActionRequestEvent) = "browser.action_request",
+    BrowserDevtoolsRequest(BrowserActionRequestEvent) = "browser.devtools_request",
+    UiOpenFile(UiOpenFileEvent) = "ui.open_file",
+    PolicyDenied(PolicyDeniedEvent) = "response.policy_denied",
+    ResponseCreated(ResponseLifecycleEvent) = "response.created",
+    ResponseQueued(ResponseLifecycleEvent) = "response.queued",
+    ResponseInProgress(ResponseLifecycleEvent) = "response.in_progress",
+    ResponseCompleted(ResponseLifecycleEvent) = "response.completed",
+    ResponseFailed(ResponseFailedEvent) = "response.failed",
+    ResponseCancelled(ResponseLifecycleEvent) = "response.cancelled",
+    ResponseIncomplete(ResponseLifecycleEvent) = "response.incomplete",
+    Retry(RetryEvent) = "response.retry",
+    Error(ErrorEvent) = "response.error",
+    CompactionInProgress(CompactionInProgressEvent) = "response.compaction.in_progress",
+    CompactionCompleted(CompactionCompletedEvent) = "response.compaction.completed",
+    CompactionFailed(CompactionFailedEvent) = "response.compaction.failed",
+    ClientTaskCancel(ClientTaskCancelEvent) = "response.client_task.cancel",
+    TurnStarted(TurnEvent) = "turn.started",
+    TurnCompleted(TurnEvent) = "turn.completed",
+    TurnFailed(TurnFailedEvent) = "turn.failed",
+    TurnCancelled(TurnEvent) = "turn.cancelled",
 }
 
 impl ServerStreamEvent {
-    /// True for a type this client does not know.
     #[must_use]
     pub const fn is_unknown(&self) -> bool {
         matches!(self, Self::Unknown { .. })
     }
 
-    /// For an unknown event, its sanitised, bounded display text.
     #[must_use]
     pub fn unknown_display_text(&self) -> Option<String> {
         match self {

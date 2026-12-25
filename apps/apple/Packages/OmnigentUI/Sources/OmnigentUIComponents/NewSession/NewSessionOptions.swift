@@ -7,7 +7,6 @@ import OmnigentPlatform
 #else
   import UIKit
 #endif
-
 /// Existing git worktree option offered on a new session.
 public typealias NewSessionWorktreeOption = OmnigentCoreFFI.HostWorktree
 nonisolated extension HostWorktree: @retroactive Identifiable {
@@ -106,8 +105,7 @@ private final class LaunchOptions: NativeSlot {
   private var options: NewSessionOptions
   private var actions: NewSessionOptionActions
   private var context: NativeViewContext
-  private let notices = NativeSlot()
-  private let chips = FlowLayout(spacing: Theme.Spacing.small)
+  private let (notices, chips) = (NativeSlot(), FlowLayout(spacing: Theme.Spacing.small))
   private let name: ContentField
   private var (integrated, showsName) = (false, false)
   private let (branch, base) = (NativeValue.local(""), NativeValue.local(""))
@@ -123,8 +121,6 @@ private final class LaunchOptions: NativeSlot {
     identify("new-session-options")
     refresh(value, in: context, initial: true)
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   private func layoutChoices() {
     name.removeFromSuperview()
     stylePlatformNameField()
@@ -164,12 +160,12 @@ private final class LaunchOptions: NativeSlot {
     refreshPlatformTray()
     if let pickerContext {
       if let repositories, let changes = actions.repositories {
-        SandboxRepositoriesEditor(state: options.repositories, actions: changes)
-          .update(repositories, in: pickerContext)
+        SandboxRepositoriesEditor(state: options.repositories, actions: changes).update(
+          repositories, in: pickerContext)
       }
       if let profiles, let state = options.profiles, let changes = actions.profiles {
-        SandboxProfileList(state: state, actions: changes, close: pickerContext.dismiss)
-          .update(profiles, in: pickerContext)
+        SandboxProfileList(state: state, actions: changes, close: pickerContext.dismiss).update(
+          profiles, in: pickerContext)
       }
     }
     var prior = previous
@@ -485,9 +481,7 @@ nonisolated public struct McpLaunchServices: Hashable, Sendable {
     services.count { $0.isSelected && $0.connection != .connected }
   }
   /// Chip title summarizing selected count.
-  public var chipTitle: String {
-    selectedCount > 0 ? "MCPs \u{00B7} \(selectedCount)" : "MCPs"
-  }
+  public var chipTitle: String { selectedCount > 0 ? "MCPs \u{00B7} \(selectedCount)" : "MCPs" }
 }
 private func mcpLaunchMenu(
   _ state: McpLaunchServices, actions: McpLaunchActions, in context: NativeViewContext
@@ -516,8 +510,8 @@ private func mcpLaunchMenu(
           .init(
             title: "\(service.title) · \(service.status)",
             symbol: service.isSelected ? "checkmark" : nil,
-            identifier: "new-session-mcp-\(service.id)",
-            help: service.description ?? service.title, enabled: service.canToggle
+            identifier: "new-session-mcp-\(service.id)", help: service.description ?? service.title,
+            enabled: service.canToggle
           ) { actions.toggle(service.id, !service.isSelected) })
       }
       if let signIn = actions.signIn, state.services.contains(where: \.needsAccount) {
@@ -628,8 +622,6 @@ private final class HostFolderBrowser: NativeSlot {
     }
     refreshActions()
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
   private func pathHeader() -> NativeView {
     let header = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
     enclosingFolder.invoke = { [weak self] in
@@ -657,8 +649,8 @@ private final class HostFolderBrowser: NativeSlot {
   private func refreshActions() {
     current.setContent(chosenPath ?? "")
     (choose.isEnabled, enclosingFolder.isEnabled, openPath.isEnabled) = (
-      chosenPath != nil && pending == nil && error == nil,
-      listing?.parent != nil && pending == nil, typedPath.hasPrefix("/") && pending == nil
+      chosenPath != nil && pending == nil && error == nil, listing?.parent != nil && pending == nil,
+      typedPath.hasPrefix("/") && pending == nil
     )
   }
   private func openTypedPath() {
@@ -694,8 +686,8 @@ private final class HostFolderBrowser: NativeSlot {
       case .failure(let failure):
         error = failure.message
         list.content = contentCaption(
-          "Cannot Read Folder\n\(failure.message)", symbol: "exclamationmark.triangle",
-          in: context, color: Theme.failure.resolve(in: context))
+          "Cannot Read Folder\n\(failure.message)", symbol: "exclamationmark.triangle", in: context,
+          color: Theme.failure.resolve(in: context))
       }
       refreshActions()
     }
@@ -731,8 +723,6 @@ private final class HostFolderListView: NativeLayoutView {
     list.apply(rows: folders.map(\.path), forceReload: true)
     list.scrollToTop()
   }
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 }
 private final class FolderRowView: NativeLayoutView {
   private let row = NativeStack(

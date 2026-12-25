@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
 
-use super::json::{as_object, opt_bool};
+use super::json::Obj;
 use super::requests::{
-    acknowledgement, error_code, refused_write, rejection_message, uncertain_ack,
+    acknowledgement, error_code, refused_write, rejected, rejection_message, uncertain,
+    uncertain_ack,
 };
 use super::{ClientCore, SessionError, lock};
 use crate::creation::CreationHost;
@@ -30,8 +31,6 @@ pub(super) enum SandboxUse<'a> {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Recheck the owner and the exact managed host before a local runtime operation.
-    /// # Errors
-    /// The account changed, or reading the session or host failed.
     pub async fn sandbox_runtime_host(
         &self,
         session_id: &str,
@@ -59,9 +58,7 @@ impl<T: HttpTransport> ClientCore<T> {
         if !lock(&self.state).routes_by_host() {
             return Ok(None);
         }
-        let result = self.browser_session(session_id).await;
-        self.dispatch();
-        let session = result?;
+        let session = dispatch!(self, self.browser_session(session_id).await)?;
         if !self.is_current_epoch(epoch) {
             return Err(SessionError::NotConnected);
         }
@@ -102,8 +99,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 
     /// Asks the server for `operation` on `session_id` with one event: `retry_session` wakes the sandbox (or relaunches it) and starts its agent, `stop_session` ends the agent's process.
-    /// # Errors
-    /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::ReadOnly`] from the cached row or the server's `403`; [`SessionError::SessionNotFound`] for its `404`; [`SessionError::Rejected`] with the server's reason when it refused, also for a `503` that carries one (the runner could not be brought back or reached); the write errors; and [`SessionError::DeliveryUncertain`] for any other `503` or an unreadable answer.
     pub async fn sandbox_operation(
         &self,
         session_id: &str,
@@ -127,23 +122,20 @@ impl<T: HttpTransport> ClientCore<T> {
             lock(&self.state).request_rehydration(session_id);
             if response.status == 503 {
                 return Err(if error_code(&response.body).is_some() {
-                    SessionError::Rejected {
-                        status: 503,
-                        message: rejection_message(&response.body, 503),
-                    }
+                    rejected(503, rejection_message(&response.body, 503))
                 } else {
-                    SessionError::DeliveryUncertain {
-                        detail: format!("{path} answered HTTP 503"),
-                    }
+                    uncertain(format!("{path} answered HTTP 503"))
                 });
             }
             if operation == SandboxOperation::Stop {
                 return Ok(SandboxOperationOutcome::Stopped);
             }
             let value = acknowledgement(&path, &response)?;
-            let recovered = as_object(&value, "acknowledgement")
-                .and_then(|object| opt_bool(object, "recovered"))
-                .and_then(|recovered| recovered.ok_or_else(|| "`recovered` is missing".to_owned()))
+            let recovered = Obj::of(&value, "acknowledgement")
+                .and_then(|obj| {
+                    obj.opt_bool("recovered")?
+                        .ok_or_else(|| "`recovered` is missing".to_owned())
+                })
                 .map_err(uncertain_ack(&path))?;
             Ok(if recovered {
                 SandboxOperationOutcome::Started

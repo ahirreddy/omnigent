@@ -11,14 +11,12 @@ import OmnigentWorkspaceUI
   import UIKit
   typealias MobileBoundedCodeBlock = NativeCodeBlock
 #endif
-
 nonisolated enum CodeLanguageName {
   static func label(for language: String?) -> String {
     guard let name = CodeHighlighting.fenceName(language) else { return "Code" }
     return known[name]
       ?? language?.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? name
   }
-
   private static let known = [
     "bash": "Bash", "c": "C", "c#": "C#", "c++": "C++", "console": "Console", "cpp": "C++",
     "cs": "C#", "csharp": "C#", "css": "CSS", "diff": "Diff", "dockerfile": "Dockerfile",
@@ -31,32 +29,26 @@ nonisolated enum CodeLanguageName {
     "yaml": "YAML", "yml": "YAML", "zsh": "Zsh",
   ]
 }
-
 nonisolated enum CodeToken: Hashable, Sendable {
   case syntax(SyntaxToken)
   case inserted, deleted, header
 }
-
 nonisolated struct CodeSpan: Hashable, Sendable {
   var token: CodeToken
   var range: Range<Int>
 }
-
 nonisolated enum CodeHighlighting {
   static func exceedsLineCap(_ code: String, maxLines: Int) -> Bool {
     let limit = max(1, maxLines)
     return code.utf8.lazy.filter { $0 == 10 }.prefix(limit).count == limit
   }
-
   static func fenceName(_ language: String?) -> String? {
     language?.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() }
   }
-
   static func supports(_ language: String?) -> Bool {
     guard let name = fenceName(language) else { return false }
     return name == "diff" || name == "patch" || SyntaxLanguage(fenceName: name) != nil
   }
-
   static func spans(_ code: String, language: String?) -> [CodeSpan] {
     guard let name = fenceName(language) else { return [] }
     if name == "diff" || name == "patch" { return diffSpans(code) }
@@ -65,7 +57,6 @@ nonisolated enum CodeHighlighting {
       CodeSpan(token: .syntax($0.token), range: $0.range)
     }
   }
-
   private static func diffSpans(_ code: String) -> [CodeSpan] {
     var spans: [CodeSpan] = []
     var offset = 0
@@ -77,16 +68,16 @@ nonisolated enum CodeHighlighting {
         { .header } else if line.hasPrefix("+") { .inserted } else if line.hasPrefix("-") {
           .deleted
         } else { nil }
-      if let token, length > 0 { spans.append(.init(token: token, range: offset..<offset + length)) }
+      if let token, length > 0 {
+        spans.append(.init(token: token, range: offset..<offset + length))
+      }
       offset += length + 1
     }
     return spans
   }
-
   @MainActor static func attributed(_ code: String, spans: [CodeSpan], scheme: InterfaceScheme)
     -> AttributedString
   { attributed(code, spans: spans) { color($0, scheme: scheme) } }
-
   static func attributed(
     _ code: String, spans: [CodeSpan], color: (CodeToken) -> NativeColor
   ) -> AttributedString {
@@ -111,8 +102,7 @@ nonisolated enum CodeHighlighting {
     result.append(AttributedString(code[position...]))
     return result
   }
-
-  @MainActor private static func color(_ token: CodeToken, scheme: InterfaceScheme) -> NativeColor {
+  @MainActor static func color(_ token: CodeToken, scheme: InterfaceScheme) -> NativeColor {
     let dark = scheme == .dark
     return switch token {
     case .syntax(let syntax): WorkspaceTheme.tokenColor(syntax, scheme)
@@ -122,7 +112,6 @@ nonisolated enum CodeHighlighting {
     }
   }
 }
-
 @MainActor
 final class CodeHighlightCache {
   static let shared = CodeHighlightCache(limit: 256)
@@ -133,7 +122,6 @@ final class CodeHighlightCache {
   }
   private var entries: BoundedCache<Key, AttributedString>
   init(limit: Int) { entries = BoundedCache(limit: limit) }
-
   func attributed(_ code: String, language: String?, scheme: InterfaceScheme) -> AttributedString? {
     CodeHighlighting.supports(language)
       ? entries.value(for: Key(code: code, language: language, dark: scheme == .dark)) {
@@ -142,7 +130,6 @@ final class CodeHighlightCache {
       } : nil
   }
 }
-
 extension MessageTextPalette {
   func updateCodeStorage(
     _ storage: NSTextStorage, code: String, keepsPrefix: Bool, language: String?,
@@ -167,7 +154,6 @@ extension MessageTextPalette {
     storage.setAttributedString(formatted)
   }
 }
-
 struct NativeCodeBlock: NativeControlConfiguration {
   let code: String
   let language: String?
@@ -175,11 +161,9 @@ struct NativeCodeBlock: NativeControlConfiguration {
   @NativeValue var wraps: Bool
   let isOpen: Bool
   let codeFont: MessageCodeFont
-
   typealias Coordinator = Void
   typealias Control = Panel
   func makeControl(context: Context) -> Panel { Panel() }
-
   func refresh(_ view: Panel, context: Context) {
     #if os(iOS)
       view.semanticContentAttribute =
@@ -189,7 +173,6 @@ struct NativeCodeBlock: NativeControlConfiguration {
       self, style: MessageTextStyle(environment: context.environment, code: codeFont),
       isEnabled: context.environment.isEnabled, direction: context.environment.layoutDirection)
   }
-
   func measure(_ proposal: ControlSizeLimit, control view: Panel, context: Context) -> CGSize? {
     if let width = proposal.width, width.isFinite {
       return CGSize(width: width, height: view.height(for: width))
@@ -202,10 +185,9 @@ struct NativeCodeBlock: NativeControlConfiguration {
       return nil
     #endif
   }
-
   final class Panel: NativeView {
     private static let inset = Theme.Spacing.large
-    private static let headerHeight = MessageTextBuilder.codeHeaderHeight
+    private static let headerHeight = MessageTextMetrics.codeHeaderHeight
     private var palette: MessageTextPalette?
     private var code: String?
     private var language: String?
@@ -214,7 +196,6 @@ struct NativeCodeBlock: NativeControlConfiguration {
     private var maxHeight: CGFloat?
     private var fillsViewport = false
     private var header: MessageCodeHeaderView?
-
     #if os(macOS)
       let scroll = InnerScrollView()
       let textView: NSTextView
@@ -225,11 +206,13 @@ struct NativeCodeBlock: NativeControlConfiguration {
       private var measuredWidth: CGFloat?
       private var naturalWidth: CGFloat?
       override var isFlipped: Bool { true }
-
       override init(frame: CGRect) {
         storage.addLayoutManager(engine)
         engine.addTextContainer(container)
-        (container.lineFragmentPadding, container.widthTracksTextView, container.heightTracksTextView) =
+        (
+          container.lineFragmentPadding, container.widthTracksTextView,
+          container.heightTracksTextView
+        ) =
           (0, false, false)
         textView = NSTextView(frame: .zero, textContainer: container)
         super.init(frame: frame)
@@ -254,7 +237,6 @@ struct NativeCodeBlock: NativeControlConfiguration {
       private var unwrappedWidth: CGFloat?
       private var measurement: CGSize?
       private var changeWrap: (Bool) -> Void = { _ in }
-
       override init(frame: CGRect) {
         super.init(frame: frame)
         (
@@ -275,10 +257,8 @@ struct NativeCodeBlock: NativeControlConfiguration {
         (accessibilityContainerType, clipsToBounds) = (.semanticGroup, true)
       }
     #endif
-
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
-
     func show(
       _ block: NativeCodeBlock, style: MessageTextStyle,
       isEnabled: Bool = true, direction: InterfaceDirection = .leftToRight
@@ -312,10 +292,12 @@ struct NativeCodeBlock: NativeControlConfiguration {
               unwrap: {})
             addSubview(buttons)
             header = buttons
-            accessibilityElements = ([
-              buttons.languageLabel, buttons.wrapButton, buttons.downloadButton, buttons.copyButton,
-              text,
-            ] as [Any?]).compactMap { $0 }
+            accessibilityElements =
+              ([
+                buttons.languageLabel, buttons.wrapButton, buttons.downloadButton,
+                buttons.copyButton,
+                text,
+              ] as [Any?]).compactMap { $0 }
           }
         #endif
       }
@@ -357,7 +339,10 @@ struct NativeCodeBlock: NativeControlConfiguration {
       #if os(macOS)
         if let header {
           header.rightToLeft = direction == .rightToLeft
-          (header.wrapButton.isEnabled, header.downloadButton.isEnabled, header.copyButton.isEnabled) =
+          (
+            header.wrapButton.isEnabled, header.downloadButton.isEnabled,
+            header.copyButton.isEnabled
+          ) =
             (isEnabled, isEnabled, isEnabled)
         }
         if wraps != block.wraps || maxHeight != limit {
@@ -390,14 +375,12 @@ struct NativeCodeBlock: NativeControlConfiguration {
         }
       #endif
     }
-
     #if os(macOS)
       override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         palette?.border.setFill()
         NSRect(x: 0, y: Self.headerHeight, width: bounds.width, height: 1).fill()
       }
-
       private func documentSize(wrappingAt width: CGFloat?) -> CGSize {
         let lineWidth = width.map { max(1, $0 - 2 * Self.inset) } ?? .greatestFiniteMagnitude
         if measuredWidth == lineWidth, let measuredSize { return measuredSize }
@@ -418,7 +401,6 @@ struct NativeCodeBlock: NativeControlConfiguration {
         (measuredWidth, measuredSize) = (lineWidth, size)
         return size
       }
-
       var preferredWidth: CGFloat {
         let headerWidth = header?.preferredWidth ?? 0
         guard wraps else { return headerWidth }
@@ -426,7 +408,6 @@ struct NativeCodeBlock: NativeControlConfiguration {
         naturalWidth = width
         return max(headerWidth, width)
       }
-
       func height(for width: CGFloat) -> CGFloat {
         if fillsViewport, let maxHeight { return Self.headerHeight + 1 + maxHeight }
         let size = documentSize(wrappingAt: wraps ? width : nil)
@@ -440,12 +421,12 @@ struct NativeCodeBlock: NativeControlConfiguration {
         return Self.headerHeight + 1
           + min(maxHeight ?? .greatestFiniteMagnitude, size.height + horizontalBar)
       }
-
       override func layout() {
         super.layout()
         header?.frame = CGRect(x: 0, y: 0, width: bounds.width, height: Self.headerHeight)
         let top = Self.headerHeight + 1
-        let viewport = CGRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
+        let viewport = CGRect(
+          x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top))
         if scroll.frame != viewport { scroll.frame = viewport }
         let width = scroll.contentSize.width
         guard width > 0 else { return }
@@ -462,7 +443,6 @@ struct NativeCodeBlock: NativeControlConfiguration {
         unwrappedWidth = natural
         return max(width, natural)
       }
-
       func height(for width: CGFloat) -> CGFloat {
         if let measurement, measurement.width == width { return measurement.height }
         let cap = maxHeight ?? .greatestFiniteMagnitude
@@ -479,7 +459,6 @@ struct NativeCodeBlock: NativeControlConfiguration {
         measurement = CGSize(width: width, height: height)
         return height
       }
-
       override func layoutSubviews() {
         super.layoutSubviews()
         let width = bounds.width
@@ -496,11 +475,9 @@ struct NativeCodeBlock: NativeControlConfiguration {
     #endif
   }
 }
-
 #if os(iOS)
   final class TouchCodeWrapButton: UIButton {
     private var setWrapped: (Bool) -> Void = { _ in }
-
     override init(frame: CGRect) {
       super.init(frame: frame)
       configureAccessibility(id: "markdown.code.wrap", label: "Wrap code lines")
@@ -508,14 +485,11 @@ struct NativeCodeBlock: NativeControlConfiguration {
         UIAction { [weak self] _ in if let self { setWrapped(!isSelected) } },
         for: .primaryActionTriggered)
     }
-
     required init?(coder: NSCoder) { nil }
-
     func show(
       wrapped: Bool, symbol: UIImage.SymbolConfiguration, setWrapped: @escaping (Bool) -> Void
     ) {
-      self.setWrapped = setWrapped
-      isSelected = wrapped
+      (self.setWrapped, isSelected) = (setWrapped, wrapped)
       configureAccessibility(value: wrapped ? "On" : "Off", selected: wrapped)
       setImage(UIImage(systemName: "text.word.spacing", withConfiguration: symbol), for: .normal)
     }

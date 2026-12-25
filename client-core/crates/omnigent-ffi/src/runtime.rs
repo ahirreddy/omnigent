@@ -1,10 +1,12 @@
+//! Host clock/scheduler adapter, WebSocket driver I/O, and shared attach-driver runtime.
+
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 
 use futures::StreamExt;
-use futures::channel::mpsc::{self, UnboundedSender};
+use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use futures::future::{AbortHandle, Abortable};
 use omnigent_core as core;
 use omnigent_core::demo::DemoTransport;
@@ -20,7 +22,6 @@ pub(crate) struct Host {
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) scheduler: Arc<dyn Scheduler>,
 }
-
 debug_name!(Host);
 
 impl Host {
@@ -29,17 +30,18 @@ impl Host {
     }
 
     pub(crate) fn after(&self, delay_ms: u64, fire: impl FnOnce() + Send + 'static) -> AbortHandle {
-        let (handle, registration) = AbortHandle::new_pair();
+        let (handle, reg) = AbortHandle::new_pair();
         let scheduler = Arc::clone(&self.scheduler);
         self.spawn(async move {
-            let timer = Abortable::new(
+            Abortable::new(
                 async move {
                     scheduler.sleep(delay_ms).await;
                     fire();
                 },
-                registration,
-            );
-            timer.await.unwrap_or(());
+                reg,
+            )
+            .await
+            .unwrap_or(());
         });
         handle
     }
@@ -57,7 +59,6 @@ impl Host {
     pub(crate) fn now_ms(&self) -> u64 {
         self.clock.monotonic_ms()
     }
-
     pub(crate) fn unix_ms(&self) -> u64 {
         self.clock.unix_time_ms()
     }
@@ -76,14 +77,16 @@ impl Host {
     > {
         let sink_tx = tx.clone();
         let handle = open(MessageSink::new(move |ev| post(&sink_tx, on_event(ev))))?;
-        let err_tx = tx.clone();
-        let (outbox, mut queued) = mpsc::unbounded::<SocketMessage>();
-        let writer = Arc::clone(&handle);
+        let (err_tx, (outbox, mut queued), writer) = (
+            tx.clone(),
+            mpsc::unbounded::<SocketMessage>(),
+            Arc::clone(&handle),
+        );
         self.spawn(async move {
             while let Some(msg) = queued.next().await {
                 let sent = match msg {
-                    SocketMessage::Text(text) => writer.send_text(text).await,
-                    SocketMessage::Binary(bytes) => writer.send_binary(bytes).await,
+                    SocketMessage::Text(t) => writer.send_text(t).await,
+                    SocketMessage::Binary(b) => writer.send_binary(b).await,
                 };
                 if let Err(error) = sent {
                     post(&err_tx, on_send_err(error));
@@ -98,6 +101,40 @@ impl Host {
 pub(crate) enum AttachMsg<I> {
     Input(I),
     Shutdown,
+}
+
+pub(crate) async fn run_attach<S, I>(
+    mut rx: UnboundedReceiver<AttachMsg<I>>,
+    mut state: S,
+    stop: impl FnOnce() -> I,
+    mut handle: impl FnMut(&mut S, I),
+    mut on_shutdown: impl FnMut(&mut S),
+) {
+    while let Some(msg) = rx.next().await {
+        match msg {
+            AttachMsg::Input(input) => handle(&mut state, input),
+            AttachMsg::Shutdown => {
+                handle(&mut state, stop());
+                on_shutdown(&mut state);
+                return;
+            }
+        }
+    }
+}
+
+macro_rules! attach_driver {
+    ($Name:ident, $Msg:ty) => {
+        #[derive(uniffi::Object)]
+        pub struct $Name {
+            tx: futures::channel::mpsc::UnboundedSender<$Msg>,
+        }
+        $crate::macros::debug_name!($Name);
+        impl Drop for $Name {
+            fn drop(&mut self) {
+                $crate::runtime::post(&self.tx, $crate::runtime::AttachMsg::Shutdown);
+            }
+        }
+    };
 }
 
 macro_rules! socket_callbacks {
@@ -126,7 +163,6 @@ macro_rules! socket_callbacks {
         )
     }};
 }
-pub(crate) use socket_callbacks;
 
 pub(crate) struct SocketIo {
     pub(crate) host: Host,
@@ -142,23 +178,19 @@ impl SocketIo {
             timers: HashMap::new(),
         }
     }
-
     pub(crate) fn send(&self, attempt: AttemptId, message: SocketMessage) {
         if let Some((_, outbox)) = self.sockets.get(&attempt) {
             post(outbox, message);
         }
     }
-
     pub(crate) fn close(&mut self, attempt: AttemptId, code: u16, reason: String) {
         if let Some((handle, _)) = self.sockets.remove(&attempt) {
             handle.close(code, reason);
         }
     }
-
     pub(crate) fn ended(&mut self, attempt: AttemptId) {
         self.sockets.remove(&attempt);
     }
-
     pub(crate) fn schedule<M: Send + 'static>(
         &mut self,
         id: u64,
@@ -169,21 +201,17 @@ impl SocketIo {
         self.timers
             .insert(id, self.host.post_after(delay_ms, tx, msg));
     }
-
     pub(crate) fn cancel_timer(&mut self, id: u64) {
-        if let Some(timer) = self.timers.remove(&id) {
-            timer.abort();
+        if let Some(t) = self.timers.remove(&id) {
+            t.abort();
         }
     }
-
     pub(crate) fn fired(&mut self, id: u64) {
         self.timers.remove(&id);
     }
-
     pub(crate) fn clear_timers(&mut self) {
         abort_map(&mut self.timers);
     }
-
     pub(crate) fn open<M: Send + 'static>(
         &mut self,
         attempt: AttemptId,
@@ -201,21 +229,19 @@ impl SocketIo {
 }
 
 pub(crate) fn abort_opt(slot: &mut Option<AbortHandle>) {
-    if let Some(timer) = slot.take() {
-        timer.abort();
+    if let Some(t) = slot.take() {
+        t.abort();
     }
 }
-
 pub(crate) fn abort_map<K>(map: &mut HashMap<K, AbortHandle>) {
-    for timer in map.values() {
-        timer.abort();
+    for t in map.values() {
+        t.abort();
     }
     map.clear();
 }
-
 pub(crate) fn post<T>(sender: &UnboundedSender<T>, message: T) {
-    if let Err(error) = sender.unbounded_send(message) {
-        drop(error.into_inner());
+    if let Err(e) = sender.unbounded_send(message) {
+        drop(e.into_inner());
     }
 }
 
@@ -250,3 +276,4 @@ impl core::http::HttpTransport for CoreTransport {
 }
 
 pub(crate) type Sessions = core::ClientCore<CoreTransport>;
+pub(crate) use {attach_driver, socket_callbacks};

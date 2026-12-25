@@ -1,11 +1,9 @@
 public import CoreGraphics
-
 #if os(macOS)
   public import AppKit
 #else
   public import UIKit
 #endif
-
 /// Directional margins used by shared layout containers.
 public struct ContentInsets: Equatable, Sendable {
   /// Top inset in points.
@@ -39,50 +37,37 @@ public struct ContentInsets: Equatable, Sendable {
       width: max(0, bounds.width - horizontal), height: max(0, bounds.height - vertical))
   }
 }
-
 /// Clamps proposed layout dimensions to at least a minimum size.
 public enum MinimumSizeLayout {
   /// Resolves `proposal` against `minimum`, never returning smaller than `minimum`.
   public static func size(for proposal: ControlSizeLimit, minimum: CGSize) -> CGSize {
-    CGSize(
-      width: max(minimum.width, proposal.width ?? minimum.width),
-      height: max(minimum.height, proposal.height ?? minimum.height))
+    CGSize(width: max(minimum.width, proposal.width ?? minimum.width), height: max(minimum.height, proposal.height ?? minimum.height))
   }
 }
-
 extension NativeView {
   /// Measures the view within optional width and height limits without Auto Layout.
   public func contentSizeThatFits(width: CGFloat? = nil, height: CGFloat? = nil) -> CGSize {
-    let width = width.flatMap { $0.isFinite ? max(0, $0) : nil }
-    let height = height.flatMap { $0.isFinite ? max(0, $0) : nil }
+    let (width, height) = (width.flatMap { $0.isFinite ? max(0, $0) : nil }, height.flatMap { $0.isFinite ? max(0, $0) : nil })
     let size: CGSize
     if let control = self as? any NativeMeasuring {
       size = control.preferredSize(in: .init(width: width, height: height))
     } else {
       #if os(macOS)
         if let label = self as? NSTextField, let width, let cell = label.cell, cell.wraps {
-          size = cell.cellSize(
-            forBounds: CGRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude))
+          size = cell.cellSize(forBounds: CGRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude))
         } else if let label = self as? NSTextField, !label.isEditable, let cell = label.cell {
           let intrinsic = label.intrinsicContentSize
           size = CGSize(width: max(intrinsic.width, cell.cellSize.width), height: intrinsic.height)
-        } else {
-          size = intrinsicContentSize
-        }
+        } else { size = intrinsicContentSize }
       #else
-        if let label = self as? UILabel {
-          size = label.sizeThatFits(
-            CGSize(width: width ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
-        } else {
-          size = intrinsicContentSize
-        }
+        size =
+          (self as? UILabel)?.sizeThatFits(CGSize(width: width ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
+          ?? intrinsicContentSize
       #endif
     }
     let measuredWidth = size.width.isFinite && size.width >= 0 ? ceil(size.width) : width ?? 0
     let measuredHeight = size.height.isFinite && size.height >= 0 ? ceil(size.height) : height ?? 0
-    return CGSize(
-      width: min(measuredWidth, width ?? measuredWidth),
-      height: min(measuredHeight, height ?? measuredHeight))
+    return CGSize(width: min(measuredWidth, width ?? measuredWidth), height: min(measuredHeight, height ?? measuredHeight))
   }
   /// Sets `frame` only when `rect` differs from the current frame.
   public func place(in rect: CGRect) { if frame != rect { frame = rect } }
@@ -92,11 +77,7 @@ extension NativeView {
   }
   /// Attaches `child` when `visible` is true and detaches it otherwise.
   public func display(_ child: NativeView, when visible: Bool) {
-    if visible {
-      if child.parentView !== self { addSubview(child) }
-    } else {
-      child.removeFromSuperview()
-    }
+    if visible { if child.parentView !== self { addSubview(child) } } else { child.removeFromSuperview() }
   }
   /// Embeds `controller` under the nearest ancestor controller and attaches its view.
   public func attachChildController(_ controller: NativeViewController) {
@@ -117,48 +98,38 @@ extension NativeView {
     controller.view.removeFromSuperview()
     controller.removeFromParent()
   }
-  /// Whether this view's effective layout direction is right-to-left.
-  public var isLayoutRightToLeft: Bool {
-    #if os(macOS)
-      userInterfaceLayoutDirection == .rightToLeft
-    #else
-      effectiveUserInterfaceLayoutDirection == .rightToLeft
-    #endif
-  }
-  /// Schedules a layout pass without invalidating measurement.
-  public func requestLayout() {
-    #if os(macOS)
-      needsLayout = true
-    #else
-      setNeedsLayout()
-    #endif
-  }
-  /// Sets the accessibility identifier across platforms and macOS button cells.
-  public func identify(_ identifier: String?) {
-    #if os(macOS)
+  #if os(macOS)
+    /// Whether this view's effective layout direction is right-to-left.
+    public var isLayoutRightToLeft: Bool { userInterfaceLayoutDirection == .rightToLeft }
+    /// Schedules a layout pass without invalidating measurement.
+    public func requestLayout() { needsLayout = true }
+    /// Sets the accessibility identifier across platforms and macOS button cells.
+    public func identify(_ identifier: String?) {
       setAccessibilityIdentifier(identifier)
       (self as? NSButton)?.cell?.setAccessibilityIdentifier(identifier)
-    #else
-      accessibilityIdentifier = identifier
-    #endif
-  }
-  /// Sets both accessibility identifier and spoken accessibility label.
-  public func identify(_ id: String?, label: String) {
-    identify(id)
-    #if os(macOS)
+    }
+    /// Sets both accessibility identifier and spoken accessibility label.
+    public func identify(_ id: String?, label: String) {
+      identify(id)
       setAccessibilityLabel(label)
       (self as? NSControl)?.cell?.setAccessibilityLabel(label)
-    #else
+    }
+  #else
+    /// Whether this view's effective layout direction is right-to-left.
+    public var isLayoutRightToLeft: Bool { effectiveUserInterfaceLayoutDirection == .rightToLeft }
+    /// Schedules a layout pass without invalidating measurement.
+    public func requestLayout() { setNeedsLayout() }
+    /// Sets the accessibility identifier across platforms and macOS button cells.
+    public func identify(_ identifier: String?) { accessibilityIdentifier = identifier }
+    /// Sets both accessibility identifier and spoken accessibility label.
+    public func identify(_ id: String?, label: String) {
+      identify(id)
       accessibilityLabel = label
-    #endif
-  }
+    }
+  #endif
 }
-
 /// Hit-testing behavior for ``NativeLayoutView`` containers and overlays.
-public nonisolated enum NativeHitTestBehavior: Equatable, Sendable {
-  case normal, passThroughBackground, ignoreAll
-}
-
+public nonisolated enum NativeHitTestBehavior: Equatable, Sendable { case normal, passThroughBackground, ignoreAll }
 /// Top-left coordinate layout base view for native panes, rows, and overlays.
 @MainActor open class NativeLayoutView: NativeView, NativeMeasuring {
   /// Invoked when ``invalidateMeasurement()`` is called.
@@ -190,14 +161,12 @@ public nonisolated enum NativeHitTestBehavior: Equatable, Sendable {
       guard !observesAppearanceTraits else { return }
       observesAppearanceTraits = true
       registerForTraitChanges([
-        UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self,
-        UITraitAccessibilityContrast.self,
+        UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self, UITraitAccessibilityContrast.self,
       ]) { (view: NativeLayoutView, _: UITraitCollection) in view.appearanceHandler?() }
     #endif
   }
   /// Layout views are created programmatically.
-  @available(*, unavailable)
-  public required init?(coder: NSCoder) { nil }
+  @available(*, unavailable) public required init?(coder: NSCoder) { nil }
   /// Returns the preferred size fitting within `limit`.
   open func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     CGSize(width: limit.width ?? 0, height: limit.height ?? 0)
@@ -206,16 +175,10 @@ public nonisolated enum NativeHitTestBehavior: Equatable, Sendable {
   public func invalidateMeasurement() {
     invalidateIntrinsicContentSize()
     requestLayout()
-    if let sizeDidChange {
-      sizeDidChange()
-    } else {
-      (parentView as? NativeLayoutView)?.invalidateMeasurement()
-    }
+    if let sizeDidChange { sizeDidChange() } else { (parentView as? NativeLayoutView)?.invalidateMeasurement() }
   }
   /// Lays out visible subviews within `rect`.
-  open func arrange(in rect: CGRect) {
-    for child in subviews where !child.isHidden { child.place(in: rect) }
-  }
+  open func arrange(in rect: CGRect) { for child in subviews where !child.isHidden { child.place(in: rect) } }
   open override var intrinsicContentSize: CGSize {
     preferredSize(in: .init(width: bounds.width > 0 ? bounds.width : nil))
   }
@@ -258,7 +221,6 @@ public nonisolated enum NativeHitTestBehavior: Equatable, Sendable {
     }
   #endif
 }
-
 /// Replaceable single-child container for conditional view regions.
 @MainActor open class NativeSlot: NativeLayoutView {
   private var child: NativeView?
@@ -284,7 +246,6 @@ public nonisolated enum NativeHitTestBehavior: Equatable, Sendable {
     return content.contentSizeThatFits(width: limit.width, height: limit.height)
   }
 }
-
 /// Layout surface tracking observable model reads, appearance traits, and RTL placement.
 @MainActor open class NativeObservedSurface: NativeLayoutView {
   private var render: (@MainActor () -> Void)?
@@ -313,12 +274,9 @@ public nonisolated enum NativeHitTestBehavior: Equatable, Sendable {
     context = supplied ?? NativeViewContext(view: self)
     if supplied != nil {
       #if os(macOS)
-        if userInterfaceLayoutDirection != context.layoutDirection {
-          userInterfaceLayoutDirection = context.layoutDirection
-        }
+        if userInterfaceLayoutDirection != context.layoutDirection { userInterfaceLayoutDirection = context.layoutDirection }
       #else
-        let direction: UISemanticContentAttribute =
-          context.isRightToLeft ? .forceRightToLeft : .forceLeftToRight
+        let direction: UISemanticContentAttribute = context.isRightToLeft ? .forceRightToLeft : .forceLeftToRight
         if semanticContentAttribute != direction { semanticContentAttribute = direction }
       #endif
     }
@@ -336,12 +294,8 @@ public nonisolated enum NativeHitTestBehavior: Equatable, Sendable {
     requestLayout()
   }
   /// Places `child` from the leading edge, mirroring in RTL layouts.
-  public func position(
-    _ child: NativeView, leading: CGFloat, top: CGFloat, width: CGFloat, height: CGFloat
-  ) {
-    child.place(
-      x: isRightToLeft ? bounds.width - leading - width : leading, y: top,
-      width: width, height: height)
+  public func position(_ child: NativeView, leading: CGFloat, top: CGFloat, width: CGFloat, height: CGFloat) {
+    child.place(x: isRightToLeft ? bounds.width - leading - width : leading, y: top, width: width, height: height)
   }
   /// Called whenever resolved appearance or traits refresh.
   open func appearanceDidChange() {}

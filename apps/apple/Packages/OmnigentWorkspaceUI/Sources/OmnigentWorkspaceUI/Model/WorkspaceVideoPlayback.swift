@@ -5,12 +5,7 @@ import UniformTypeIdentifiers
 import os
 
 @Observable final class WorkspaceVideoPlayback {
-  enum Phase: Equatable {
-    case idle
-    case loading
-    case ready
-    case failed
-  }
+  enum Phase: Equatable { case idle, loading, ready, failed }
   private(set) var phase = Phase.idle
   private(set) var player: AVPlayer?
   private(set) var time = 0.0
@@ -19,34 +14,29 @@ import os
   @ObservationIgnored private var status: NSKeyValueObservation?
   @ObservationIgnored private var clock: Any?
   @ObservationIgnored private var pendingSeek: Double?
+  private static func cmTime(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 600) }
   func play(_ read: @escaping WorkspaceVideoLoader.Read) {
+    startIfIdle {
+      let (loader, asset) = (WorkspaceVideoLoader(read: read), AVURLAsset(url: WorkspaceVideoLoader.assetURL()))
+      asset.resourceLoader.setDelegate(loader, queue: loader.queue)
+      self.loader = loader
+      return AVPlayerItem(asset: asset)
+    }
+  }
+  func play(url: URL) { startIfIdle { AVPlayerItem(url: url) } }
+  private func startIfIdle(_ makeItem: () -> AVPlayerItem) {
     guard phase == .idle else { return }
     phase = .loading
-    let loader = WorkspaceVideoLoader(read: read)
-    let asset = AVURLAsset(url: WorkspaceVideoLoader.assetURL())
-    asset.resourceLoader.setDelegate(loader, queue: loader.queue)
-    self.loader = loader
-    start(AVPlayerItem(asset: asset))
-  }
-  func play(url: URL) {
-    guard phase == .idle else { return }
-    phase = .loading
-    start(AVPlayerItem(url: url))
-  }
-  private func start(_ item: AVPlayerItem) {
+    let item = makeItem()
     let (player, identity) = (AVPlayer(playerItem: item), ObjectIdentifier(item))
     status = item.observe(\.status, options: [.initial, .new]) { @Sendable [weak self] item, _ in
-      let (ready, failed, length) = (
-        item.status == .readyToPlay, item.status == .failed, item.duration.seconds)
+      let (ready, failed, length) = (item.status == .readyToPlay, item.status == .failed, item.duration.seconds)
       Task { @MainActor [weak self] in
-        guard let self, let current = player.currentItem, ObjectIdentifier(current) == identity
-        else { return }
+        guard let self, let current = player.currentItem, ObjectIdentifier(current) == identity else { return }
         statusChanged(ready: ready, failed: failed, length: length)
       }
     }
-    clock = player.addPeriodicTimeObserver(
-      forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main
-    ) { [weak self] time in
+    clock = player.addPeriodicTimeObserver(forInterval: Self.cmTime(0.25), queue: .main) { [weak self] time in
       let seconds = time.seconds
       MainActor.assumeIsolated { self?.time = seconds }
     }
@@ -59,15 +49,14 @@ import os
       play(read)
       return
     }
-    player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
+    player.seek(to: Self.cmTime(seconds))
   }
   func stop() {
     player?.pause()
     if let clock { player?.removeTimeObserver(clock) }
     status?.invalidate()
     loader?.cancelAll()
-    (clock, status, loader, player, pendingSeek, duration, phase, time) = (
-      nil, nil, nil, nil, nil, nil, .idle, 0)
+    (clock, status, loader, player, pendingSeek, duration, phase, time) = (nil, nil, nil, nil, nil, nil, .idle, 0)
   }
   private func statusChanged(ready: Bool, failed: Bool, length: Double) {
     if failed {
@@ -80,38 +69,19 @@ import os
     phase = .ready
     if length.isFinite { duration = length }
     if let pendingSeek {
-      let target = duration.map { min(pendingSeek, $0) } ?? pendingSeek
-      player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+      player.seek(to: Self.cmTime(duration.map { min(pendingSeek, $0) } ?? pendingSeek))
       self.pendingSeek = nil
     }
     player.play()
   }
 }
 nonisolated final class WorkspaceVideoLoader: NSObject, AVAssetResourceLoaderDelegate, Sendable {
-  typealias Read =
-    @MainActor @Sendable (UInt64, UInt64) async throws(WorkspaceFailure) -> WorkspaceVideoChunk
-  enum Failure: Error, Equatable {
-    case unsupportedType
-    case unknownLength
-    case misplacedBytes
-  }
+  typealias Read = @MainActor @Sendable (UInt64, UInt64) async throws(WorkspaceFailure) -> WorkspaceVideoChunk
+  enum Failure: Error, Equatable { case unsupportedType, unknownLength, misplacedBytes }
   struct Plan {
     let start: UInt64
     let end: UInt64?
-    init(start: UInt64, end: UInt64?) { (self.start, self.end) = (start, end) }
-    init(_ request: AVAssetResourceLoadingRequest) {
-      guard let data = request.dataRequest else {
-        self.init(start: 0, end: 1)
-        return
-      }
-      let start = UInt64(clamping: data.requestedOffset)
-      self.init(start: start, end: data.requestsAllDataToEndOfResource
-          ? nil : start + UInt64(clamping: data.requestedLength))
-    }
-    func length(from offset: UInt64) -> UInt64 {
-      guard let end else { return WorkspaceVideoLoader.chunkLength }
-      return offset >= end ? 0 : min(WorkspaceVideoLoader.chunkLength, end - offset)
-    }
+    func length(from offset: UInt64) -> UInt64 { end.map { offset >= $0 ? 0 : min(WorkspaceVideoLoader.chunkLength, $0 - offset) } ?? WorkspaceVideoLoader.chunkLength }
   }
   static let scheme = "omnigent-workspace-video"
   static let chunkLength: UInt64 = 2 * 1024 * 1024
@@ -119,11 +89,8 @@ nonisolated final class WorkspaceVideoLoader: NSObject, AVAssetResourceLoaderDel
   private let read: Read
   private let requests = OSAllocatedUnfairLock(initialState: [ObjectIdentifier: Task<Void, Never>]())
   init(read: @escaping Read) { self.read = read }
-  static func assetURL() -> URL {
-    URL(string: "\(scheme)://video/\(UUID().uuidString)") ?? URL(filePath: "/")
-  }
-  func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
-    shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest) -> Bool {
+  static func assetURL() -> URL { URL(string: "\(scheme)://video/\(UUID().uuidString)") ?? URL(filePath: "/") }
+  func resourceLoader(_ resourceLoader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest) -> Bool {
     let (request, key, read) = (LoadingRequest(loadingRequest), ObjectIdentifier(loadingRequest), read)
     requests.withLock {
       $0[key] = Task { [self] in
@@ -133,9 +100,9 @@ nonisolated final class WorkspaceVideoLoader: NSObject, AVAssetResourceLoaderDel
     }
     return true
   }
-  func resourceLoader(
-    _ resourceLoader: AVAssetResourceLoader, didCancel loadingRequest: AVAssetResourceLoadingRequest
-  ) { requests.withLock { $0.removeValue(forKey: ObjectIdentifier(loadingRequest)) }?.cancel() }
+  func resourceLoader(_ resourceLoader: AVAssetResourceLoader, didCancel loadingRequest: AVAssetResourceLoadingRequest) {
+    requests.withLock { $0.removeValue(forKey: ObjectIdentifier(loadingRequest)) }?.cancel()
+  }
   func cancelAll() {
     let tasks = requests.withLock {
       defer { $0.removeAll() }
@@ -162,37 +129,34 @@ nonisolated final class WorkspaceVideoLoader: NSObject, AVAssetResourceLoaderDel
         if bytes.isEmpty { break }
         dataRequest.respond(with: bytes)
         offset += UInt64(bytes.count)
-        if let total = chunk.totalLength, offset >= total { break }
-        if UInt64(bytes.count) < length { break }
+        if chunk.totalLength.map({ offset >= $0 }) == true || UInt64(bytes.count) < length { break }
       }
       request.finishLoading()
-    } catch is CancellationError {
-    } catch { request.finishLoading(with: error) }
+    } catch is CancellationError {} catch { request.finishLoading(with: error) }
   }
-  static func describe(
-    _ information: AVAssetResourceLoadingContentInformationRequest, from chunk: WorkspaceVideoChunk
-  ) throws(Failure) {
+  static func describe(_ information: AVAssetResourceLoadingContentInformationRequest, from chunk: WorkspaceVideoChunk) throws(Failure) {
     let facts = try facts(of: chunk)
-    (information.contentType, information.contentLength, information.isByteRangeAccessSupported) = (
-      facts.type, facts.length, true)
+    (information.contentType, information.contentLength, information.isByteRangeAccessSupported) = (facts.type, facts.length, true)
   }
-  static func facts(of chunk: WorkspaceVideoChunk) throws(Failure) -> (type: String, length: Int64)
-  {
-    guard let type = chunk.videoType, let uniform = UTType(mimeType: type) else {
-      throw .unsupportedType
-    }
-    guard let total = chunk.totalLength, let length = Int64(exactly: total) else {
-      throw .unknownLength
-    }
+  static func facts(of chunk: WorkspaceVideoChunk) throws(Failure) -> (type: String, length: Int64) {
+    guard let type = chunk.videoType, let uniform = UTType(mimeType: type) else { throw .unsupportedType }
+    guard let total = chunk.totalLength, let length = Int64(exactly: total) else { throw .unknownLength }
     return (uniform.identifier, length)
   }
-  static func slice(_ chunk: WorkspaceVideoChunk, from offset: UInt64, length: UInt64)
-    throws(Failure) -> Data {
-    guard chunk.offset <= offset, let skip = Int(exactly: offset - chunk.offset),
-      skip <= chunk.data.count else { throw .misplacedBytes }
+  static func slice(_ chunk: WorkspaceVideoChunk, from offset: UInt64, length: UInt64) throws(Failure) -> Data {
+    guard chunk.offset <= offset, let skip = Int(exactly: offset - chunk.offset), skip <= chunk.data.count else { throw .misplacedBytes }
     let start = chunk.data.startIndex + skip
-    return chunk.data.subdata(
-      in: start..<(start + min(chunk.data.count - skip, Int(clamping: length))))
+    return chunk.data.subdata(in: start..<(start + min(chunk.data.count - skip, Int(clamping: length))))
+  }
+}
+nonisolated extension WorkspaceVideoLoader.Plan {
+  init(_ request: AVAssetResourceLoadingRequest) {
+    guard let data = request.dataRequest else {
+      self.init(start: 0, end: 1)
+      return
+    }
+    let start = UInt64(clamping: data.requestedOffset)
+    self.init(start: start, end: data.requestsAllDataToEndOfResource ? nil : start + UInt64(clamping: data.requestedLength))
   }
 }
 nonisolated private final class LoadingRequest: @unchecked Sendable {

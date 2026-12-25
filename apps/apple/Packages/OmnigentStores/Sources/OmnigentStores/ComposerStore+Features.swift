@@ -47,7 +47,7 @@ extension ComposerStore {
     defer { startingQueueAction = nil }
     do { try await core.startHarnessQueue(sessionId: sessionID, action: action) } catch {
       guard harnessRevision == submissionHarnessRevision else { return }
-      unconfirmedQueueStart = .init(action: action)
+      unconfirmedQueueStart = (action, false)
     }
     await refreshNativeQueue()
   }
@@ -70,12 +70,11 @@ extension ComposerStore {
   }
   @discardableResult private func tryQueue<Value>(_ body: () throws -> Value) -> Value? {
     do { return try body() } catch let error as MessageQueue.Refusal {
-      lastError =
-        switch error {
-        case .empty: .InvalidState(message: "Type a message to queue.")
-        case .missing: .InvalidState(message: "That message is no longer queued.")
-        case .sending: .InvalidState(message: "That message is being sent.")
-        }
+      lastError = .InvalidState(
+        message: error == .empty
+          ? "Type a message to queue."
+          : error == .missing
+            ? "That message is no longer queued." : "That message is being sent.")
       return nil
     } catch {
       lastError = coreError(error)
@@ -143,21 +142,10 @@ extension ComposerStore {
     else { return }
     if await deliver(next.id) { await sendFollowUps() }
   }
-  private func takeExtras() throws -> MessageQueue.Extras {
-    let held = try core.holdAttachments(sessionId: sessionID)
-    if held != nil { refreshAttachments() }
-    return MessageQueue.Extras(
-      holdID: held?.id,
-      files: held?.items.map { MessageQueue.File(name: $0.filename, isImage: $0.isImage) } ?? [],
-      mentions: mentions)
-  }
   private func restoreHeldFiles(_ holdID: UInt64?) -> Bool {
     guard let holdID else { return true }
     guard
-      recordingError({
-        try core.restoreHeldAttachments(sessionId: sessionID, hold: holdID)
-        return true
-      }) == true
+      recordingError({ try core.restoreHeldAttachments(sessionId: sessionID, hold: holdID) }) != nil
     else { return false }
     refreshAttachments()
     return true
@@ -205,33 +193,31 @@ extension ComposerStore {
       queue.finish(id, failure: Self.failureNote(failure))
       lastError = failure
       guard failure.isDeliveryUncertain else { return false }
-      return awaitReceipt(for: message)
+      onSendConfirmed = { [weak self] in
+        guard let self, queue.items.first(where: { $0.id == message.id })?.text == message.text
+        else { return }
+        queue.finish(message.id, failure: nil)
+        followUps.remove(message.id)
+      }
+      return settleConfirmedSend()
     }
   }
   private func holdForOfflineHost(_ failure: CoreError) {
     commandNotice = failure.message
     scheduleHostRecheck()
   }
-  private func awaitReceipt(for message: MessageQueue.Item) -> Bool {
-    onSendConfirmed = { [weak self] in
-      guard let self, queue.items.first(where: { $0.id == message.id })?.text == message.text
-      else { return }
-      queue.finish(message.id, failure: nil)
-      followUps.remove(message.id)
-    }
-    return settleConfirmedSend()
-  }
   private func postMessage(
     _ text: String, extras: MessageQueue.Extras, harness: String?, timing: NativeTiming?
   ) async throws -> MessageSent {
     if let timing {
-      return try await core.submitNativeMessage(
+      try await core.submitNativeMessage(
         sessionId: sessionID, text: text, hold: extras.holdID, harness: harness,
         paths: extras.mentions, queueAfterTurn: timing == .queue)
+    } else {
+      try await core.sendQueuedMessage(
+        sessionId: sessionID, text: text, hold: extras.holdID, harness: harness,
+        paths: extras.mentions)
     }
-    return try await core.sendQueuedMessage(
-      sessionId: sessionID, text: text, hold: extras.holdID, harness: harness,
-      paths: extras.mentions)
   }
   private static func failureNote(_ failure: CoreError) -> String {
     failure.isDeliveryUncertain
@@ -289,7 +275,16 @@ extension ComposerStore {
       draftStored?(savedDraft)
     }
   }
-  private func extrasToSend() -> MessageQueue.Extras? { recordingError { try takeExtras() } }
+  private func extrasToSend() -> MessageQueue.Extras? {
+    recordingError {
+      let held = try core.holdAttachments(sessionId: sessionID)
+      if held != nil { refreshAttachments() }
+      return MessageQueue.Extras(
+        holdID: held?.id,
+        files: held?.items.map { MessageQueue.File(name: $0.filename, isImage: $0.isImage) } ?? [],
+        mentions: mentions)
+    }
+  }
   func showSending(_ message: String, extras: MessageQueue.Extras) -> String? {
     guard !forksSideChat(message, extras: extras) else { return nil }
     return transcript?.showSending(
@@ -553,7 +548,12 @@ extension ComposerStore {
           snapshotRead, revision: revision,
           load: { [core, sessionID] in try await core.configurationSnapshot(sessionId: sessionID) })
       else { return }
-      if let read = summary.configuration, !acceptsConfiguration(read) { return }
+      if let read = summary.configuration {
+        let scope = SessionRuntimeIdentity(read)
+        guard supersededTerminal?.conflicts(with: scope) != false,
+          terminalSettings.map({ scope.conflicts(with: .init($0)) }) != true
+        else { return }
+      }
       adopt(summary)
       async let submissionModes: Void = loadNativeSubmissionModes()
       guard
@@ -599,12 +599,29 @@ extension ComposerStore {
     }
   }
   private func editConfiguration(_ build: (ConfigurationEdit) -> ConfigurationEdit) async {
-    guard await stopRoutingForChoice() else { return }
+    if isSmartRoutingOn {
+      await setSmartRouting(false)
+      guard configurationError == nil else { return }
+    }
     guard let baseline = effectiveConfiguration else {
       configurationError = .InvalidState(message: "Settings have not loaded yet.")
       return
     }
-    await apply(build(configurationEdit(baseline: baseline)))
+    let (edit, revision, settled) = (
+      build(configurationEdit(baseline: baseline)), configurationRevision, configuration
+    )
+    show(model: edit.model, effort: edit.effort)
+    await applyingConfiguration(revision: revision) {
+      do {
+        let summary = try await core.applyConfiguration(sessionId: sessionID, edit: edit)
+        if revision == configurationRevision { adopt(summary) }
+      } catch {
+        if revision == configurationRevision {
+          show(model: settled?.modelOverride, effort: settled?.effort)
+        }
+        throw error
+      }
+    }
   }
   private func applyingConfiguration(revision: Int? = nil, _ body: () async throws -> Void) async {
     isApplyingConfiguration = true
@@ -673,28 +690,8 @@ extension ComposerStore {
       adopt(try await core.setSmartRouting(sessionId: sessionID, enabled: enabled))
     }
   }
-  private func stopRoutingForChoice() async -> Bool {
-    guard isSmartRoutingOn else { return true }
-    await setSmartRouting(false)
-    return configurationError == nil
-  }
   /// Clears ``configurationError`` after the user has seen it.
   public func dismissConfigurationError() { configurationError = nil }
-  private func apply(_ edit: ConfigurationEdit) async {
-    let (revision, settled) = (configurationRevision, configuration)
-    show(model: edit.model, effort: edit.effort)
-    await applyingConfiguration(revision: revision) {
-      do {
-        let summary = try await core.applyConfiguration(sessionId: sessionID, edit: edit)
-        if revision == configurationRevision { adopt(summary) }
-      } catch {
-        if revision == configurationRevision {
-          show(model: settled?.modelOverride, effort: settled?.effort)
-        }
-        throw error
-      }
-    }
-  }
   private func show(model: String?, effort: String?) {
     var shown = configuration
     shown?.modelOverride = model
@@ -730,13 +727,9 @@ extension ComposerStore {
       on: self, \.configurationLabels,
       to: read.map { OmnigentCoreFFI.configurationLabels(configuration: $0) })
   }
-  private nonisolated struct ReadID: Equatable, Sendable {
-    let store: ObjectIdentifier
-    let revision: Int
-  }
   /// Restarts a view's configuration reader when its session store or harness is replaced.
   public var configurationLoadID: some Equatable & Sendable {
-    ReadID(store: ObjectIdentifier(self), revision: configurationRevision)
+    "\(ObjectIdentifier(self)):\(configurationRevision)"
   }
   private func currentConfigurationRead<Value: Sendable>(
     _ request: ConfigurationRead<Value>, revision: Int,
@@ -758,11 +751,6 @@ extension ComposerStore {
   /// A confirmed local switch can reach the picker before the previous terminal header updates.
   public func acceptsTerminalSettings(_ settings: SessionSettings) -> Bool {
     supersededTerminal?.conflicts(with: .init(settings)) ?? true
-  }
-  private func acceptsConfiguration(_ value: SessionConfiguration) -> Bool {
-    let scope = SessionRuntimeIdentity(value)
-    return supersededTerminal?.conflicts(with: scope) != false
-      && terminalSettings.map({ scope.conflicts(with: .init($0)) }) != true
   }
   func adoptTerminalReports(_ settings: SessionSettings?) {
     guard let settings, acceptsTerminalSettings(settings) else { return }
