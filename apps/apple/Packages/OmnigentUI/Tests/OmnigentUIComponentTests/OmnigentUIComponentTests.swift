@@ -11,7 +11,6 @@ import Testing
 private typealias SessionSummary = OmnigentUIComponents.SessionSummary
 private typealias TPrefs = ThemePreferences
 private typealias OTheme = OmnigentTheme
-private typealias CGeom = CanvasGeometry
 private typealias TPanes = TerminalSplitPanes
 #if os(macOS)
   import AppKit
@@ -20,7 +19,7 @@ private typealias TPanes = TerminalSplitPanes
 #elseif os(iOS)
   import UIKit
 #endif
-@Suite("Themes, adaptive layout, terminal split & canvas geometry") @MainActor
+@Suite("Themes, adaptive layout & terminal split") @MainActor
 struct ComponentCrossPlatformTests {
   @Test func themesStatusCustomAndSystemAccent() throws {
     var env = ctx(\.omnigentTheme, .dracula).setting(\.colorScheme, .light)
@@ -92,7 +91,7 @@ struct ComponentCrossPlatformTests {
         })
     }
   }
-  @Test func customThemeSystemAccentAndCanvasGeometry() throws {
+  @Test func customThemeAndSystemAccent() throws {
     let base = CustomTheme.default.theme()
     var (translucent, unknownBase) = (CustomTheme.default, CustomTheme.default)
     (translucent.translucentSidebar, unknownBase.basePalette) = (true, "no-such-palette")
@@ -111,28 +110,12 @@ struct ComponentCrossPlatformTests {
       chk(!bad.usesSystemAccent, bad.readErrors == [.malformed(key: key)])
     }
     let swapped = OTheme.omni.withSystemAccent()
-    func card(_ id: String, _ left: Int, _ top: Int) -> CanvasCard {
-      .init(id: id, title: id, state: .idle, workspace: "/repo", left: left, top: top)
-    }
-    let bounds = CGeom(cards: [card("a", -320, 0), card("b", 320, 160)])
-    let wide = CGeom(cards: [card("a", 0, 0), card("b", 3_200, 0)])
-    let (content, view, small) = (dim(4_000, 3_000), dim(800, 600), dim(1_000, 700))
-    func scroll(_ left: CGFloat, _ top: CGFloat, content: CGSize = content) -> CanvasScroll {
-      .init(
-        offset: pos(left, top), content: content, container: view,
-        visible: box(left, top, view.width, view.height))
-    }
     let contrastOK = [-1e9, 0, 50, 100, 1e9, Double.nan, Double.infinity].allSatisfy {
       var custom = CustomTheme.default
       custom.contrast = $0
       let theme = custom.theme()
       return theme.id == "custom" && theme.light.sidebarTint != nil
     }
-    let snappedOK =
-      ([
-        (0, 47, 32), (0, 48, 64), (0, -16, 0), (0, -17, -32), (320, 15.4, 320),
-        (.max, 10, CGeom.maxCoordinate), (.min, .nan, -CGeom.maxCoordinate),
-      ] as [(Int, CGFloat, Int)]).allSatisfy { CGeom.snapped($0.0, by: $0.1) == $0.2 }
     let accentSwapped = [(swapped.light, OTheme.omni.light), (swapped.dark, OTheme.omni.dark)]
       .allSatisfy { pair in
         let (a, b) = pair
@@ -143,19 +126,7 @@ struct ComponentCrossPlatformTests {
       accentSwapped, contrastOK, ThemeSettingsView.hex(base.light.canvas ?? .black) == "#fffeff",
       ThemeSettingsView.hex(base.dark.canvas ?? .white) == "#0e0b19",
       translucent.theme().light.sidebarTint == nil, translucent.theme().dark.sidebarTint == nil,
-      unknownBase.theme().id == "custom", snappedOK, bounds.origin == pos(-384, -64),
-      bounds.size == dim(640 + 280 + 128, 160 + 132 + 128),
-      bounds.offset(of: card("a", -320, 0)) == dim(64, 64), wide.fitZoom(dim(10_000, 10_000)) == 1,
-      wide.fitZoom(dim(1, 1)) == CGeom.minZoom, wide.fitZoom(.zero) == 1,
-      abs(wide.fitZoom(dim(wide.size.width / 2, 10_000)) - 0.5) < 0.0001,
-      CGeom.snappedOffset(left: 64, top: 0, by: dim(50, -20)) == dim(64, -32),
-      CGeom.recentered(pos(500, 300), from: view, to: dim(1_000, 500)) == pos(400, 350),
-      CGeom.recentered(pos(20, 0), from: view, to: dim(1_200, 600)) == .zero,
-      CGeom.isUserScroll(from: scroll(0, 0), to: scroll(0, 120)),
-      !CGeom.isUserScroll(from: scroll(0, 0), to: scroll(0, 0)),
-      !CGeom.isUserScroll(from: scroll(0, 0), to: scroll(40, 0, content: dim(5_000, 3_000))),
-      !CGeom.isUserScroll(
-        from: scroll(900, 600, content: small), to: scroll(200, 100, content: small)))
+      unknownBase.theme().id == "custom")
   }
   @Test func shortWindowAndTerminalSplit() throws {
     let sizeCases: [(WindowSizeClass?, WindowSizeClass?, WindowSizeClass?)] = [

@@ -153,84 +153,7 @@ final class PageSheet: NativeLayoutView {
     }
   #endif
 }
-final class PageColumn: NativeLayoutView {
-  let fields: NativeStack
-  private let maximum: CGFloat
-  init(maximum: CGFloat = Theme.inboxWidth, spacing: CGFloat = Theme.Spacing.section, insets: ContentInsets = .init(Theme.Spacing.gutter)) {
-    (self.maximum, fields) = (maximum, NativeStack.column(spacing: spacing, insets: insets))
-    super.init(frame: .zero)
-    addSubview(fields)
-  }
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    fields.contentSizeThatFits(width: min(limit.width ?? maximum, maximum))
-  }
-  override func arrange(in rect: CGRect) {
-    let width = min(maximum, rect.width)
-    fields.place(x: floor(rect.midX - width / 2), y: rect.minY, width: width, height: rect.height)
-  }
-}
-class AdaptivePage: NativeLayoutView {
-  private var lastContext = NativeViewContext()
-  private(set) var context = NativeViewContext()
-  var narrowBelow: CGFloat { 560 }
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    observeHorizontalSizeClass()
-  }
-  private func resolveContext(width: CGFloat) -> NativeViewContext {
-    var copy = lastContext
-    copy.presentationAnchor = self
-    if isCompactWidth || (width > 0 && width < narrowBelow) { copy.layoutWidth = .compact }
-    return copy
-  }
-  func show(in context: NativeViewContext) {
-    lastContext = context
-    redraw(width: bounds.width)
-  }
-  func redraw(width: CGFloat) {
-    context = resolveContext(width: width)
-    render()
-  }
-  func render() {}
-  override func arrange(in rect: CGRect) {
-    if context.layoutWidth != resolveContext(width: rect.width).layoutWidth { redraw(width: rect.width) }
-    super.arrange(in: rect)
-  }
-}
-class ScrollPage: AdaptivePage {
-  let page: PageColumn
-  var usesAdaptiveGutter: Bool { true }
-  init(spacing: CGFloat = Theme.Spacing.large) {
-    page = PageColumn(spacing: spacing)
-    super.init(frame: .zero)
-    addSubview(NativeScrollPane(content: page))
-  }
-  override func render() {
-    if usesAdaptiveGutter {
-      page.fields.insets = .init(horizontal: AutomationStyle.gutter(context.layoutWidth), vertical: Theme.Spacing.extraLarge)
-    }
-    page.fields.backdrop = ThemeBackdrop(.canvas, in: context)
-    renderContent()
-  }
-  func renderContent() {}
-}
-final class PageCard: ContentMenuHost {
-  private var hoverTracker: NativeHoverTracker?
-  init(_ stack: NativeStack, in context: NativeViewContext, entries: @escaping @MainActor (NativeView) -> [TabMenuEntry] = { _ in [] }) {
-    super.init(stack, entries: entries)
-    stack.backdrop = AutomationStyle.card(in: context)
-    hoverTracker = onHover { [weak stack] in stack?.backdrop = AutomationStyle.card(in: context, highlighted: $0) }
-  }
-}
 extension NativeViewContext {
-  func pageHeading(_ title: String) -> NativeView {
-    let heading = text(title, style: .title1, weight: .bold)
-    heading.configureAccessibility(role: .header)
-    return heading
-  }
-  func backRow(_ title: String, id: String, action: @escaping @MainActor () -> Void) -> NativeView {
-    NativeStack.row([button(title, symbol: "chevron.backward", help: "Back to \(title)", id: id, action: action)])
-  }
   func cardSection(_ views: [NativeView?]) -> NativeStack { cardSection(nil, views) }
   func cardSection(_ title: String?, _ views: [NativeView?]) -> NativeStack { formSection(title, views: views.compactMap(\.self)) }
   func muted(_ value: String, style: NativeFont.TextStyle = .callout, lines: Int = 0) -> ContentLabel {
@@ -239,9 +162,6 @@ extension NativeViewContext {
   func errDetail(_ value: String) -> NativeView { formDetail(value, color: .systemRed) }
   func text(_ value: String, style: NativeFont.TextStyle = .body, weight: NativeFont.Weight? = nil, color: NativeColor = .primaryText, lines: Int = 0) -> ContentLabel {
     contentLabel(value, font: font(style, weight: weight), color: color, lines: lines)
-  }
-  func labeledPair(_ title: String, _ control: NativeView, minimumLeading: CGFloat = 150, spacing: CGFloat = Theme.Spacing.medium) -> ContentPair {
-    ContentPair(text(title), control, minimumLeading: minimumLeading, spacing: spacing)
   }
   func button(_ title: String, symbol: String? = nil, iconOnly: Bool = false, style: PageButtonStyle = .plain, help: String? = nil, id: String? = nil, enabled: Bool = true, action: @escaping @MainActor () -> Void) -> ContentAction {
     let control = ContentAction(title, symbol: symbol, iconOnly: iconOnly, in: self, action: action)
@@ -266,26 +186,6 @@ extension NativeViewContext {
     if let help { control.button.explain(help) }
     return control
   }
-  func errorBanner(_ message: String, detail: String? = nil, actionTitle: String? = nil, id: String? = nil, action: (@MainActor () -> Void)? = nil) -> NativeView {
-    let copy = NativeStack.column(spacing: Theme.Spacing.tiny, [text(message), detail.map { text($0, style: .caption1, color: .secondaryText, lines: 2) }])
-    let act = actionTitle.flatMap { title in action.map { ContentAction(title, in: self, action: $0) } }
-    let line = NativeStack.iconRow(contentIcon("exclamationmark.triangle.fill", color: .systemRed), copy, trailing: [act], spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium), alignment: .center)
-    line.backdrop = AutomationStyle.card(in: self)
-    if let id { line.identify(id) }
-    return line
-  }
-  func dismissibleError(_ message: String, dismiss: (@MainActor () -> Void)?) -> NativeView {
-    errorBanner(message, actionTitle: "Dismiss", action: dismiss)
-  }
-  func loadingRow(_ title: String, verticalPadding: CGFloat = 48) -> NativeView {
-    let row = NativeStack.row(insets: .init(horizontal: 0, vertical: verticalPadding))
-    row.appendSpace()
-    row.append(NativeSpinner(size: .small))
-    row.append(text(title, color: .secondaryText))
-    row.appendSpace()
-    row.describeContent(title)
-    return row
-  }
   func loadMoreButton(_ title: String, loading: Bool, id: String? = nil, centered: Bool = false, spinner: Bool = false, action: @escaping @MainActor () -> Void) -> NativeView {
     let control = button(loading && !spinner ? "Loading…" : title, id: id, enabled: !loading, action: action)
     guard centered || spinner else { return control }
@@ -296,98 +196,10 @@ extension NativeViewContext {
     if centered { bar.appendSpace() }
     return bar
   }
-  func segmentedPicker<Option: Equatable>(_ title: String, options: [Option], label: (Option) -> String, selection: NativeValue<Option>, id: String, onChange: (@MainActor (Option) -> Void)? = nil) -> ContentSegments {
-    let chosen = NativeValue<Int>({ options.firstIndex(of: selection.value) ?? 0 }, { index in
-      guard options.indices.contains(index), selection.value != options[index] else { return }
-      selection.value = options[index]
-      onChange?(options[index])
-    })
-    let picker = ContentSegments(title, labels: options.map(label), selection: chosen, in: self)
-    picker.content?.identify(id)
-    return picker
-  }
-  func disclosureToggle(_ title: String, expanded: Bool, id: String, toggle: @escaping @MainActor () -> Void) -> ContentAction {
-    let control = button(title, symbol: expanded ? "chevron.down" : "chevron.forward", id: id, action: toggle)
-    control.configureAccessibility(value: expanded ? "Expanded" : "Collapsed")
-    return control
-  }
-  func pageGrid<Item>(_ items: [Item], columns: Int, spacing: CGFloat = Theme.Spacing.medium, cell: (Item) -> NativeView) -> NativeStack {
-    let count = layoutWidth == .compact ? 1 : max(1, columns)
-    let grid = NativeStack.column(spacing: spacing)
-    for index in stride(from: 0, to: items.count, by: count) {
-      let row = NativeStack.row(spacing: spacing, alignment: .fill)
-      for offset in 0..<count {
-        if index + offset < items.count { row.append(cell(items[index + offset]), share: 1) } else { row.appendSpace() }
-      }
-      grid.append(row)
-    }
-    return grid
-  }
-}
-final class PageDatePicker: NativeSlot {
-  enum Component { case date, time }
-  private let selection: NativeValue<Date>
-  private let (observation, picker) = (NativeObservation(), PlatformDatePicker())
-  init(_ title: String, selection: NativeValue<Date>, component: Component = .date, identifier: String? = nil, showsTitle: Bool = true, bounds: @escaping @MainActor () -> ClosedRange<Date> = { .distantPast ... .distantFuture }, in context: NativeViewContext) {
-    self.selection = selection
-    super.init(frame: .zero)
-    picker.describeContent(title)
-    picker.identify(identifier)
-    (picker.isEnabled, picker.locale) = (context.isEnabled, context.locale)
-    picker.configureDatePicker(component: component, target: self, action: #selector(picked))
-    content = showsTitle ? NativeStack.row([context.text(title), picker]) : picker
-    observation.observe { [weak self] in
-      guard let self else { return }
-      let range = bounds()
-      let date = min(range.upperBound, max(selection.value, range.lowerBound))
-      picker.setDateBounds(range)
-      if picker.dateSelection != date { picker.dateSelection = date }
-    }
-  }
-  @objc private func picked() {
-    let value = picker.dateSelection
-    if selection.value != value { selection.value = value }
-  }
-}
-final class ScheduleStepper: NativeSlot {
-  private let stepper: NativeStepper
-  private let observation = NativeObservation()
-  init(_ value: NativeValue<Int>, range: ClosedRange<Int>, identifier: String, in context: NativeViewContext, label: @escaping @MainActor (Int) -> String) {
-    stepper = NativeStepper(value: Double(value.value), range: Double(range.lowerBound)...Double(range.upperBound), id: identifier, onChange: { value.value = Int($0.rounded()) })
-    super.init(frame: .zero)
-    stepper.isEnabled = context.isEnabled
-    let caption = context.text("")
-    content = ContentPair(caption, stepper, minimumLeading: 100, spacing: Theme.Spacing.small)
-    observation.bind({ value.value }, update: { [weak self] next in
-      guard let self else { return }
-      let title = label(next)
-      caption.setContent(title)
-      stepper.configureAccessibility(label: title)
-      stepper.value = Double(next)
-      invalidateMeasurement()
-    })
-  }
 }
 #if os(macOS)
-  private typealias PlatformDatePicker = NSDatePicker
-  extension NSDatePicker {
-    fileprivate var dateSelection: Date { get { dateValue } set { dateValue = newValue } }
-    fileprivate func configureDatePicker(component: PageDatePicker.Component, target: AnyObject, action: Selector) {
-      datePickerElements = component == .date ? .yearMonthDay : .hourMinute
-      (datePickerStyle, self.target, self.action) = (.textFieldAndStepper, target, action)
-    }
-    fileprivate func setDateBounds(_ range: ClosedRange<Date>) { (minDate, maxDate) = (range.lowerBound, range.upperBound) }
-  }
-  extension ContentAction {
-    func styleWeekdayPill(selected: Bool, in context: NativeViewContext) {
-      (bezelStyle, isBordered, bezelColor) = (.circular, selected, selected ? context.controlAccent : nil)
-    }
-    func setCommandReturnShortcut() { (keyEquivalent, keyEquivalentModifierMask) = ("\r", [.command]) }
-  }
   extension ContentField { func setEmailInput() {} }
-  extension NativeSegments { func setSegmentEnabled(_ enabled: Bool, at index: Int) { setEnabled(enabled, forSegment: index) } }
   extension NativeButton { func styleDisclosureLink(font: NativeFont, rtl: Bool) { (alignment, self.font, contentTintColor) = (rtl ? .right : .left, font, .secondaryLabel) } }
-  extension NativeLayoutView { func observeHorizontalSizeClass() {} }
   extension NativeScrollView {
     func configureTwoAxisScroll(document: NativeView) {
       (document.wantsLayer, drawsBackground) = (true, false)
@@ -397,7 +209,6 @@ final class ScheduleStepper: NativeSlot {
     func setCanvasContentSize(_ size: CGSize) {}
   }
   extension NativeView {
-    var isCompactWidth: Bool { false }
     var containsFocusedResponder: Bool {
       guard let responder = unsafe window?.firstResponder as? NSView else { return false }
       return responder === self || responder.isDescendant(of: self)
@@ -406,47 +217,17 @@ final class ScheduleStepper: NativeSlot {
       setAccessibilityElement(false)
       setAccessibilityChildren([])
     }
-    func fadeOut(duration: TimeInterval) {
-      NSAnimationContext.runAnimationGroup {
-        $0.duration = duration
-        animator().alphaValue = 0
-      }
-    }
-    func setReviewMaxLines(_ lines: Int) { (self as? NSTextField)?.maximumNumberOfLines = lines }
   }
 #else
-  private typealias PlatformDatePicker = UIDatePicker
-  extension UIDatePicker {
-    fileprivate var dateSelection: Date { get { date } set { date = newValue } }
-    fileprivate func configureDatePicker(component: PageDatePicker.Component, target: AnyObject, action: Selector) {
-      (datePickerMode, preferredDatePickerStyle) = (component == .date ? .date : .time, .compact)
-      addTarget(target, action: action, for: .valueChanged)
-    }
-    fileprivate func setDateBounds(_ range: ClosedRange<Date>) { (minimumDate, maximumDate) = (range.lowerBound, range.upperBound) }
-  }
-  extension ContentAction {
-    func styleWeekdayPill(selected: Bool, in context: NativeViewContext) {
-      guard selected else { return }
-      applyProminentChrome(primary: true, in: context)
-      (configuration?.cornerStyle, configuration?.contentInsets) = (.capsule, .zero)
-    }
-    func setCommandReturnShortcut() {}
-  }
   extension ContentField {
     func setEmailInput() {
       (field.autocapitalizationType, field.autocorrectionType) = (.none, .no)
       (field.textContentType, field.keyboardType) = (.emailAddress, .emailAddress)
     }
   }
-  extension NativeSegments { func setSegmentEnabled(_ enabled: Bool, at index: Int) { setEnabled(enabled, forSegmentAt: index) } }
   extension NativeButton {
     func styleDisclosureLink(font: NativeFont, rtl: Bool) {
       (contentHorizontalAlignment, tintColor, configuration?.baseForegroundColor) = (.leading, .secondaryLabel, .secondaryLabel)
-    }
-  }
-  extension NativeLayoutView {
-    func observeHorizontalSizeClass() {
-      registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (view: NativeLayoutView, _) in view.requestLayout() }
     }
   }
   extension NativeScrollView {
@@ -457,11 +238,8 @@ final class ScheduleStepper: NativeSlot {
     func setCanvasContentSize(_ size: CGSize) { contentSize = size }
   }
   extension NativeView {
-    var isCompactWidth: Bool { traitCollection.horizontalSizeClass == .compact }
     var containsFocusedResponder: Bool { isFocused || isFirstResponder || subviews.contains { $0.containsFocusedResponder } }
     func hideFromAccessibility() { accessibilityElementsHidden = true }
-    func fadeOut(duration: TimeInterval) { UIView.animate(withDuration: duration) { self.alpha = 0 } }
-    func setReviewMaxLines(_ lines: Int) { (self as? UITextView)?.textContainer.maximumNumberOfLines = lines }
   }
 #endif
 /// A viewer's shortcut to a pinned gadget.

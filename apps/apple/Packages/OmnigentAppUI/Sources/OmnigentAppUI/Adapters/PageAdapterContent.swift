@@ -33,17 +33,8 @@ protocol PageContent {
   func makeView(in context: ViewContext) -> NativeView
   func update(_ view: NativeView, in context: ViewContext)
 }
-extension UsageView: PageContent {}
 extension AgentTreePanel: PageContent {}
-extension CanvasView: PageContent {}
 extension ExtensionPageView: PageContent {}
-extension WorkflowsView: PageContent {}
-extension WorkflowDetailView: PageContent {}
-extension AutomationsView: PageContent {}
-extension AutomationDetailView: PageContent {}
-extension AutomationEditorSheet: PageContent {}
-extension AutomationShareSheet: PageContent {}
-extension AutomationsIntro: PageContent {}
 extension PullRequestChangesView: PageContent {}
 extension HarnessCredentialForm: PageContent {}
 extension PaneArrangerButton: PageContent {}
@@ -56,7 +47,6 @@ extension SideChatTabView: PageContent {}
 extension ConnectedServerView: PageContent {}
 extension GoalSheet: PageContent {}
 extension RewindPickerSheet: PageContent {}
-extension ProjectBoardView: PageContent {}
 extension PullRequestFileActionsView: PageContent {}
 extension PullRequestUnavailableCommentsView: PageContent {}
 extension PullRequestReviewThreadsView: PageContent {}
@@ -236,15 +226,6 @@ extension ConnectionStore {
   var accountStorageScope: String {
     "\(connectedServer?.baseUrl ?? "").\(connectedServer?.userId ?? "")"
   }
-  func applyWorkflowControl(
-    _ control: WorkflowRunControl, run: WorkflowRun, planName: String?, workflowID: String?
-  ) async {
-    switch control {
-    case .stop: await stopWorkflowRun(run, planName: planName, workflowID: workflowID)
-    case .play: await workflows?.continuePlan(run, planName: planName, workflowID: workflowID)
-    case .stopping: break
-    }
-  }
 }
 extension SessionPanelStore {
   var isPullRequestBusy: Bool { pendingEdit != nil || hasUnconfirmedPullRequestWrite }
@@ -268,35 +249,6 @@ extension CreationLoad {
   static func project<Target>(
     _ load: Self?, loading: Target, failed: (CoreError) -> Target, loaded: (Value) -> Target
   ) -> Target { load?.project(loading: loading, failed: failed, loaded: loaded) ?? loading }
-}
-extension PagedListViewState {
-  static func from<Item>(
-    _ load: Load<[Item]>, cursor: String?, isLoadingMore: Bool, rows map: ([Item]) -> [Row]
-  ) -> Self {
-    let all = load.value ?? []
-    var state = Self()
-    (state.rows, state.hasAny, state.isLoading) = (map(all), !all.isEmpty, load.isPending)
-    (state.loadError, state.hasMore) = (load.errorMessage, cursor != nil)
-    state.isLoadingMore = isLoadingMore
-    return state
-  }
-}
-extension AutomationShareSheet {
-  static func make(
-    grants: Load<[AutomationGrant]>?, continuesSession: Bool = false,
-    subject: AutomationShareState.Subject = .automation, isSaving: Bool, error: CoreError?,
-    add: @escaping @MainActor (String) async -> Void,
-    remove: @escaping @MainActor (String) async -> Void, done: @escaping VoidAction
-  ) -> Self {
-    let people = (grants?.value ?? []).map {
-      AutomationShareState.Person(id: $0.userId, name: $0.displayName)
-    }
-    return Self(
-      state: AutomationShareState(
-        people: people, continuesSession: continuesSession, isLoading: grants?.isLoading == true,
-        isSaving: isSaving, errorMessage: error?.message ?? grants?.errorMessage, subject: subject),
-      add: asyncAction(add), remove: asyncAction(remove), done: done)
-  }
 }
 protocol PageAdapter: PageContent {
   associatedtype Local = Void
@@ -472,210 +424,4 @@ final class PageAdapterSheet {
       })
   }
   func dismiss() { sheet?.dismiss() }
-}
-struct CanvasAdapter: PageAdapter {
-  let connection: ConnectionStore
-  let open: IDAction
-  let newSession: (SessionProject?) -> Void
-  var tabs: SessionTabGroups?
-  var chat: ((String) -> NativeView)?
-  var projectActions: SidebarActions?
-  var local = Layout()
-  var identity: AnyHashable { ObjectIdentifier(connection) }
-  final class Layout { var (key, projects, compact): (String?, [String], Bool) = (nil, [], false) }
-  static let refreshInterval: Duration = .seconds(30)
-  var readsAgainEvery = Self.refreshInterval
-  private var layoutKey: String { "omnigent.canvas.\(connection.accountStorageScope)" }
-  func render(in page: PageAdapterContent<Self>) {
-    guard connection.pages?.offered?.canvas == true, let canvas = connection.canvas else {
-      page.unavailable(
-        "Canvas is not enabled on this server", symbol: "square.grid.2x2",
-        message: "Ask the server's administrator to turn on the Canvas feature.")
-      return
-    }
-    local.compact = page.isCompactHorizontal
-    let list = connection.sessionList
-    if page.isVisible {
-      if local.key != layoutKey {
-        local.key = layoutKey
-        canvas.bind(key: layoutKey)
-      }
-      if let request = canvas.requestedLink {
-        canvas.requestedLink = nil
-        canvas.bind(key: layoutKey)
-        canvas.select(board: request.board ?? CanvasMapping.mainBoardID)
-        if let sessionID = request.sessionID {
-          if let tabs, !local.compact {
-            tabs.quickViewSessionID = sessionID
-          } else {
-            open(sessionID)
-          }
-        }
-      }
-      let projects = list.projects.map { "\($0.id ?? ""):\($0.name)" } + [list.viewerID ?? ""]
-      if local.projects != projects {
-        local.projects = projects
-        canvas.relayout(projects: list.projects, viewerID: list.viewerID)
-      }
-    }
-    var viewState = CanvasMapping.state(canvas, list: list)
-    viewState.quickViewID = tabs?.quickViewSessionID
-    page.show(
-      CanvasView(
-        state: viewState, actions: actions(canvas), quickView: chat, projectActions: projectActions)
-    )
-    page.poll(
-      "sessions", key: "\(layoutKey)#\(connection.health.reconnections)", every: readsAgainEvery
-    ) {
-      if list.projects.isEmpty { await list.loadProjects() }
-      await canvas.load(viewerID: list.viewerID, preview: CanvasMapping.preview(list))
-    }
-  }
-  func stop() {
-    tabs?.quickViewSessionID = nil
-    (local.key, local.projects) = (nil, [])
-  }
-  func actions(_ canvas: CanvasStore) -> CanvasActions {
-    let (tabs, list) = (tabs, connection.sessionList)
-    var actions = CanvasActions { id in
-      tabs?.quickViewSessionID = nil
-      open(id)
-    }
-    if let tabs, !local.compact { actions.quickView = { tabs.quickViewSessionID = $0 } }
-    actions.selectBoard = { canvas.select(board: $0) }
-    actions.move = { canvas.move($0, left: Int64($1), top: Int64($2)) }
-    actions.resetLayout = canvas.resetLayout
-    actions.newSession = {
-      newSession(CanvasMapping.project(of: canvas.activeBoard, canvas: canvas, list: list))
-    }
-    actions.retry = asyncAction {
-      await canvas.load(viewerID: list.viewerID, preview: CanvasMapping.preview(list))
-    }
-    return actions
-  }
-}
-enum CanvasMapping {
-  static let mainBoardID = mainCanvasId()
-  static let previewLimit = 25
-  static func state(_ canvas: CanvasStore, list: ListStore) -> CanvasViewState {
-    let main = mainBoardID
-    let boards =
-      [CanvasBoard(id: main, name: "Main")]
-      + zip(list.projects, canvas.projectBoards).map {
-        CanvasBoard(id: $1, name: $0.name, icon: $0.icon)
-      }
-    let active = boards.contains { $0.id == canvas.activeBoard } ? canvas.activeBoard : main
-    let cards = (canvas.sessions.value ?? []).compactMap { session -> CanvasCard? in
-      guard (canvas.boardOf[session.id] ?? main) == active,
-        let position = canvas.positions[session.id]
-      else { return nil }
-      let current = list.session(session.id) ?? session
-      return isCanvasSession(session: current, viewerId: list.viewerID)
-        ? card(current, position: position, list: list) : nil
-    }
-    var state = CanvasViewState(boards: boards, activeBoard: active, cards: cards)
-    (state.isLoading, state.isRefreshing) = (canvas.sessions.isPending, canvas.isRefreshing)
-    state.loadError = canvas.sessions.errorMessage
-    state.refreshError = canvas.refreshError?.message
-    if let project = boards.first(where: { $0.id == active && $0.id != main }) {
-      state.emptyTitle = "No sessions in \(project.name)"
-    } else if !list.projects.isEmpty {
-      state.emptyTitle = "No sessions outside projects"
-    }
-    return state
-  }
-  static func preview(_ list: ListStore) -> [CoreSession] {
-    Array(
-      list.sessionsByID.values.filter { isCanvasSession(session: $0, viewerId: list.viewerID) }
-        .sortedNewestFirst.prefix(previewLimit))
-  }
-  static func project(of board: String, canvas: CanvasStore, list: ListStore) -> SessionProject? {
-    zip(list.projects, canvas.projectBoards).first { $1 == board }.map {
-      ProjectBoardAdapter.folder($0.0)
-    }
-  }
-  static func card(_ session: CoreSession, position: CanvasPosition, list: ListStore) -> CanvasCard
-  {
-    var card = CanvasCard(
-      id: session.id, title: session.title, state: cardState(session, list: list),
-      workspace: session.workspace.trimmedNonEmpty ?? "No working directory",
-      branch: session.configuration?.gitBranch, left: Int(position.x), top: Int(position.y))
-    card.requests = max(1, Int(session.pendingRequests))
-    card.pullRequest = session.pullRequest.flatMap { pullRequest($0) }
-    return card
-  }
-  static func pullRequest(_ pullRequest: RowPullRequest, now: Date = .now) -> CanvasPullRequest? {
-    guard let url = URL(string: pullRequest.url), url.scheme?.lowercased() == "https" else {
-      return nil
-    }
-    let (number, title) = (
-      "\(pullRequest.numberPrefix)\(pullRequest.number)", pullRequest.title ?? ""
-    )
-    return CanvasPullRequest(
-      text: title.isEmpty ? number : "\(number) \(title)", url: url,
-      tooltip: CanvasPullRequest.tooltip(
-        title: title.isEmpty ? number : title, SessionRowPullRequest(pullRequest), now: now),
-      accessibilityLabel: "Open \(pullRequest.requestName ?? "pull request") \(number)")
-  }
-  static func cardState(_ session: CoreSession, list: ListStore) -> CanvasCard.State {
-    switch session.status {
-    case .needsResponse: .needsYou
-    case .running: .running
-    case .idle:
-      session.failureMessage != nil
-        ? .failed : (list.unreadIDs.contains(session.id) ? .unread : .idle)
-    }
-  }
-}
-struct UsageAdapter: PageAdapter {
-  let connection: ConnectionStore
-  let open: IDAction
-  var local = NativeValue.local(UsageMapping.Window(range: .month, start: nil, end: nil))
-  var identity: AnyHashable { ObjectIdentifier(connection) }
-  func render(in page: PageAdapterContent<Self>) {
-    guard let pages = connection.pages else {
-      page.unavailable("Usage is unavailable", symbol: "creditcard")
-      return
-    }
-    page.show(
-      UsageView(
-        state: UsageMapping.state(pages.usage, window: local.value, now: .now),
-        actions: actions(pages)))
-    page.load("usage", key: ObjectIdentifier(pages)) { await pages.loadUsage() }
-  }
-  func actions(_ pages: PagesStore) -> UsageActions {
-    var actions = UsageActions()
-    actions.setRange = { local.value = UsageMapping.Window(range: $0, start: $1, end: $2) }
-    (actions.openSession, actions.retry) = (open, asyncAction(pages.loadUsage))
-    return actions
-  }
-}
-enum UsageMapping {
-  struct Window: Equatable {
-    var range: UsageRange
-    var start, end: Date?
-  }
-  static func state(_ load: Load<UsageReport>, window: Window, now: Date) -> UsageViewState {
-    load.project(
-      loading: UsageViewState(isLoading: true, loadError: nil),
-      failed: { UsageViewState(isLoading: false, loadError: $0.message) },
-      loaded: {
-        let (since, until) = bounds(window, now: now)
-        return UsageViewState(report: $0, since: since, until: until)
-      })
-  }
-  static func bounds(_ window: Window, now: Date) -> (String?, String?) {
-    if let days = window.range.days {
-      return (usageWindowStart(days: UInt32(days), now: Int64(now.timeIntervalSince1970)), nil)
-    }
-    guard window.range == .custom, let start = window.start, let end = window.end else {
-      return (nil, nil)
-    }
-    let localDay: (Date) -> String = { date in
-      let parts = Calendar.current.dateComponents([.year, .month, .day], from: date)
-      let pad = { (value: Int?) in (value ?? 1) < 10 ? "0\(value ?? 1)" : "\(value ?? 1)" }
-      return "\(parts.year ?? 1970)-\(pad(parts.month))-\(pad(parts.day))"
-    }
-    return (localDay(start), localDay(end))
-  }
 }

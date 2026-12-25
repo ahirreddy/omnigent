@@ -20,7 +20,6 @@ struct NewSessionContainer: PageAdapter {
   let continueInNewSession: VoidAction?
   let project: ProjectSummary?
   let isFloating: Bool
-  let openWorkflow: IDAction?
   let onlyThisMachine: Bool
   let nestedDrafts: NestedComposerDrafts?
   var local: NewSessionLifecycle
@@ -38,12 +37,12 @@ struct NewSessionContainer: PageAdapter {
     nestedSourceID: String? = nil, open: @escaping IDAction,
     openWithNotice: (@MainActor (String, String) -> Void)? = nil,
     continueInNewSession: VoidAction? = nil, project: ProjectSummary? = nil,
-    isFloating: Bool = false, openWorkflow: IDAction? = nil, onlyThisMachine: Bool = false,
+    isFloating: Bool = false, onlyThisMachine: Bool = false,
     nestedDrafts: NestedComposerDrafts? = nil
   ) {
     (self.connection, self.open, self.nestedSourceID) = (connection, open, nestedSourceID)
     (self.openWithNotice, self.continueInNewSession) = (openWithNotice, continueInNewSession)
-    (self.project, self.isFloating, self.openWorkflow) = (project, isFloating, openWorkflow)
+    (self.project, self.isFloating) = (project, isFloating)
     (self.onlyThisMachine, self.nestedDrafts) = (onlyThisMachine, nestedDrafts)
     local = NewSessionLifecycle(form: form)
   }
@@ -69,7 +68,6 @@ struct NewSessionContainer: PageAdapter {
     page.load("open", key: ObjectIdentifier(creation)) {
       guard let nestedSourceID else {
         if let handed = creation.composerDrafts.removeValue(forKey: "") { draft = handed }
-        if let prompt = form.takeWorkflowLaunch(creation) { draft = prompt }
         await form.load(creation)
         if let project { await form.applyProject(project, creation) }
         return
@@ -99,7 +97,6 @@ struct NewSessionContainer: PageAdapter {
       return
     }
     local.refresh(creation, connection: connection, in: page)
-    if let prompt = form.takeWorkflowLaunch(creation) { draft = prompt }
     if local.previousDraft != draft {
       local.previousDraft = draft
       local.launch?.draftChanged(draft, target: form.mentionTarget(creation))
@@ -129,18 +126,14 @@ struct NewSessionContainer: PageAdapter {
           submitWithCommandReturn: local.preferences.value.submitWithCommandReturn),
         actions: actions(creation),
         heading: form.heading(branded: connection.pages?.offered?.branding?.heading),
-        subtitle: form.nested?.subtitle ?? form.workflowSubtitle, importSessions: importSessions,
+        subtitle: form.nested?.subtitle, importSessions: importSessions,
         options: form.options(creation, projects: list.projects),
-        optionActions: optionActions(creation), isFloating: isFloating,
-        workflow: form.workflowControls(clearDraft: { draft = "" }, openWorkflow: openWorkflow)))
+        optionActions: optionActions(creation), isFloating: isFloating))
     local.handleCompletion(
       creation, list: connection.sessionList,
       opened: { sessionID in
-        let planned = form.planningStarted(
-          sessionID, creation: creation, workflows: connection.workflows, openWorkflow: openWorkflow
-        )
         finish(creation)
-        if !planned { open(sessionID) }
+        open(sessionID)
       },
       unfinished: form.nested != nil
         ? openWithNotice.map { notify in
@@ -284,7 +277,7 @@ struct NewSessionContainer: PageAdapter {
       creation.composerDrafts[sourceID] = nil
       nestedDrafts?.discard(sourceID)
     }
-    (form.workflow, draft) = (nil, "")
+    draft = ""
     local.launch?.clearMentions()
   }
   private func presentHost(_ creation: CreationStore) {

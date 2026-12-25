@@ -17,15 +17,14 @@ public struct NewSessionPage {
   fileprivate let (showsContextDetails, isFloating): (Bool, Bool)
   fileprivate let options: NewSessionOptions?
   fileprivate let optionActions: NewSessionOptionActions
-  fileprivate let workflow: NewSessionWorkflowControls?
   static let composerWidth = Theme.transcriptWidth + 2 * Theme.Spacing.extraLarge
   /// Default heading shown when server branding does not specify one.
   public static let defaultHeading = "What should we build?"
-  /// Creates the new-session start page with composer, workspace options, and optional workflow controls.
-  public init(draft: NativeValue<String>, composer: ComposerViewState, actions: ComposerActions, heading: String? = nil, subtitle: String? = nil, importSessions: (@MainActor () -> Void)? = nil, showsContextDetails: Bool = false, options: NewSessionOptions? = nil, optionActions: NewSessionOptionActions = .init(), isFloating: Bool = false, workflow: NewSessionWorkflowControls? = nil) {
+  /// Creates the new-session start page with composer and workspace options.
+  public init(draft: NativeValue<String>, composer: ComposerViewState, actions: ComposerActions, heading: String? = nil, subtitle: String? = nil, importSessions: (@MainActor () -> Void)? = nil, showsContextDetails: Bool = false, options: NewSessionOptions? = nil, optionActions: NewSessionOptionActions = .init(), isFloating: Bool = false) {
     (_draft, self.composer, self.actions, self.heading, self.subtitle) = (draft, composer, actions, heading, subtitle)
-    (self.importSessions, self.showsContextDetails, self.options, self.optionActions, self.isFloating, self.workflow) = (
-      importSessions, showsContextDetails, options, optionActions, isFloating, workflow)
+    (self.importSessions, self.showsContextDetails, self.options, self.optionActions, self.isFloating) = (
+      importSessions, showsContextDetails, options, optionActions, isFloating)
   }
   static func greeting(hour: Int) -> String { "Good \(hour < 12 ? "morning" : (hour < 17 ? "afternoon" : "evening")). \(defaultHeading)" }
   fileprivate func usesStartCard(in context: NativeViewContext) -> Bool { !isFloating && context.composerLayoutStyle == .card && !context.composerFillsWindow }
@@ -132,7 +131,7 @@ private final class StarterHeading: NativeSlot {
     let startCard = model.usesStartCard(in: context)
     let heading = model.heading ?? (startCard ? NewSessionPage.greeting(hour: Calendar.current.component(.hour, from: Date())) : NewSessionPage.defaultHeading)
     let next = Header(heading: heading, subtitle: model.subtitle, branding: context.appBranding, startCard: startCard, compact: context.layoutWidth == .compact, active: context.isActiveTabPane, dark: context.isDark, pointSize: context.font(.body).pointSize)
-    guard key != next || model.workflow != nil else { return }
+    guard key != next else { return }
     key = next
     let view = NativeStack(.vertical, spacing: startCard ? Theme.Spacing.extraLarge : Theme.Spacing.large, insets: .init(horizontal: Theme.Spacing.extraLarge, vertical: 0), alignment: .center)
     let (mark, markSize) = (logo(next.branding), startCard ? 48 : Theme.Control.mascot)
@@ -151,7 +150,6 @@ private final class StarterHeading: NativeSlot {
       (label as? NativeLabel)?.align(.center)
       view.append(label.named("new-session-subtitle"))
     }
-    if let workflow = model.workflow { view.append(workflow.makeView(in: context)) }
     content = view
   }
   private func logo(_ branding: AppBranding?) -> NativeView {
@@ -384,25 +382,6 @@ public struct NewSessionNotice {
     if let action { stack.append(ContentAction(action.title, in: ctx, action: action.run).named("new-session-notice-action")) }
     stack.appendSpace()
     return stack
-  }
-}
-/// Workflow plan-review toggle and cancel button shown under the new-session heading.
-public struct NewSessionWorkflowControls {
-  private let reviewPlanFirst: NativeValue<Bool>?
-  private let cancel: @MainActor () -> Void
-  /// Creates the workflow plan-review toggle and cancel controls.
-  public init(reviewPlanFirst: NativeValue<Bool>?, cancel: @escaping @MainActor () -> Void) { (self.reviewPlanFirst, self.cancel) = (reviewPlanFirst, cancel) }
-  /// Builds the workflow controls stack.
-  public func makeView(in ctx: NativeViewContext) -> NativeView {
-    var rows: [NativeView] = []
-    if let reviewPlanFirst {
-      rows += [
-        ContentToggle("Review the plan before work starts", isOn: reviewPlanFirst, identifier: "new-session-workflow-review", in: ctx),
-        ctx.formDetail("The agent shows you its plan and waits for your approval."),
-      ]
-    }
-    rows.append(ContentAction("Cancel", in: ctx, action: cancel).named("new-session-workflow-cancel"))
-    return vCol(Theme.Spacing.small, rows).named("new-session-workflow")
   }
 }
 func newSessionProjectMenu(project: String?, projects: [String], select: @escaping @MainActor (String?) -> Void, in context: NativeViewContext) -> NativeView {

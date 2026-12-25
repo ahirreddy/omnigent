@@ -149,62 +149,6 @@ nonisolated extension SignInError {
       category: category, failure: failure, message: error.message, serverReason: serverReason)
   }
 }
-enum ProjectBoardAdapter {
-  struct Board {
-    var columns: [ProjectBoardColumn]
-    var sessions: [CoreSession]
-    var sessionIDs: Set<String>
-  }
-  static func board(
-    project: ProjectSummary, list: ListStore, filter: String, previews: [String: String]
-  ) -> Board {
-    let (sessions, unread, drafts) = (
-      Array(list.sessionsByID.values), list.unreadIDs, list.draftSessionIDs
-    )
-    let file = { (query: String) in
-      projectBoard(
-        project: project, sessions: sessions, unreadIds: Array(unread), draftIds: Array(drafts),
-        viewerId: list.viewerID, query: query)
-    }
-    let all = file("")
-    let shown = filter.trimmingCharacters(in: .whitespaces).isEmpty ? all : file(filter)
-    let memberIDs = Set(all.flatMap(\.cards).flatMap(\.memberIds))
-    let (attention, idle) = (list.attentionByID, SessionAttention(state: .idle, requests: 0))
-    let columns = shown.map { column in
-      ProjectBoardColumn(
-        lane: column.lane,
-        cards: column.cards.compactMap { card -> ProjectBoardCard? in
-          guard let head = list.sessionsByID[card.sessionId] else { return nil }
-          let headAttention = attention[head.id] ?? idle
-          return ProjectBoardCard(
-            session: UISession(head, attention: headAttention),
-            info: SidebarAdapter.rowInfo(
-              head, isOwned: list.isOwned(head), environments: list.hostEnvironments,
-              hasDraft: drafts.contains(head.id), lookup: { list.sessionsByID[$0] }),
-            memberIDs: card.memberIds, lane: card.lane,
-            isUnread: card.memberIds.contains { unread.contains($0) },
-            requests: SidebarAdapter.requests(headAttention) ?? 0, preview: previews[head.id])
-        })
-    }
-    return Board(
-      columns: columns, sessions: sessions.filter { memberIDs.contains($0.id) },
-      sessionIDs: memberIDs)
-  }
-  static func phase(_ folderID: String, paging: SessionListPaging) -> ProjectBoardPhase {
-    if let failure = paging.folderFailures[folderID] { return .failed(message: failure.message) }
-    return paging.projects[folderID]?.isLoaded == true ? .loaded : .loading
-  }
-  static func readMarks(_ card: ProjectBoardCard, unread: Bool, list: ListStore) -> [String] {
-    boardReadMarks(
-      card: BoardCard(sessionId: card.id, memberIds: card.memberIDs, lane: card.lane),
-      action: unread ? .markUnread : .markRead, unreadIds: Array(list.unreadIDs))
-  }
-  static func folder(_ project: ProjectSummary) -> SessionProject {
-    SessionProject(
-      id: projectFolderId(project: project), name: project.name, sessionIds: [],
-      projectID: project.id, icon: project.icon, isMuted: project.muted)
-  }
-}
 enum ProjectSettingsAdapter {
   static func settings(_ draft: ProjectSettingsDraft, state: ProjectSettingsViewState)
     -> ProjectSettings
@@ -412,12 +356,7 @@ enum ForkAdapter {
   )
   static func unavailableReason(_ pages: ServerPages?) -> String? {
     pages?.sharingDisabled == true
-      ? automationShareDisabledReason(sharingDisabled: true, shareable: true, canClone: false) : nil
-  }
-  static func unavailableReason(_ pages: ServerPages?, automation: Automation) -> String? {
-    automationShareDisabledReason(
-      sharingDisabled: pages?.sharingDisabled == true, shareable: automation.shareable,
-      canClone: pages?.automationClone == true)
+      ? sharingDisabledReason(sharingDisabled: true) : nil
   }
   static func offered(_ pages: ServerPages?) -> Bool {
     pages.map { $0.sharing || $0.sharingDisabled } ?? false

@@ -33,14 +33,10 @@ nonisolated public enum InterfacePreferences {
   public static let sessionRowQuickActionsKey = "omnigent:session-row-quick-actions"
   /// Smooth pixel-level terminal scrolling (shared with Settings › Terminal).
   public static let terminalSmoothScrollingKey = "omnigent.terminal.smoothScrolling"
-  /// Render secondary server pages (Automations, Workflows, Inbox, Canvas, Projects, Usage) via the shared WebKit SPA.
-  public static let useWebPagesKey = "omnigent:use-web-pages"
   /// Reads a Boolean preference, defaulting to `false` when unset.
   public static func read(_ key: String, defaults: UserDefaults = .standard) -> Bool { defaults.bool(forKey: key) }
   /// Returns whether web links open in the in-app browser, defaulting to `true` when unset.
   public static func openLinksInApp(in defaults: UserDefaults = .standard) -> Bool { defaults.object(forKey: openLinksInAppKey) as? Bool ?? true }
-  /// Returns whether secondary server pages use the embedded WebKit SPA, defaulting to `true` when unset.
-  public static func useWebPages(in defaults: UserDefaults = .standard) -> Bool { defaults.object(forKey: useWebPagesKey) as? Bool ?? true }
 }
 /// Whether chats open with the workspace panel shown (`open`) or hidden (`collapsed`).
 nonisolated public enum WorkspacePanelDefault: String, Hashable, Sendable, CaseIterable, Identifiable {

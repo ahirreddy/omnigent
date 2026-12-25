@@ -5,9 +5,18 @@ use serde_json::Value;
 use super::SessionError;
 use super::json::Obj;
 use super::requests::{cursor_query, malformed, session_path};
-use super::usage::format_cost_usd;
 
 const PAGE_SIZE: u32 = 1000;
+
+fn format_cost_usd(cost_usd: f64) -> String {
+    if !cost_usd.is_finite() || cost_usd <= 0.0 {
+        return "$0.00".to_owned();
+    }
+    if cost_usd < 0.01 {
+        return "<$0.01".to_owned();
+    }
+    format!("${cost_usd:.2}")
+}
 
 client_records! {
     [Clone, PartialEq] pub struct AgentCost { id: String, cost_usd: Option<f64>, estimated_cost_usd: Option<f64> }

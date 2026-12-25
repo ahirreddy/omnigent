@@ -19,7 +19,7 @@ private typealias Keys = AppShortcuts
   import OmnigentViewTesting
   import OmnigentViewTextReading
 #endif
-@Suite("Palette, commands, board & usage rules") @MainActor struct PagesCrossPlatformRulesTests {
+@Suite("Palette & commands rules") @MainActor struct PagesCrossPlatformRulesTests {
   @Test func paletteSearchAndSwitcherRules() throws {
     func entry(_ id: String, _ title: String, keywords: [String] = []) -> PaletteEntry {
       .init(
@@ -146,58 +146,6 @@ private typealias Keys = AppShortcuts
     chk(SidebarToggle.toggled(.all) == .detailOnly, SidebarToggle.toggled(.detailOnly) == .all)
     chk(toggled == 1)
   }
-  @Test func boardAndUsageRules() throws {
-    var empty = ProjectBoardViewState(project: PData.boardState.project)
-    let emptyLane = empty.openingLane
-    empty.columns[3].cards = PData.boardState.columns[3].cards
-    var (drops, boardActs): ([String], ProjectBoardActions) = ([], ProjectBoardActions { _ in })
-    boardActs.accepts = { ($0 == .unread && $1 == .done) || ($0 == .done && $1 == .unread) }
-    boardActs.drop = { drops.append("\($0.id) \($1.rawValue)") }
-    var (dragID, targetLane): (String?, ProjectBoardLane?) = ("board_unread", .done)
-    func laneDrop(_ lane: ProjectBoardLane) -> ProjectBoardLaneDrop {
-      .init(
-        lane: lane, state: PData.boardState, actions: boardActs,
-        dragging: NativeValue(get: { dragID }, set: { dragID = $0 }),
-        targeted: NativeValue(get: { targetLane }, set: { targetLane = $0 }))
-    }
-    var cols = PData.boardState.columns
-    let focusBefore = (
-      ProjectBoardFocus.next(from: nil, .below, in: cols),
-      ProjectBoardFocus.next(from: "board_approval", .below, in: cols)
-    )
-    cols[2].cards = []
-    var cal = Calendar(identifier: .gregorian)
-    cal.timeZone = try req(TimeZone(identifier: "America/Los_Angeles"))
-    let timeline = UsageTimeline(
-      [
-        .init(day: "2026-03-09", costUsd: 7), .init(day: "2026-03-07", costUsd: 1.25),
-        .init(day: "2026-03-07", costUsd: 2), .init(day: "2026-03-08", costUsd: .nan),
-        .init(day: "not-a-day", costUsd: 10),
-      ], calendar: cal)
-    func day(_ raw: String) -> String? {
-      DailyCost(day: raw, costUsd: 1).day(in: cal).map {
-        let parts = cal.dateComponents([.year, .month, .day, .hour], from: $0)
-        return "\(parts.year ?? -1)/\(parts.month ?? -1)/\(parts.day ?? -1) \(parts.hour ?? -1)"
-      }
-    }
-    chk(
-      ProjectBoardLane.allCases.map(\.title) == [
-        "Draft", "Needs attention", "Working", "Unread", "Done",
-      ], emptyLane == .draft, empty.openingLane == .unread,
-      ProjectBoardDrag.cardID(ProjectBoardDrag.payload("s1")) == "s1",
-      ProjectBoardDrag.cardID("https://example.test") == nil,
-      laneDrop(.working).card("board_unread") == nil, laneDrop(.done).drop("board_unread"),
-      drops == ["board_unread done"], dragID == nil, targetLane == nil,
-      focusBefore == ("board_draft", "board_failed"),
-      ProjectBoardFocus.next(from: "board_approval", .right, in: cols) == "board_unread",
-      timeline.days == 3, timeline.points.map(\.offset) == [0, 2],
-      timeline.value(at: 0)?.cost == 3.25, timeline.value(at: 0.5) == nil,
-      timeline.value(at: 0.99)?.cost == 7, timeline.value(at: .nan) == nil,
-      day("2026-11-04") == "2026/11/4 0", day("2024-02-29") == "2024/2/29 0",
-      day("2026-02-29") == nil,
-      UsageSessionSort([KeyPathComparator(\.costUSD, order: .reverse)]) == .cost,
-      UsageSessionSort([KeyPathComparator(\.updatedAt, order: .reverse)]) == .recent)
-  }
 }
 #if os(macOS)
   @Suite("Palette, commands & focus UI", .serialized) @MainActor struct PaletteAndCommandsUITests {
@@ -255,9 +203,9 @@ private typealias Keys = AppShortcuts
           .sees("Archived conversation"), .exp(prefilledQueries == ["quiet launch 10"]))
       }
     }
-    @Test func quickPickInboxAndShortcutsSheet() async throws {
+    @Test func quickPickAndShortcutsSheet() async throws {
       let (performed, srcID, store) = (Val<[PaletteTarget]>([]), UUID(), try makeDefs())
-      let (pageLog, sources, isShown) = (ActionLog(), PagePaletteSources(), Val(true))
+      let isShown = Val(true)
       let choices: @MainActor (String) -> [PaletteEntry] = { sess in
         ["rename", "archive"].map {
           .init(
@@ -269,12 +217,6 @@ private typealias Keys = AppShortcuts
       archived.archivedSession = true
       var qpState = PalSt(scope: "Server", sessions: [entry("a", "Alpha"), archived])
       qpState.quickPickAvailable = true
-      let inboxActs = InboxActions(
-        open: { _ in }, markRead: { pageLog.add("read \($0.id)") }, reply: { _, _ in },
-        respond: { _, _ in })
-      let inboxItem = InboxItem(
-        id: "item", kind: .unread, sessionId: "s", sessionTitle: "Roadmap", preview: "Done",
-        date: .now)
       func makeQP() -> NSView {
         CommandPalette(state: qpState, commands: [], sessionActions: choices) {
           performed.value.append($0)
@@ -288,22 +230,11 @@ private typealias Keys = AppShortcuts
           .see(["Archive which session?"], hidden: ["Archived work"]), .ret,
           .exp(performed.value.isEmpty), .ret,
           .exp(performed.value == [.sessionCommand(source: srcID, session: "a", id: "archive")]),
-          .show(
-            InboxView(state: .init(items: [inboxItem]), actions: inboxActs, store: store).makeView(
-              in: ctx(\.pagePaletteSources, sources))),
           .act { win in
-            try #require(await win.waitUntil { !sources.visible.isEmpty })
-            let markRead = try req(
-              sources.entries(for: qpState).first { $0.title == "Mark “Roadmap” as read" })
-            guard case .pageCommand(let pageSrc, let cmdID) = markRead.target else {
-              Issue.record("missing page cmd")
-              return
-            }
-            sources.perform(source: pageSrc, id: cmdID, state: qpState)
             store.set(false, forKey: ComposerPreferences.submitWithCommandReturnKey)
             KeyboardShortcutsSheet(nestedAgents: true, terminalSplit: true, defaults: store)
               .present(in: Ctx(view: win.host)) { isShown.value = false }
-          }, pageLog.got(["read item"]), .sht(), .has("⇧Return or ⌥Return"),
+          }, .sht(), .has("⇧Return or ⌥Return"),
           .run { store.set(true, forKey: ComposerPreferences.submitWithCommandReturnKey) },
           .exp(try settled { try !scr.shows("⇧Return or ⌥Return") }), .esc, .sht(false),
           .exp(!isShown.value))
@@ -573,199 +504,29 @@ private typealias Keys = AppShortcuts
       }
     }
   }
-  @Suite("Project board, workflows & usage UI", .serialized) @MainActor
-  struct BoardWorkflowsAndUsageUITests {
-    @Test func projectBoardFlows() async throws {
-      let (log, sources) = (ActionLog(), PagePaletteSources())
-      var actions = ProjectBoardActions(open: log.tap("open"))
-      actions.quickView = { log.add("quick \($0 ?? "none")") }
-      actions.setUnread = { log.add("unread \($0.id) \($1)") }
-      actions.sessions = SessionListActions(fork: { log.add("fork \($0.id)") })
-      (actions.loadMore, actions.retry, actions.toggleComposer) = (
-        log.tap("more"), log.tap("retry"), log.tap("composer")
-      )
-      var projActs = SidebarActions(sessions: SessionListActions())
-      projActs.openProjectSettings = { log.add("settings \($0.id)") }
-      let (boardState, env) = (Val(PData.boardState), ctx(\.pagePaletteSources, sources))
-      let slot = ObservedSlot {
-        ProjectBoardView(
-          state: boardState.value, actions: actions, projectActions: projActs,
-          composer: { lbl("Floating composer") }, quickView: { lbl("Chat of \($0)") })
-      } apply: { view, box in
-        box.mount({ view.makeView(in: env) }, { view.update($0, in: env) })
-      }
-      try await withWindow(slot, width: 1_440, height: 820, appearance: .aqua) { shown in
-        let id = PData.boardState.project.id
-        try await shown.drive(
-          .has("Fix flaky SSE reconnect test", "2\u{00A0}nested"),
-          .hit("project-board-card-board_unread"),
-          .act { scr in
-            let frm = try scr.withAccessibilityTree {
-              try scr.accessibilityFrame("project-board-card-board_unread")
-            }
-            try scr.hover(frm.center)
-            try scr.clickElement("project-board-peek-board_unread")
-            try scr.choose("Mark as read", in: try req(scr.contextMenu(at: frm.center)))
-          }, .hit("project-board-new-session", "project-board-settings"),
-          log.got([
-            "open board_unread", "quick board_unread", "unread board_unread false", "composer",
-            "settings proj_docs",
-          ]),
-          .act { scr in
-            try #require(await scr.waitUntil { !sources.visible.isEmpty })
-            var palSt = PalSt(scope: "Server", sessions: [])
-            palSt.quickPickAvailable = true
-            let entry = try req(
-              sources.entries(for: palSt).first { $0.id.hasSuffix("-settings-\(id)") })
-            if case .pageCommand(let pageSrc, let cmdID) = entry.target {
-              sources.perform(source: pageSrc, id: cmdID, state: palSt)
-            }
-          }, log.got(["settings \(id)"]),
-          .run {
-            boardState.value.quickViewID = "board_unread"
-            (boardState.value.isComposerShown, boardState.value.hasMore) = (true, true)
-          }, .wait, .has("Chat of board_unread", "Floating composer"),
-          .hit(
-            "project-board-quick-view-open", "project-board-quick-view-close",
-            "project-board-load-more"), log.got(["open board_unread", "quick none", "more"]),
-          .run { boardState.value.phase = .failed(message: "Server unreachable") }, .wait,
-          .hit("project-board-retry"), log.got(["retry"]))
-      }
-    }
-    @Test func workflowsFlows() async throws {
-      let log = ActionLog()
-      var (wfActs, detActs) = (WorkflowsActions(), WorkflowDetailActions())
-      (wfActs.search, wfActs.open, wfActs.run, wfActs.clone) = (
-        { log.add("search [\($0)]") }, log.tap("open"), log.tap("run"), log.tap("clone")
-      )
-      (detActs.run, detActs.clone, detActs.editPlan, detActs.savePlan) = (
-        log.tap("run"), log.tap("clone"), log.tap("edit plan"), log.tap("save plan")
-      )
-      (detActs.chooseProposedDescription, detActs.openSession, detActs.loadMoreRuns) = (
-        log.tap("proposed"), log.tap("session"), log.tap("more runs")
-      )
-      detActs.runControl = { log.add("control \($0) \($1)") }
+  @Suite("Run workflow sheet UI", .serialized) @MainActor
+  struct RunWorkflowSheetUITests {
+    @Test func runWorkflowSheetFlow() async throws {
       let sent = Val<[RunWorkflowRequest]>([])
       let source = WorkflowRunSource(
         choices: { _ in
           var choices = RunWorkflowChoices()
-          (choices.rows, choices.hasAny) = (PData.workflows.yours.rows.filter { !$0.isDraft }, true)
+          choices.rows = [
+            WorkflowRowState(id: "wf_triage", name: "Triage flaky tests", description: "Rerun."),
+            WorkflowRowState(id: "wf_review", name: "Review a pull request", description: "Read."),
+          ]
+          choices.hasAny = true
           return choices
         }, run: { sent.value.append($0) })
-      var (prop, sharedWF) = (PData.workflowDetail, PData.workflowDetail)
-      var draftWF = WorkflowDetailState(id: "wf", name: "Release notes", description: "Draft.")
-      (prop.proposedDescription, prop.hasUnsavedPlan) = ("Rerun it twice.", true)
-      (prop.canRun, sharedWF.sharedBy, draftWF.isDraft) = (false, "Ada Lovelace", true)
-      func det(_ state: WorkflowDetailState) -> NSView {
-        WorkflowDetailView(state: state, actions: detActs, planner: nil).makeView(in: .init())
-      }
       try await withSlot(
-        WorkflowsView(state: PData.workflows, actions: wfActs).makeView(), width: 1_000,
-        height: 1_600
+        RunWorkflowSheet(source: source, close: {}).makeView(), width: 640, height: 520
       ) { scr in
         try await scr.drive(
-          .hit("workflow-wf_review"), .srch("tr"), .pick("Run"),
-          .act { try $0.choose("Clone", inPopUp: try req($0.popUps.dropFirst().first)) },
-          .exp(
-            try scr.titles(inPopUp: try req(scr.popUps.last)).filter { !$0.isEmpty } == [
-              "Run", "Clone",
-            ]
-              && ["open wf_review", "run wf_triage", "clone wf_release"].allSatisfy(
-                log.take().contains)
-              && WorkflowDeletePrompt.ready(
-                id: "wf", name: "Triage", automations: ["Nightly", "Weekly"]
-              ).automationsTitle == "This workflow is used by 2 automations"),
-          .show(RunWorkflowSheet(source: source, close: {}).makeView()),
           .hit("run-workflow-pick-wf_triage", "run-workflow-run"),
           .exp(
             sent.value == [
               .init(description: "", reviewPlanFirst: false, savedWorkflowID: "wf_triage")
-            ]), .show(det(PData.workflowDetail)),
-          .hit(
-            "workflow-detail-run", "workflow-detail-clone", "workflow-run-stop-run_1",
-            "workflow-runs-more", "workflow-run-open-run_3"),
-          log.got(["run", "clone", "control run_1 stop", "more runs", "session s_done"]),
-          .show(det(prop)),
-          .hit(
-            "workflow-detail-use-proposed-description", "workflow-save-plan", "workflow-detail-run"),
-          log.got(["proposed true", "save plan"]), .show(det(sharedWF)),
-          .hit("workflow-detail-edit"), log.got([]), .show(det(draftWF)),
-          .hit("workflow-create-plan"), log.got(["edit plan"]))
-      }
-    }
-    @Test func usageFlows() async throws {
-      typealias USt = UsageViewState
-      func row(_ id: String, cost: Double, age: TimeInterval = 60) -> UsageSessionRow {
-        .init(
-          id: id, title: "Session \(id)", model: "Opus", harness: "Claude", updatedAt: .now - age,
-          costUSD: cost)
-      }
-      let (log, dates) = (ActionLog(), Val<[Date]>([]))
-      var acts = UsageActions(formatCost: { String(describing: $0) })
-      acts.setRange = {
-        log.add("range \($0.rawValue)")
-        dates.value = [$1, $2]
-      }
-      (acts.openSession, acts.retry) = (log.tap("open"), log.tap("retry"))
-      let initial = USt(
-        totalText: "$15.00",
-        sessions: [
-          row("a", cost: 9, age: 500), row("b", cost: 1, age: 900), row("c", cost: 5, age: 60),
-        ])
-      let phoneLog = ActionLog()
-      let order = Val([KeyPathComparator(\UsageSessionRow.updatedAt, order: .reverse)])
-      try await withSlot(width: 900, height: 1_100) { scr in
-        let usageCtx = Ctx(view: scr.host).setting(\.locale, Locale(identifier: "en_US"))
-        @MainActor func usage(_ state: USt) -> UIStep {
-          .show(UsageView(state: state, actions: acts).makeView(in: usageCtx))
-        }
-        try await scr.drive(
-          usage(initial), .seg(0), .seg(4), log.got(["range week", "range custom"]),
-          .act { win in
-            let pickers = win.views(NSDatePicker.self).sorted {
-              $0.frameIn().minX < $1.frameIn().minX
-            }
-            try #require(pickers.count == 2)
-            try win.step(pickers[0], element: 2, upward: true)
-            let (table, header) = (try req(win.list), try req(win.list?.headerView))
-            @MainActor func openTop() throws {
-              let rect = table.frameOfCell(atColumn: 0, row: 0)
-              try win.click(table.convert(pos(rect.minX + 20, rect.midY), to: win.host))
-            }
-            let costRect = header.headerRect(ofColumn: 4)
-            try openTop()
-            for _ in 0..<2 {
-              _ = (try win.click(header.convert(costRect.center, to: win.host)), try openTop())
-            }
-            let opens = log.take()
-            chk(dates.value[0] <= dates.value[1], opens.first == "open c")
-            chk(Set(opens.dropFirst()) == ["open a", "open b"])
-          }, usage(USt(loadError: "Server down")), .lastCtl, log.got(["retry"]),
-          usage(
-            USt(
-              totalText: "$1.00",
-              daily: [
-                .init(day: "2026-11-01", costUsd: .nan),
-                .init(day: "2026-11-02", costUsd: .infinity),
-              ], sessions: [row("x", cost: .nan)])), .has("Daily cost"),
-          usage(USt(isLoading: true)), .not("Total cost"), usage(USt()),
-          .has("0 sessions", "No sessions in this range"), .resz(400, 300),
-          .show(
-            UsageDailyChart(
-              daily: [
-                .init(day: "2026-11-01", costUsd: 3.5), .init(day: "2026-11-02", costUsd: 7.25),
-              ], formatCost: { "cost \($0)" }
-            ).makeView(in: .init())), .act { try $0.hover(pos(240, 150)) }, .has("cost 7.25"),
-          .show(
-            UsageSessionList(
-              sessions: [row("a", cost: 1), row("b", cost: 9)], sortOrder: order.binding,
-              openSession: phoneLog.tap("open")
-            ).makeView()), .pick("Cost"), .ctl(2),
-          .exp(UsageSessionSort(order.value) == .cost && phoneLog.entries == ["open b"]),
-          .show(
-            UsageSessionList(
-              sessions: [row("a", cost: 1)], sortOrder: order.binding, openSession: nil
-            ).makeView()), .exp(scr.controlFrames.count == 1))
+            ]))
       }
     }
   }

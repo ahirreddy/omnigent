@@ -33,11 +33,6 @@ struct NestedComposer: Equatable {
     }
   }
 }
-struct NewSessionWorkflow: Hashable {
-  var launch: WorkflowLaunch
-  var reviewPlanFirst = false
-  var plannerDraft: String?
-}
 struct LaunchSkillsRequest: Hashable {
   var target: LaunchCompletionsStore.Target?
   var unavailable: String?
@@ -65,7 +60,6 @@ struct LaunchSkillsRequest: Hashable {
   var mcpServices: [String] = []
   @ObservationIgnored var didReadMcpServices = false
   var nested: NestedComposer?
-  var workflow: NewSessionWorkflow?
   var limitsMachines = false
   var allowedMachineIDs: Set<String> = []
   @ObservationIgnored var hostCheckInterval = Duration.seconds(2)
@@ -201,7 +195,7 @@ struct LaunchSkillsRequest: Hashable {
     var selection = startingSelection(creation)
     selection.projectId = project?.id
     selection.mcpRegistryServices = mcpLaunchServices(creation)
-    let (title, message) = workflowStart(text: text, selection: &selection)
+    let (title, message) = (name.trimmedText, text)
     let target = isSandbox ? sandbox.target(creation.catalog.value) : nil
     Task {
       if let target {
@@ -410,7 +404,7 @@ struct LaunchSkillsRequest: Hashable {
     let placeholder =
       nested != nil
       ? NestedComposer.placeholder
-      : workflowPlaceholder ?? project.map { "Start a new session in \($0.name)" }
+      : project.map { "Start a new session in \($0.name)" }
         ?? "Describe a task to start a new session\u{2026}"
     let delivery: DeliveryState =
       if let error = attachmentError ?? projectError, creation.phase == .editing {
@@ -485,7 +479,6 @@ struct LaunchSkillsRequest: Hashable {
       hosts: ComposerHosts(hosts: hosts, selectedID: hostID), approvalModes: approvalChoices(agent),
       purpose: .start, context: context)
     state.submitWithCommandReturn = submitWithCommandReturn
-    state.sendsWithoutText = sendsWorkflowWithoutText
     if let launch {
       (state.slashCommands, state.slashCommandsNote) = (launch.skills, launch.skillsNote)
       state.mentionCandidates = launch.mentionCandidates
@@ -584,7 +577,7 @@ extension NewSessionForm {
     return menu
   }
   func heading(branded: String?) -> String? {
-    nested != nil ? NestedComposer.heading : workflowHeading ?? project?.name ?? branded
+    nested != nil ? NestedComposer.heading : project?.name ?? branded
   }
   func loadNested(_ creation: CreationStore) async {
     guard let sourceID = nested?.sourceID else { return }
@@ -673,83 +666,6 @@ extension NewSessionForm {
   }
   func nestedCreated(_ sessionID: String, _ creation: CreationStore) {
     if let nested { creation.nestedDraftCreated(key: nested.draftKey, sessionID: sessionID) }
-  }
-  var workflowHeading: String? {
-    switch workflow?.launch {
-    case .run(let target): "Run \u{201C}\(target.name)\u{201D}"
-    case .plan(let target, _): "Plan \u{201C}\(target.name)\u{201D}"
-    case nil: nil
-    }
-  }
-  var workflowSubtitle: String? {
-    switch workflow?.launch {
-    case .run(let target): target.description
-    case .plan: "Starts a session where the agent drafts this workflow\u{2019}s plan with you."
-    case nil: nil
-    }
-  }
-  var workflowPlaceholder: String? {
-    if case .run = workflow?.launch {
-      "Optional. Instructions to customize the workflow."
-    } else {
-      nil
-    }
-  }
-  var sendsWorkflowWithoutText: Bool { if case .run = workflow?.launch { true } else { false } }
-  func takeWorkflowLaunch(_ creation: CreationStore) -> String? {
-    guard let launch = creation.workflowLaunch else { return nil }
-    (creation.workflowLaunch, workflow) = (nil, NewSessionWorkflow(launch: launch))
-    if case .plan(_, let prompt) = launch { return prompt }
-    return nil
-  }
-  func workflowStart(text: String, selection: inout OmnigentCoreFFI.CreationSelection) -> (
-    title: String, message: String
-  ) {
-    let typed = name.trimmedText
-    switch workflow?.launch {
-    case .run(let target):
-      selection.workflowId = target.id
-      return (
-        typed,
-        runSavedWorkflowPrompt(
-          workflowId: target.id, workflowName: target.name, details: text,
-          reviewPlanFirst: workflow?.reviewPlanFirst == true)
-      )
-    case .plan(let target, _):
-      let title = typed.isEmpty ? "Plan workflow: \(target.name)" : typed
-      guard !isSandbox else { return (title, text) }
-      workflow?.plannerDraft = text
-      return (title, "")
-    case nil: return (typed, text)
-    }
-  }
-  func workflowControls(clearDraft: @escaping VoidAction, openWorkflow: IDAction?)
-    -> NewSessionWorkflowControls?
-  {
-    guard let launch = workflow?.launch else { return nil }
-    var review: NativeValue<Bool>?
-    if case .run = launch {
-      review = NativeValue(
-        get: { self.workflow?.reviewPlanFirst == true },
-        set: { self.workflow?.reviewPlanFirst = $0 })
-    }
-    return NewSessionWorkflowControls(reviewPlanFirst: review) {
-      self.workflow = nil
-      clearDraft()
-      openWorkflow?(launch.target.id)
-    }
-  }
-  func planningStarted(
-    _ sessionID: String, creation: CreationStore, workflows: WorkflowsStore?,
-    openWorkflow: IDAction?
-  ) -> Bool {
-    guard case .plan(let target, _) = workflow?.launch, let workflows else { return false }
-    if let draft = workflow?.plannerDraft { creation.leaveDraft(draft, inSession: sessionID) }
-    Task {
-      await workflows.setPlanningSession(target.id, sessionID: sessionID)
-      openWorkflow?(target.id)
-    }
-    return true
   }
   func loadMcpServices(_ creation: CreationStore) async {
     if !didReadMcpServices {

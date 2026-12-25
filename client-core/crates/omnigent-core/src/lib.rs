@@ -11,8 +11,6 @@
 
 pub mod attachments;
 pub mod auth;
-pub mod automation_triggers;
-pub mod canvas;
 mod client;
 pub mod config;
 pub mod creation;
@@ -35,7 +33,6 @@ pub mod mentions;
 pub mod message_cache;
 pub mod nested_creation;
 pub mod notifications;
-pub mod project_board;
 pub mod read_state;
 pub mod realtime;
 pub mod reconcile;
@@ -45,7 +42,6 @@ pub mod remote_browser;
 pub mod reply_draft;
 pub mod sandbox;
 pub mod sandbox_state;
-pub mod schedule;
 pub mod server_url;
 pub mod session_attention;
 pub mod session_environment;
@@ -73,7 +69,7 @@ pub use client::{
     project_settings, projects, pull_request_detail, pull_request_discovery, pull_request_edits,
     pull_request_lifecycle, pull_request_publication, pull_request_queue, pull_requests, rewind,
     server_admin, session_mcp, session_search, session_tools, sessions, share, sidebar_snapshot,
-    stream_log, usage, user_settings, workspace_comparison, workspace_file_link,
+    stream_log, user_settings, workspace_comparison, workspace_file_link,
 };
 pub use discovery::{ServerDiscovery, discovery_from_response, manifest_request};
 pub use error::CoreError;
@@ -81,3 +77,14 @@ pub use omnigent_protocol::AuthMode;
 
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
+
+/// Days since 1970-01-01 for a proleptic Gregorian date.
+#[must_use]
+pub(crate) const fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}

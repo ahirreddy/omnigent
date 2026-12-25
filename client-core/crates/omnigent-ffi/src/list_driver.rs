@@ -9,9 +9,7 @@ use omnigent_core::http::TransportError;
 use omnigent_core::message_cache::SavedProjects;
 use omnigent_core::project_settings::ProjectSortMode as CoreSortMode;
 use omnigent_core::projects::ProjectSummary as CoreProject;
-use omnigent_core::sessions::{
-    CANVAS_PAGE_LIMIT, DEFAULT_PAGE_LIMIT, ListedSessions, SessionPage, SessionSummary,
-};
+use omnigent_core::sessions::{DEFAULT_PAGE_LIMIT, ListedSessions, SessionPage, SessionSummary};
 use omnigent_core::sidebar_snapshot::SidebarSnapshot;
 
 use crate::engine::{Engine, Msg};
@@ -43,6 +41,7 @@ pub(crate) enum ListMsg {
 }
 pub(crate) const LIST_RECONCILE_INTERVAL_MS: u64 = 60_000;
 pub(crate) const HELD_PAGE_MAX_MS: u64 = 1_500;
+const MAX_LIST_PAGE_LIMIT: u32 = 1_000;
 
 #[derive(Default)]
 pub(crate) struct ListWindow {
@@ -75,12 +74,12 @@ struct ReloadPages {
 impl_fns! {
     ReloadPages {
         fn new(rows: u32) -> Option<Self> =>
-            (rows > CANVAS_PAGE_LIMIT).then(|| Self { remaining: rows, pages: Vec::new(), cursors: BTreeSet::new(), more_requested: false });
+            (rows > MAX_LIST_PAGE_LIMIT).then(|| Self { remaining: rows, pages: Vec::new(), cursors: BTreeSet::new(), more_requested: false });
         fn next_read(&mut self, page: &SessionPage) -> Result<Option<(String, u32)>, SessionError> => {
             self.remaining = self.remaining.saturating_sub(u32_of(page.selected_rows));
             match &page.next_cursor {
                 Some(cursor) if !self.cursors.insert(cursor.clone()) => Err(SessionError::InvalidPagination),
-                Some(cursor) if self.remaining > 0 => Ok(Some((cursor.clone(), self.remaining.min(CANVAS_PAGE_LIMIT)))),
+                Some(cursor) if self.remaining > 0 => Ok(Some((cursor.clone(), self.remaining.min(MAX_LIST_PAGE_LIMIT)))),
                 _ => Ok(None),
             }
         };
@@ -113,7 +112,7 @@ impl_fns! {
                 page.rows.retain(|r| !removed.contains(r.id.as_str()));
             }
         };
-        pub(crate) fn reload_limit(&self) -> u32 => self.rows.clamp(DEFAULT_PAGE_LIMIT, CANVAS_PAGE_LIMIT);
+        pub(crate) fn reload_limit(&self) -> u32 => self.rows.clamp(DEFAULT_PAGE_LIMIT, MAX_LIST_PAGE_LIMIT);
     }
     Engine {
         pub(crate) fn list_message(&mut self, message: ListMsg) => match message {

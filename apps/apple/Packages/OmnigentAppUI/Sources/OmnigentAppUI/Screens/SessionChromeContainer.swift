@@ -263,120 +263,21 @@ public struct ApprovalLinkRequest: Identifiable, Hashable, Sendable {
     }
   }
 }
-struct ProjectBoardContainer: PageAdapter {
+struct ProjectRedirectPage: PageAdapter {
   let session: ServerSession
   let folderID: String
-  let sidebarActions: SidebarActions
-  let details: Set<SessionRowDetail>
-  let open: IDAction
   let newSession: @MainActor (SessionProject) -> Void
-  let chat: (String) -> NativeView
-  var local = BoardState()
   var identity: AnyHashable { [AnyHashable(ObjectIdentifier(session)), AnyHashable(folderID)] }
-  @Observable final class BoardState {
-    var filter = ""
-    var isComposerShown = false
-    var highlighted: Set<String> = []
-    @ObservationIgnored var known: Set<String> = []
-    @ObservationIgnored var arrivalsLoaded = false
-    @ObservationIgnored var previews: ProjectBoardPreviews?
-    @ObservationIgnored var showing = false
-    @ObservationIgnored lazy var boardsOn = StoredPreference(
-      InterfacePreferences.projectBoardKey, default: true)
-    @ObservationIgnored lazy var harness = StoredPreference(
-      InterfacePreferences.harnessIconKey, default: HarnessIconStyle.default)
-    func noteArrivals(_ ids: Set<String>, sessions: [CoreSession]) {
-      guard arrivalsLoaded else {
-        (arrivalsLoaded, known) = (true, ids)
-        return
-      }
-      guard !ids.isSubset(of: known) else { return }
-      let arrived = Set(
-        boardArrivals(
-          sessions: sessions, knownIds: Array(known), now: Int64(Date().timeIntervalSince1970)))
-      known.formUnion(ids)
-      guard !arrived.isEmpty else { return }
-      highlighted.formUnion(arrived)
-      Task { [weak self] in
-        if (try? await Task.sleep(for: .seconds(2))) != nil { self?.highlighted.subtract(arrived) }
-      }
-    }
-  }
-  private var list: ListStore { session.connection.sessionList }
   func render(in page: PageAdapterContent<Self>) {
+    let list = session.connection.sessionList
     let offered = session.connection.pages?.offered
-    let project = list.projects.first { projectFolderId(project: $0) == folderID }
-    if let project, offered?.projectKanban == true, local.boardsOn.value {
-      let status = list.paging.projects[folderID]
-      if page.isVisible, !local.showing {
-        local.showing = true
-        list.paging.setBoardShown(folderID, true)
-        if status?.isLoaded != true { list.paging.loadProject(project) }
-      }
-      let folder = ProjectBoardAdapter.folder(project)
-      let previews = local.previews ?? ProjectBoardPreviews(core: session.connection.core)
-      local.previews = previews
-      let filter = local.filter
-      let board = ProjectBoardAdapter.board(
-        project: project, list: list, filter: filter, previews: previews.previews)
-      var state = ProjectBoardViewState(
-        project: folder, columns: board.columns,
-        phase: ProjectBoardAdapter.phase(folderID, paging: list.paging))
-      let pages = list.paging.projects[folderID]
-      state.hasMore = pages?.isLoaded == true && pages?.hasMoreAfter == true
-      state.isLoadingMore = pages?.isLoaded == true && pages?.isLoading == true
-      (state.filter, state.details, state.harnessIcon) = (filter, details, local.harness.value)
-      if page.isVisible, state.phase == .loaded {
-        local.noteArrivals(board.sessionIDs, sessions: board.sessions)
-      }
-      (state.arrivals, state.quickViewID) = (local.highlighted, session.tabs.quickViewSessionID)
-      state.isComposerShown = local.isComposerShown
-      state.projects = list.projects.map(ProjectBoardAdapter.folder)
-      let (context, compact, tabs, list, open) = (
-        page.context, page.isCompactHorizontal, session.tabs, list, open
-      )
-      var actions = ProjectBoardActions { id in
-        tabs.quickViewSessionID = nil
-        open(id)
-      }
-      if !compact { actions.quickView = { tabs.quickViewSessionID = $0 } }
-      actions.setFilter = { local.filter = $0 }
-      actions.accepts = { boardDropAction(from: $0, to: $1) != nil }
-      let setUnread: @MainActor (ProjectBoardCard, Bool) -> Void = { card, unread in
-        for id in ProjectBoardAdapter.readMarks(card, unread: unread, list: list) {
-          Task { await list.setUnread(id, unread) }
-        }
-      }
-      actions.setUnread = setUnread
-      actions.drop = { card, lane in
-        if let action = boardDropAction(from: card.lane, to: lane) {
-          setUnread(card, action == .markUnread)
-        }
-      }
-      actions.loadPreview = {
-        await previews.load(
-          $0.id, updatedAt: $0.session.updatedAt, isWorking: $0.session.attention == .working)
-      }
-      let loadProject: VoidAction = { list.paging.loadProject(project) }
-      (actions.loadMore, actions.retry) = (loadProject, loadProject)
-      actions.sessions = sidebarActions.sessions
-      actions.toggleComposer = {
-        if compact { newSession(folder) } else { local.isComposerShown.toggle() }
-      }
-      page.show(
-        ProjectBoardView(
-          state: state, actions: actions, projectActions: sidebarActions,
-          composer: {
-            NewSessionContainer(
-              connection: session.connection, open: { _ in local.isComposerShown = false },
-              project: project, isFloating: true
-            ).makeView(in: context)
-          }, quickView: chat))
-      return
-    }
-    stop()
-    if let project, offered != nil {
-      page.load("new session", key: folderID) { newSession(ProjectBoardAdapter.folder(project)) }
+    if let project = list.projects.first(where: { projectFolderId(project: $0) == folderID }),
+      offered != nil
+    {
+      let folder = SessionProject(
+        id: projectFolderId(project: project), name: project.name, sessionIds: [],
+        projectID: project.id, icon: project.icon, isMuted: project.muted)
+      page.load("new session", key: folderID) { newSession(folder) }
     } else if offered != nil, list.projectSortMode != nil || list.projectsError != nil {
       page.unavailable(
         "Project Not Found", symbol: "folder.badge.questionmark",
@@ -384,12 +285,6 @@ struct ProjectBoardContainer: PageAdapter {
       return
     }
     page.show(LoadingCaptionView(title: "Opening the project\u{2026}"))
-  }
-  func stop() {
-    guard local.showing else { return }
-    local.showing = false
-    list.paging.setBoardShown(folderID, false)
-    session.tabs.quickViewSessionID = nil
   }
 }
 @Observable final class ProjectSettingsFlow: Identifiable {

@@ -43,14 +43,9 @@ fns! {
         let whole = preview_text(&text, usize::MAX, usize::MAX);
         Some(LatestOutput { item_id: item.id.clone(), full_text: (preview != whole).then_some(text), preview })
     });
-    #[must_use]
-    pub fn last_reply(items: &[ConversationItem]) -> Option<String> =>
-        items.iter().rev().find_map(|item| reply_text(&item.data));
 }
 
 client_methods! {
-    pub async fn last_reply(&self, session_id: &str) -> Option<String> =>
-        Ok(last_reply(&self.history_page(session_id, None, SCAN_ITEMS).await?.items));
     pub async fn latest_output(&self, session_id: &str) -> Option<LatestOutput> =>
         Ok(latest_output(&self.history_page(session_id, None, SCAN_ITEMS).await?.items));
 }
@@ -66,11 +61,6 @@ mod tests {
             "id": "a", "type": "message", "role": "assistant",
             "content": [{"type": "input_text", "text": "typed"}, {"type": "output_text", "text": "said"}]
         })).unwrap();
-        let items: Vec<ConversationItem> = serde_json::from_value(json!([
-            {"id": "a", "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": " Fixed it. "}]},
-            {"id": "b", "type": "error", "code": "x", "message": "Runner exited", "level": "error"},
-            {"id": "c", "type": "function_call", "name": "ls", "call_id": "c1", "arguments": "{}"}
-        ])).unwrap();
         let t = RouteTransport::local();
         t.ok("/v1/sessions/s1/items", r#"{"data":[{"id":"i4","type":"function_call","name":"ls","call_id":"c","arguments":"{}"},{"id":"i3","type":"message","role":"assistant","content":[{"type":"output_text","text":"Done.\nAll 24 tests pass."}]},{"id":"i2","type":"message","role":"user","content":[{"type":"input_text","text":"go"}]}],"has_more":false}"#)
             .ok("/v1/sessions/s2/items", r#"{"data":[{"id":"e1","type":"error","code":"x","message":"Runner exited","level":"error"},{"id":"e0","type":"error","code":"y","message":"FYI","level":"info"}],"has_more":false}"#)
@@ -79,7 +69,7 @@ mod tests {
         let reply = run(core.latest_output("s1")).unwrap().unwrap();
         eqs! {
             (preview_text("\n a \n\n b \n c \n d", 100, 3), preview_text("abcdef", 4, 3), preview_text("abc", 3, 3)) => ("a\nb\nc".into(), "abc\u{2026}".into(), "abc".into());
-            (latest_output(&[item]).unwrap().preview.as_str(), last_reply(&items).as_deref(), last_reply(&items[1..])) => ("said", Some("Fixed it."), None);
+            latest_output(&[item]).unwrap().preview.as_str() => "said";
             (reply.item_id.as_str(), reply.preview.as_str(), reply.full_text) => ("i3", "Done.\nAll 24 tests pass.", None);
             (run(core.latest_output("s2")).unwrap().unwrap().preview.as_str(), run(core.latest_output("s3"))) => ("Runner exited", Ok(None));
         }

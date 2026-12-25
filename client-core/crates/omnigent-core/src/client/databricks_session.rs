@@ -224,7 +224,7 @@ fns! {
         if fields.next()? != "GMT" || !(1970..=9999).contains(&year) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
             return None;
         }
-        let days = u64::try_from(crate::schedule::days_from_civil(year, month, day)).ok()?;
+        let days = u64::try_from(crate::days_from_civil(year, month, day)).ok()?;
         (days * 86_400 + hour * 3_600 + minute * 60 + second).checked_mul(1000)
     };
 }

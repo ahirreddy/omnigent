@@ -249,7 +249,7 @@ methods! {
         let (year, month, day) = (fixed_number(parts.next()?, 4)?, fixed_number(parts.next()?, 2)?, fixed_number(parts.next()?, 2)?);
         if parts.next().is_some() || !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) { return None; }
         let (millis, offset_min) = lut! { time; Some(t) => time_of_day(t)?; None => (0, 0); };
-        Some(crate::schedule::days_from_civil(year, month, day) * 86_400_000 + millis - offset_min * 60_000)
+        Some(crate::days_from_civil(year, month, day) * 86_400_000 + millis - offset_min * 60_000)
     }
     fn time_of_day(time: &str) -> Option<(i64, i64)> {
         let (hours, rest) = take_digits(time, 2)?;

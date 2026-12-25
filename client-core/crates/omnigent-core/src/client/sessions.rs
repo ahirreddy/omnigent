@@ -33,9 +33,7 @@ const TERMINAL_PROMPT_BLOCKED_ON: &str = "terminal prompt";
 pub const INVENTORY_PAGE_LIMIT: u32 = 500;
 pub const DEFAULT_PAGE_LIMIT: u32 = 50;
 pub const OLDER_HISTORY_PAGE_LIMIT: u32 = 200;
-pub const CANVAS_PAGE_LIMIT: u32 = 1_000;
 pub const PINNED_PAGE_LIMIT: u32 = 50;
-pub const MAX_CANVAS_SESSIONS: usize = 5_000;
 pub(super) const EXPAND_FAMILIES: (&str, &str) = ("expand_families", "true");
 
 client_enums! {
@@ -52,7 +50,6 @@ enum ListScope {
     Active,
     Inventory,
     Archived,
-    Canvas,
     Pinned,
 }
 client_records! {
@@ -531,7 +528,6 @@ fns! {
         let extra: &[(&str, &str)] = match scope {
             ListScope::Active => &[("visibility", "all")],
             ListScope::Pinned => &[("visibility", "all"), ("pinned", "true")],
-            ListScope::Canvas => &[("order", "desc"), ("kind", "default"), ("visibility", "mine"), ("include_archived", "false")],
             ListScope::Visible => &[("include_archived", "true"), ("visibility", "all")],
             ListScope::Archived => &[("include_archived", "true"), ("visibility", "archived")],
             ListScope::Inventory => &[("include_archived", "true"), ("visibility", "all"), ("kind", "any")],
@@ -601,9 +597,6 @@ client_methods! {
     };
     pub async fn session_inventory(&self) -> Vec<SessionSummary> =>
         dispatch!(self, self.collect_session_pages(ListScope::Inventory, INVENTORY_PAGE_LIMIT, None, |_| true, |_| {}).await);
-    pub async fn canvas_sessions(&self, viewer_id: Option<&str>) -> Vec<SessionSummary> => self.canvas_sessions_with_progress(viewer_id, |_| {}).await;
-    pub async fn canvas_sessions_with_progress(&self, viewer_id: Option<&str>, on_page: impl FnMut(&[SessionSummary])) -> Vec<SessionSummary> =>
-        dispatch!(self, self.collect_session_pages(ListScope::Canvas, CANVAS_PAGE_LIMIT, Some(MAX_CANVAS_SESSIONS), |s| crate::canvas::is_canvas_session(s, viewer_id), on_page).await);
     async fn list_page(&self, after: Option<&str>, limit: u32, scope: ListScope) -> SessionPage =>
         self.read_list(&list_query(after, limit, scope)?, after).await;
     pub(super) async fn read_list(&self, query: &[(&'static str, String)], after: Option<&str>) -> SessionPage => {
@@ -867,7 +860,7 @@ mod tests {
         chk! { bad_pin => Err(E::DeliveryUncertain { .. }); bad_arr => Err(E::MalformedResponse { .. }); wrong_id => Err(E::MalformedResponse { detail }) if detail.contains("conv_b"); }
     }
     #[test]
-    fn remove_events_canvas_and_cycles() {
+    fn remove_events_and_cycles() {
         use SessionError as E;
         let live_t = RouteTransport::local();
         live_t.writable_session("[]");
@@ -887,37 +880,13 @@ mod tests {
         idle.record_stream_event("conv_a", &evt("conv_a"));
         let c2 = connected(RouteTransport::local());
         let tr2 = c2.transport();
-        tr2.ok("/v1/sessions", r#"{"data":[{"id":"a","status":"idle","created_at":1,"updated_at":9},{"id":"b","status":"idle","created_at":1,"updated_at":8,"owner":"other"},{"id":"c","status":"idle","created_at":1,"updated_at":7,"archived":true}],"has_more":true,"last_id":"c"}"#)
-           .respond(None, "/v1/sessions", Some("c"), Reply::json(200, r#"{"data":[{"id":"d","status":"idle","created_at":1,"updated_at":6,"parent_session_id":"a"},{"id":"e","status":"running","created_at":1,"updated_at":5}],"has_more":false}"#));
-        let mut partial = Vec::new();
-        let ids: Vec<_> = run(c2.canvas_sessions_with_progress(Some("me"), |rows| {
-            partial.push(rows.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
-        }))
-        .unwrap()
-        .into_iter()
-        .map(|s| s.id)
-        .collect();
-        let req = tr2
-            .taken()
-            .into_iter()
-            .find(|r| r.url.contains("/v1/sessions?"))
-            .unwrap();
         let pg = |id: &str| json!({"data": [row(id)], "has_more": true, "last_id": id}).to_string();
-        for canvas in [true, false] {
-            tr2.queue_ok("GET", "/v1/sessions", [pg("a"), pg("b"), pg("a")]);
-            assert_eq!(
-                if canvas {
-                    run(c2.canvas_sessions(Some("me")))
-                } else {
-                    run(c2.session_inventory())
-                }
-                .unwrap_err(),
-                E::InvalidPagination
-            );
-        }
+        tr2.queue_ok("GET", "/v1/sessions", [pg("a"), pg("b"), pg("a")]);
+        assert_eq!(
+            run(c2.session_inventory()).unwrap_err(),
+            E::InvalidPagination
+        );
         asserts! { !lock(&live_core.state).live_sessions.contains("conv_a"); lock(&idle.state).metadata_epoch("conv_a") != before; }
-        eqs! {
-            (after_other, events.take().len(), partial, ids, query_value(&req, "visibility").as_deref()) => (before, 2, vec![vec!["a".into()]], vec!["a".into(), "e".into()], Some("mine"));
-        }
+        eqs! { (after_other, events.take().len()) => (before, 2); }
     }
 }

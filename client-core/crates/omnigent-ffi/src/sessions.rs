@@ -1,21 +1,17 @@
-//! Session summaries, filtering, sidebar ordering, kanban board, sharing, host switching, agent trees, queuing, slash commands, and canvas layout.
+//! Session summaries, filtering, sidebar ordering, sharing, host switching, agent trees, queuing, and slash commands.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use futures::channel::oneshot;
 use omnigent_core::agent_tree as tree_core;
 pub use omnigent_core::agent_tree::{AgentActivity, AgentRole};
 use omnigent_core::attachments::{HoldId, UploadFile};
-use omnigent_core::canvas as canvas_core;
-pub use omnigent_core::canvas::{CanvasPosition, snap as snap_canvas_position};
 use omnigent_core::creation as core_creation;
 use omnigent_core::events::SendPayload;
 pub use omnigent_core::events::{HarnessQueue, HarnessQueueItem};
 use omnigent_core::host_switch as switch_core;
 pub use omnigent_core::host_switch::SignInLink as SessionSignInLink;
-use omnigent_core::project_board as board_core;
-pub use omnigent_core::project_board::{BoardCard, BoardColumn, BoardDropAction, BoardLane};
 pub use omnigent_core::project_repository::{
     FolderProject as FolderProjectRequest, ProjectTarget as ProjectRunTarget,
     RepositoryProject as RepositoryProjectRequest,
@@ -118,11 +114,6 @@ ffi_enums! {
     pub enum SandboxMoveOutcome { Started, Unconfirmed { error: CoreError } }
 }
 
-#[uniffi::export(with_foreign)]
-pub trait CanvasPageListener: Send + Sync {
-    fn on_page(&self, sessions: Vec<SessionSummary>);
-}
-
 #[derive(Debug, Default, uniffi::Object)]
 pub struct SessionIndex {
     index: Mutex<CoreIndex>,
@@ -196,22 +187,6 @@ fn core_summaries(sessions: &[SessionSummary]) -> Vec<CoreSummary> {
     sessions.iter().map(Into::into).collect()
 }
 
-fn core_canvas_inputs(
-    sessions: &[SessionSummary],
-    projects: Vec<ProjectSummary>,
-    saved: HashMap<String, CanvasPosition>,
-) -> (
-    Vec<CoreSummary>,
-    Vec<ProjectSummary>,
-    BTreeMap<String, CanvasPosition>,
-) {
-    (
-        core_summaries(sessions),
-        projects,
-        saved.into_iter().collect(),
-    )
-}
-
 export_fns! {
     fn filter_sessions(sessions: Vec<SessionSummary>, text: String, filter: SessionFilter) -> Vec<SessionSummary> => {
         let matched = session_query::matching(&core_summaries(&sessions), &text, filter);
@@ -243,26 +218,6 @@ export_fns! {
         }).collect()
     };
     fn project_sandbox_host_choice() -> String => core_settings::SANDBOX_HOST_CHOICE.to_owned();
-    fn project_board(
-        project: ProjectSummary, sessions: Vec<SessionSummary>, unread_ids: Vec<String>,
-        draft_ids: Vec<String>, viewer_id: Option<String>, query: String,
-    ) -> Vec<BoardColumn> => {
-        let (unread, drafts): (HashSet<_>, HashSet<_>) = (unread_ids.into_iter().collect(), draft_ids.into_iter().collect());
-        let summaries = core_summaries(&sessions);
-        let rows = board_core::board_sessions(&project, &summaries, viewer_id.as_deref());
-        let columns = board_core::board_columns(&rows, |s| board_core::lane_of(s, unread.contains(&s.id), drafts.contains(&s.id)));
-        let by_id: HashMap<&str, &CoreSummary> = rows.iter().map(|s| (s.id.as_str(), *s)).collect();
-        board_core::filter_columns(columns, &query, |id| by_id.get(id).map(|r| (*r).clone()))
-    };
-    fn board_lane_title(lane: BoardLane) -> String => lane.title().to_owned();
-    fn board_read_marks(card: BoardCard, action: BoardDropAction, unread_ids: Vec<String>) -> Vec<String> => {
-        let unread: HashSet<_> = unread_ids.into_iter().collect();
-        board_core::read_marks(&card, action, |id| unread.contains(id))
-    };
-    fn board_arrivals(sessions: Vec<SessionSummary>, known_ids: Vec<String>, now: i64) -> Vec<String> => {
-        let known: BTreeSet<_> = known_ids.into_iter().collect();
-        board_core::arrivals(&core_summaries(&sessions), &known, now)
-    };
     fn public_grantee() -> String => share_core::PUBLIC_GRANTEE.to_owned();
     fn reply_draft_message(draft: ReplyDraft) -> String => draft.message();
     fn reply_draft_quoting(draft: ReplyDraft, selection: String) -> ReplyDraft => draft.quoting(&selection);
@@ -293,27 +248,6 @@ export_fns! {
     };
     fn mention_preamble(harness: Option<String>, paths: Vec<String>) -> String
         => omnigent_core::mentions::mention_preamble(harness.as_deref(), &paths);
-    fn main_canvas_id() -> String => canvas_core::MAIN_CANVAS_ID.to_owned();
-    fn canvas_id_for(session: SessionSummary, projects: Vec<ProjectSummary>, viewer_id: Option<String>) -> String
-        => canvas_core::canvas_id_for(&(&session).into(), &projects, viewer_id.as_deref());
-    fn is_canvas_session(session: SessionSummary, viewer_id: Option<String>) -> bool
-        => canvas_core::is_canvas_session(&(&session).into(), viewer_id.as_deref());
-    #[allow(clippy::implicit_hasher, reason = "UniFFI maps records to HashMap with the default hasher")]
-    fn canvas_positions(
-        sessions: Vec<SessionSummary>, projects: Vec<ProjectSummary>,
-        saved: HashMap<String, CanvasPosition>, viewer_id: Option<String>,
-    ) -> HashMap<String, CanvasPosition> => {
-        let (s, p, m) = core_canvas_inputs(&sessions, projects, saved);
-        canvas_core::merge_canvas_positions(&s, &p, &m, viewer_id.as_deref()).into_iter().collect()
-    };
-    #[allow(clippy::implicit_hasher, reason = "UniFFI maps records to HashMap with the default hasher")]
-    fn reset_canvas_positions(
-        sessions: Vec<SessionSummary>, projects: Vec<ProjectSummary>,
-        saved: HashMap<String, CanvasPosition>, viewer_id: Option<String>, canvas_id: String,
-    ) -> HashMap<String, CanvasPosition> => {
-        let (s, p, m) = core_canvas_inputs(&sessions, projects, saved);
-        canvas_core::reset_canvas_positions(&s, &p, &m, viewer_id.as_deref(), &canvas_id).into_iter().collect()
-    };
 }
 
 impl ClientCore {
@@ -412,9 +346,6 @@ session_methods! {
         => publish into |_this, s| s.send_command(&session_id, &text, SendPayload::Skill { name, arguments });
     async fn compact(session_id: String, text: String) -> MessageSent
         => publish into |_this, s| s.send_command(&session_id, &text, SendPayload::Compact);
-    async fn canvas_sessions_with_progress(viewer_id: Option<String>, listener: Arc<dyn CanvasPageListener>) -> Vec<SessionSummary>
-        => vec |s| s.canvas_sessions_with_progress(viewer_id.as_deref(), move |rows| listener.on_page(map_vec(rows.to_vec())));
-    fwd canvas_sessions(viewer_id: Option<String> = d) -> Vec<SessionSummary> => vec;
     async fn edit_sessions(edits: Vec<SessionEdit>) -> plain Vec<SessionEditFailure> => raw |this| {
         let (ids, edits): (Vec<_>, Vec<_>) = edits
             .into_iter()
@@ -431,11 +362,6 @@ session_methods! {
         this.post(Msg::List(crate::list_driver::ListMsg::RefreshProjects));
         Ok(project)
     };
-    async fn board_reply_preview(session_id: String) -> Option<String> => raw |this| Ok(
-        this.sessions().last_reply(&session_id).await?
-            .map(|t| board_core::leading_sentences(&t, board_core::REPLY_PREVIEW_SENTENCES))
-            .filter(|p| !p.is_empty()),
-    );
     async fn sandbox_move_options() -> Vec<SandboxProviderOption> => raw |this| Ok(
         this.sessions().sandbox_move_options().await?.into_iter().map(|provider| SandboxProviderOption {
             label: omnigent_core::sandbox::sandbox_option_label(Some(&provider)),

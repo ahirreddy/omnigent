@@ -215,12 +215,16 @@ extension ConnectedServerView {
       actions.moveToNest = { moveToNest($0.id, destination: $1?.id) }
       (actions.canJoinNests, actions.searchNests) = (nested, openNestPicker(for:))
     }
-    actions.createAutomation = AutomationsAdapter.createFromSession(connection, matches: matches) {
-      selection.value = .automations
-    }
-    actions.offersCreateAutomation = {
-      AutomationsAdapter.offersAutomation(
-        from: matches.record($0.id, connection: connection, includingActivity: false))
+    if offered?.automations == true, offered?.automationSourceSessions == true {
+      actions.createAutomation = { [connection, selection] summary in
+        connection.pages?.requestedNewAutomationName = summary.title
+        selection.value = .automations
+      }
+      actions.offersCreateAutomation = {
+        guard let record = matches.record($0.id, connection: connection, includingActivity: false)
+        else { return false }
+        return record.automationSourceId == nil && record.configuration?.agentId?.isEmpty == false
+      }
     }
     actions.forkUnavailableReason = {
       matches.record($0.id, connection: connection, includingActivity: false).flatMap(

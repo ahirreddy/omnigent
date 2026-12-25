@@ -251,79 +251,6 @@ enum PreviewData {
     )
     return cur
   }
-  private static func boardCard(
-    _ id: String, _ title: String, _ lane: ProjectBoardLane, _ attn: SessionAttentionState = .idle,
-    _ ago: Double, members: [String] = [], unread: Bool = false, reqs: Int = 0, fail: String? = nil
-  ) -> ProjectBoardCard {
-    .init(
-      session: sum(id, title, ago: ago, fail: fail, attn: attn),
-      info: .init(harness: "codex-native"), memberIDs: members, lane: lane, isUnread: unread,
-      requests: reqs, preview: title)
-  }
-  static var boardState: ProjectBoardViewState {
-    let proj = SessionProject(
-      id: "proj_docs", name: "Docs site", sessionIds: [], projectID: "proj_docs")
-    let cards = [
-      boardCard("board_draft", "Write migration guide", .draft, .idle, 3),
-      boardCard(
-        "board_approval", "Fix flaky SSE reconnect test", .needsAttention, .needsYou, 0.4, reqs: 2),
-      boardCard(
-        "board_failed", "Nightly dependency bump", .needsAttention, .failed, 2,
-        fail: "Invalid API key"),
-      boardCard(
-        "board_working", "Refactor token refresh", .working, .working, 0.05,
-        members: ["board_working", "board_nested_a", "board_nested_b"]),
-      boardCard("board_unread", "Port session query", .unread, .unread, 1, unread: true),
-      boardCard("board_done", "Add screenshots", .done, .idle, 26),
-    ]
-    let cols = ProjectBoardLane.allCases.map { lane in
-      ProjectBoardColumn(lane: lane, cards: cards.filter { $0.lane == lane })
-    }
-    var cur = ProjectBoardViewState(project: proj, columns: cols)
-    cur.details = [.updated, .environment, .repo, .branch]
-    (cur.projects, cur.now) = ([proj] + projects, now)
-    return cur
-  }
-  static var workflows: WorkflowsViewState {
-    var draft = WorkflowRowState(id: "wf_release", name: "Draft release notes", description: "D.")
-    var theirs = WorkflowRowState(id: "wf_oncall", name: "On-call handoff", description: "Handoff.")
-    var (yours, shared) = (WorkflowListState(), WorkflowListState())
-    (draft.isDraft, theirs.sharedBy, yours.hasAny) = (true, "Ada Lovelace", true)
-    (shared.hasAny, shared.rows) = (true, [theirs])
-    yours.rows = [
-      .init(id: "wf_triage", name: "Triage flaky tests", description: "Rerun."), draft,
-      .init(id: "wf_review", name: "Review a pull request", description: "Read."),
-    ]
-    var cur = WorkflowsViewState(yours: yours, shared: shared)
-    return also({ cur.offersAutomations = true }, cur)
-  }
-  static var workflowDetail: WorkflowDetailState {
-    let steps = [
-      WorkflowStepState(id: "explore", number: 1, name: "Explore", row: 0, halfColumn: 0),
-      .init(id: "file", number: 2, name: "Fix", row: 1, halfColumn: 0),
-    ]
-    let graph = WorkflowGraphState(
-      steps: steps, edges: [.init(from: "explore", to: "file")], rows: 2, columns: 1)
-    func run(
-      _ id: String, _ sid: String, _ title: String, _ ago: TimeInterval, _ glyph: StepState,
-      _ label: String, stop: Bool = false, archived: Bool = false
-    ) -> WorkflowRunRowState {
-      var item = WorkflowRunRowState(
-        id: id, sessionID: sid, title: title, startedAt: now.addingTimeInterval(-ago), glyph: glyph,
-        stateLabel: label)
-      (item.control, item.steps, item.graph) = (stop ? .stop : nil, steps, graph)
-      return also({ item.isArchived = archived }, item)
-    }
-    var cur = WorkflowDetailState(
-      id: "wf_triage", name: "Triage flaky tests", description: "Rerun.")
-    (cur.canRun, cur.share, cur.offersAutomations) = (true, .enabled, true)
-    (cur.graph, cur.hasMoreRuns) = (graph, true)
-    cur.runs = .loaded([
-      run("run_1", sid, "Triage upload", 1_800, .running, "1 of 2 done", stop: true),
-      run("run_3", "s_done", "Triage login", 90_000, .done, "Done", archived: true),
-    ])
-    return cur
-  }
 }
 enum ComposerSamples {
   private static func modes(
@@ -822,27 +749,6 @@ nonisolated extension TasksView {
       paused: paused, canStop: canStop, stopping: false, canContinue: canContinue, rows: rows)
   }
 }
-nonisolated extension InboxSuggestion {
-  init(
-    kindLabel: String, title: String, body: String, links: [InboxLink] = [], actions: [String] = [],
-    sourceTitle: String = "its session", dismissChoices: [InboxDismissChoice] = [],
-    isAdvisor: Bool = false
-  ) {
-    self.init(
-      AgentInboxItemRecord(
-        id: "", sourceSessionId: "", agentId: "", kind: "", kindLabel: kindLabel, title: title,
-        bodyMd: body, preview: "", links: links,
-        actions: actions.map { InboxActionRecord(label: $0, prompt: "") }, charts: [],
-        isUnread: true, isOpen: true, createdAt: 0), sourceTitle: sourceTitle,
-      dismissChoices: dismissChoices, isAdvisor: isAdvisor)
-    self.record.kindLabel = kindLabel
-  }
-}
-nonisolated extension AutomationFailureRecord {
-  init(automationID: String, name: String, reason: String) {
-    self.init(taskId: automationID, taskName: name, runId: "", reason: reason, at: 0)
-  }
-}
 nonisolated extension ReviewComment {
   init(id: String, author: String, date: Date?, body: String, url: URL?, hidden: Bool) {
     self.init(
@@ -912,23 +818,6 @@ nonisolated extension SessionLiveness.Signals {
         isOwner: true))
   }
 }
-nonisolated extension AutomationRow {
-  init(
-    id: String, name: String, scheduleText: String, nextRunText: String? = nil,
-    isPaused: Bool = false
-  ) {
-    self.init(
-      Automation(
-        id: id, name: name, prompt: "", workflowId: nil, workflowDetails: nil, rrule: "",
-        scheduleText: scheduleText, agentId: "", timezone: "", continuesSession: false,
-        state: isPaused ? .paused : .active, nextRunAt: nil, lastRunAt: nil, lastRunStatus: nil,
-        lastRunSessionId: nil, updatedAt: 0, modelOverride: nil, reasoningEffort: nil,
-        permissionMode: nil, sessionId: nil, hostId: nil, workspace: nil, baseBranch: nil,
-        runsInSandbox: false, projectId: nil, isTrigger: false, mcpServices: [], maxCostUsd: nil,
-        sourceSessionId: nil, sharedWithMe: false, ownerName: "", shareable: false), now: .now)
-    self.nextRunText = nextRunText
-  }
-}
 nonisolated extension WorkflowRowState {
   init(id: String, name: String, description: String) {
     self.init(
@@ -955,16 +844,6 @@ nonisolated extension WorkflowGraphState {
     self.layout = StepsLayout(
       nodes: steps.map(\.node), edges: edges, rows: UInt32(clamping: rows),
       columns: UInt32(clamping: columns))
-  }
-}
-nonisolated extension UsageSessionRow {
-  init(id: String, title: String, model: String, harness: String, updatedAt: Date, costUSD: Double)
-  {
-    self.init(
-      SessionUsage(
-        id: id, title: title, createdAt: 0, updatedAt: Int64(updatedAt.timeIntervalSince1970),
-        costUsd: costUSD, models: model.isEmpty ? [] : [.init(model: model, costUsd: costUSD)],
-        harness: harness))
   }
 }
 nonisolated extension ForkHost {

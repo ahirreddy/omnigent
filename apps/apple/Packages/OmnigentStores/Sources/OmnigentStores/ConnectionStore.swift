@@ -90,10 +90,8 @@ public import os
   @ObservationIgnored var panelFeatureRevision: UInt64 = 0
   /// The new-session form, once created.
   public internal(set) var creationStore: CreationStore?
-  /// Automations, Usage and the Inbox's comments and replies; `nil` when the core did not start.
+  /// Server capabilities, sidebar Inbox badge feeds, and deep-link requests; `nil` when the core did not start.
   public let pages: PagesStore?
-  /// The Canvas page's sessions and layout; `nil` when the core did not start.
-  public let canvas: CanvasStore?
   /// Saved workflows; `nil` when the core did not start.
   public let workflows: WorkflowsStore?
   /// The server's extensions; `nil` when the core did not start.
@@ -125,7 +123,6 @@ public import os
     notifications = core.map { NotificationsStore(core: $0, list: list) }
     browserActions = core.map(BrowserActionStore.init)
     pages = core.map { PagesStore(core: $0) }
-    canvas = core.map { CanvasStore(core: $0) }
     (workflows, extensions) = (core.map(WorkflowsStore.init), core.map(ExtensionsStore.init))
     if let core {
       sessionList.core = core
@@ -793,31 +790,6 @@ extension ConnectionStore {
     let split: (String) -> [Substring] = { $0.split { $0 == "/" || $0 == "\\" } }
     let (firstPath, secondPath) = (split(first.workspace), split(second.workspace))
     return firstPath.starts(with: secondPath) || secondPath.starts(with: firstPath)
-  }
-  /// Stops `run`'s plan from its row; its session's Tasks tab shows "Stopping…" at once too.
-  @discardableResult public func stopWorkflowRun(
-    _ run: WorkflowRun, planName: String?, workflowID: String?
-  ) async -> Bool {
-    guard let workflows else { return false }
-    let tasks = tasksStores[run.sessionId]
-    let stop = tasks?.beginPlanStop(latest: conversations[run.sessionId]?.latestRequest)
-    let sent = await workflows.stop(run, planName: planName, workflowID: workflowID)
-    if let stop { tasks?.planStopDelivered(stop, taken: sent) }
-    return sent
-  }
-  /// The runs stopping.
-  public func stoppingRuns(_ runs: [WorkflowRun]) -> Set<String> {
-    var stopping = workflows?.stoppingRuns ?? []
-    for run in runs {
-      if let tasks = tasksStores[run.sessionId],
-        tasks.isPlanStopping(
-          working: isWorkflowRunWorking(run: run),
-          latest: conversations[run.sessionId]?.latestRequest)
-      {
-        stopping.insert(run.id)
-      }
-    }
-    return stopping
   }
 }
 /// Device preferences the core applies to its requests, under the web's local-storage keys.

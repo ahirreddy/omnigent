@@ -76,6 +76,13 @@ struct EmbeddedWebRoutes {
     reset()
   }
 
+  /// Whether the host has an active online server connection to retry loading the SPA.
+  var canRetry: Bool {
+    guard let session else { return false }
+    let conn = session.connection
+    return !session.isDemo && conn.isSignedIn && !conn.isOffline
+  }
+
   /// Ensures the loopback bridge is started for the currently signed-in server.
   func ensureStarted() {
     guard let session else { return }
@@ -84,6 +91,7 @@ struct EmbeddedWebRoutes {
       let server = conn.connectedServer
     else {
       reset()
+      availability = .unavailable
       return
     }
     if boundAccount != server.accountId || boundGeneration != conn.signedInGeneration {
@@ -138,6 +146,8 @@ struct EmbeddedWebRoutes {
     slots.removeAll()
     bridge?.stop()
     bridge = nil
+    boundAccount = nil
+    boundGeneration = 0
     availability = .idle
   }
 
@@ -287,30 +297,29 @@ struct EmbeddedWebRoutes {
   #endif
 }
 
-/// Page wrapper that displays a route inside the server's shared SPA `WKWebView`, falling back to
-/// `fallback` automatically if the server does not expose a web SPA or the user disabled web pages.
+/// Page wrapper that displays a route inside the server's shared SPA `WKWebView`.
 struct EmbeddedWebPage: PageContent {
   let host: EmbeddedWebPagesHost
+  let title: String
   let path: String
   let routePrefix: String
   let forceNavigation: Bool
   let routes: EmbeddedWebRoutes
-  let fallback: @MainActor () -> any PageContent
 
   init(
     host: EmbeddedWebPagesHost,
+    title: String,
     path: String,
     routePrefix: String? = nil,
     forceNavigation: Bool = false,
-    routes: EmbeddedWebRoutes,
-    fallback: @MainActor @escaping () -> any PageContent
+    routes: EmbeddedWebRoutes
   ) {
     self.host = host
+    self.title = title
     self.path = path
     self.routePrefix = routePrefix ?? path
     self.forceNavigation = forceNavigation
     self.routes = routes
-    self.fallback = fallback
   }
 
   func makeView(in context: ViewContext) -> NativeView {
@@ -329,8 +338,7 @@ private final class EmbeddedWebPageView: NativeSlot {
   private var page: EmbeddedWebPage?
   private var context = ViewContext()
   private var attached = false
-  private var showingFallback = false
-  private var fallbackPage: (any PageContent)?
+  private var unavailableKey: String?
   private weak var activeSlot: WebSPASlot?
 
   override init(frame: CGRect) {
@@ -381,14 +389,12 @@ private final class EmbeddedWebPageView: NativeSlot {
     switch page.host.availability {
     case .idle, .starting:
       releaseActiveSlot()
-      showingFallback = false
-      fallbackPage = nil
+      unavailableKey = nil
       if !(content is LoadingCaptionView) {
         content = LoadingCaptionView(title: "Loading…")
       }
     case .ready:
-      showingFallback = false
-      fallbackPage = nil
+      unavailableKey = nil
       if let slot = page.host.acquireSlot(
         for: ObjectIdentifier(self),
         path: page.path,
@@ -406,14 +412,26 @@ private final class EmbeddedWebPageView: NativeSlot {
       }
     case .unavailable:
       releaseActiveSlot()
-      let native = page.fallback()
-      if showingFallback, let existing = content {
-        native.update(existing, in: context)
-      } else {
-        content = native.makeView(in: context)
-        showingFallback = true
+      let canRetry = page.host.canRetry
+      let key = "\(page.title)|\(canRetry)"
+      guard unavailableKey != key else { return }
+      unavailableKey = key
+      let message =
+        canRetry
+        ? "Could not load the embedded web view from this server."
+        : "Connect to an Omnigent server to open this page."
+      var views: [NativeView] = [
+        contentCaption("\(page.title) Unavailable", symbol: "globe", in: context),
+        context.formDetail(message),
+      ]
+      if canRetry {
+        views.append(
+          ContentAction("Retry", in: context) { [weak host = page.host] in
+            host?.reset()
+            host?.ensureStarted()
+          })
       }
-      fallbackPage = native
+      content = NativeStack.centered(spacing: 8, insets: .init(16), views: views)
     }
   }
 }

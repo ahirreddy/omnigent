@@ -1,4 +1,4 @@
-//! Inbox feeds, file comments, usage reports, and Omni Advisor controls.
+//! Sidebar Inbox badge feeds, file comments, reply previews, and Omni Advisor settings.
 
 use std::collections::BTreeSet;
 
@@ -8,31 +8,17 @@ pub use omnigent_core::comments::{
 };
 use omnigent_core::html_comments;
 pub use omnigent_core::inbox::LatestOutput;
-use omnigent_core::inbox_items::{
-    self as items_core, AgentInboxItem, AgentInboxPage, AgentInboxUpdate, AutomationFailurePage,
-    InboxChart, InboxLinkTarget, InboxResolution,
-};
 pub use omnigent_core::inbox_items::{
-    InboxAction as InboxActionRecord, InboxChartSeries as InboxChartSeriesRecord,
-    InboxReadBatch as InboxReadBatchRecord,
+    AgentInboxUnread as AgentInboxUnreadRecord, AutomationFailure as AutomationFailureRecord,
+    AutomationFailurePage as AutomationFailurePageRecord,
 };
-use omnigent_core::proactive_agent::{self as advisor_core, AdvisorRuns, AdvisorSettings};
 pub use omnigent_core::proactive_agent::{
     AdvisorPrompt as AdvisorPromptRecord, AdvisorScope as AdvisorScopeRecord,
 };
-use omnigent_core::usage as usage_core;
-pub use omnigent_core::usage::{
-    CostShare, DailyCost, ModelCost, SessionUsage, UsageReport, UsageWindow,
-};
+use omnigent_core::proactive_agent::{AdvisorRuns, AdvisorSettings};
 
 use crate::client::{ClientCore, MessageSent};
-use crate::macros::{export_fns, ffi_records, mirror_enum, session_methods, struct_from, u32_of};
-
-mirror_enum! {
-    pub enum InboxDismissReason => InboxResolution {
-        AlreadyDone, Useful, NotRelevant, Incorrect, NotNow,
-    }
-}
+use crate::macros::{export_fns, ffi_records, session_methods, struct_from, u32_of};
 
 ffi_records! {
     pub struct FileCommentLine {
@@ -40,38 +26,6 @@ ffi_records! {
     }
     [Clone, Copy, PartialEq, Eq]
     pub struct HtmlSourceRange { start_index: u64, end_index: u64 }
-    pub struct InboxLinkRecord { title: String, session_id: Option<String>, web_url: Option<String> }
-    pub struct InboxChartMarkerRecord { at: String, label: String }
-    [Clone, PartialEq]
-    pub struct InboxChartRecord {
-        is_bar: bool, title: String, unit: Option<String>, labels: Vec<String>,
-        series: Vec<InboxChartSeriesRecord>, highlight_from: Option<String>,
-        highlight_to: Option<String>, markers: Vec<InboxChartMarkerRecord>,
-        source_label: Option<String>, source_url: Option<String>,
-    }
-    [Clone, PartialEq]
-    pub struct AgentInboxItemRecord {
-        id: String, source_session_id: String, agent_id: String, kind: String,
-        kind_label: String, title: String, body_md: String, preview: String,
-        links: Vec<InboxLinkRecord>, actions: Vec<InboxActionRecord>,
-        charts: Vec<InboxChartRecord>, is_unread: bool, is_open: bool, created_at: i64,
-    }
-    [Clone, PartialEq]
-    pub struct AgentInboxPageRecord {
-        items: Vec<AgentInboxItemRecord>, next_cursor: Option<String>,
-        unread_count: u64, unread_count_capped: bool,
-    }
-    [Clone, PartialEq]
-    pub struct AgentInboxUpdateRecord {
-        item: AgentInboxItemRecord, unread_count: u64, unread_count_capped: bool,
-    }
-    pub struct InboxDismissOption { reason: InboxDismissReason, label: String }
-    pub struct AutomationFailureRecord {
-        task_id: String, task_name: String, run_id: String, reason: String, at: i64,
-    }
-    pub struct AutomationFailurePageRecord {
-        failures: Vec<AutomationFailureRecord>, next_cursor: Option<String>,
-    }
     pub struct AdvisorSettingsRecord {
         workspace_enabled: bool, user_enabled: bool, enabled: bool,
         can_manage_workspace: bool, agent_id: Option<String>, shows_on: bool,
@@ -80,52 +34,6 @@ ffi_records! {
 }
 
 struct_from! {
-    InboxChart => InboxChartRecord {
-        same: [is_bar, title, unit, labels, series],
-        pre(c): {
-            highlight_from: c.highlight.as_ref().map(|(f, _)| f.clone()),
-            highlight_to: c.highlight.as_ref().map(|(_, t)| t.clone()),
-            source_label: c.source.as_ref().map(|(l, _)| l.clone()),
-            source_url: c.source.as_ref().and_then(|(_, u)| u.clone()),
-        },
-        set(c): {
-            markers: c.markers.into_iter().map(|(at, label)| InboxChartMarkerRecord { at, label }).collect(),
-        },
-    };
-    AgentInboxItem => AgentInboxItemRecord {
-        same: [id, source_session_id, agent_id, kind, title, body_md, actions, created_at],
-        vec_into: [charts],
-        pre(i): {
-            is_unread: i.is_unread(), is_open: i.is_open(),
-            preview: items_core::inbox_item_preview(&i.body_md),
-            kind_label: items_core::inbox_item_kind_label(&i.kind).to_owned(),
-        },
-        set(i): {
-            links: i.links.into_iter().map(|link| {
-                let title = link.title();
-                let (session_id, web_url) = match link.target {
-                    Some(InboxLinkTarget::Session(id)) => (Some(id), None),
-                    Some(InboxLinkTarget::Web(url)) => (None, Some(url)),
-                    None => (None, None),
-                };
-                InboxLinkRecord { title, session_id, web_url }
-            }).collect(),
-        },
-    };
-    AgentInboxPage => AgentInboxPageRecord {
-        same: [next_cursor, unread_count, unread_count_capped], vec_into: [items],
-    };
-    AgentInboxUpdate => AgentInboxUpdateRecord {
-        same: [unread_count, unread_count_capped], into: [item],
-    };
-    AutomationFailurePage => AutomationFailurePageRecord {
-        same: [next_cursor],
-        set(p): {
-            failures: p.failures.into_iter().map(|f| AutomationFailureRecord {
-                reason: f.reason(), at: f.at(), task_id: f.task_id, task_name: f.task_name, run_id: f.run_id,
-            }).collect(),
-        },
-    };
     AdvisorSettings => AdvisorSettingsRecord {
         same: [workspace_enabled, user_enabled, enabled, can_manage_workspace, agent_id],
         pre(s): { shows_on: s.shows_on() },
@@ -144,16 +52,9 @@ export_fns! {
         let seen: BTreeSet<_> = seen_ids.into_iter().collect();
         comments_core::comment_inbox(&comments, &seen, viewer_id.as_deref())
     };
-    fn usage_window(report: UsageReport, since: Option<String>, until: Option<String>) -> UsageWindow
-        => usage_core::usage_window(&report, since.as_deref(), until.as_deref());
     fn html_source_range(source: String, selected: String, occurrence: u64) -> Option<HtmlSourceRange>
         => html_comments::html_anchor_range(&source, &selected, occurrence)
             .map(|(start_index, end_index)| HtmlSourceRange { start_index, end_index });
-    fn inbox_dismiss_options() -> Vec<InboxDismissOption> => [
-        InboxDismissReason::AlreadyDone, InboxDismissReason::Useful, InboxDismissReason::NotRelevant,
-        InboxDismissReason::Incorrect, InboxDismissReason::NotNow,
-    ].into_iter().map(|reason| InboxDismissOption { reason, label: InboxResolution::from(reason).label().to_owned() }).collect();
-    fn advisor_name() -> String => advisor_core::ADVISOR_NAME.to_owned();
 }
 
 session_methods! {
@@ -167,18 +68,10 @@ session_methods! {
     fwd delete_session_comment(session_id: String = r, comment_id: String = r) -> ();
     fwd send_comments_to_agent(session_id: String = r, comment_ids: Vec<String> = r) -> MessageSent => into;
     fwd session_comments(session_id: String = r) -> Vec<FileComment>;
-    fwd send_reply(session_id: String = r, text: String = r) -> MessageSent => into;
-    fwd usage_report() -> UsageReport;
     fwd session_review_comments(session_id: String = r) -> Vec<LocalReviewComment>;
     fwd add_review_comment(session_id: String = r, path: String = r, body: String = r, anchor: ReviewCommentAnchor = r) -> LocalReviewComment;
-    fwd agent_inbox_items(after: Option<String> = d) -> AgentInboxPageRecord => into;
-    fwd mark_inbox_read_batch(account_id: String = r, agent_id: Option<String> = d, after: Option<String> = d) -> InboxReadBatchRecord;
-    fwd mark_agent_inbox_item(item_id: String = r, read: bool) -> AgentInboxUpdateRecord => into;
-    async fn take_agent_inbox_action(item_id: String, index: u32) -> AgentInboxUpdateRecord
-        => into |s| s.resolve_agent_inbox_item(&item_id, InboxResolution::ActionTaken(index));
-    async fn dismiss_agent_inbox_item(item_id: String, reason: InboxDismissReason) -> AgentInboxUpdateRecord
-        => into |s| s.resolve_agent_inbox_item(&item_id, reason.into());
-    fwd automation_failures(after: Option<String> = d) -> AutomationFailurePageRecord => into;
+    fwd agent_inbox_unread() -> AgentInboxUnreadRecord;
+    fwd automation_failures(after: Option<String> = d) -> AutomationFailurePageRecord;
     fwd advisor_settings() -> AdvisorSettingsRecord => into;
     fwd set_advisor_enabled(scope: AdvisorScopeRecord, enabled: bool) -> AdvisorSettingsRecord => into;
     fwd advisor_prompt() -> AdvisorPromptRecord;

@@ -3,17 +3,22 @@ public import Observation
 public import OmnigentCoreFFI
 import os
 
-/// Where an Inbox reply stands.
-public enum ReplyState: Equatable, Sendable {
-  case sending
-  case sent(since: Int64)
-  case failed(CoreError)
-}
 enum OfferedPagesRead: Equatable {
   case read, superseded
   case failed(CoreError)
 }
-/// The top-level pages beside the sessions.
+/// What a `/canvas?canvas=<board>` or `/canvas/c/<session>` link asks the Canvas page to show.
+public struct CanvasLinkRequest: Equatable, Sendable {
+  /// The board; `nil` is Main.
+  public var board: String?
+  /// The session shown beside the board.
+  public var sessionID: String?
+  /// Creates a request.
+  public init(board: String?, sessionID: String?) {
+    (self.board, self.sessionID) = (board, sessionID)
+  }
+}
+/// Server-advertised pages, sidebar Inbox badge feeds, and deep-link navigation requests.
 @Observable public final class PagesStore: CoreBackedStore {
   private(set) var advertisedPages: ServerPages?
   private let deviceFeatures: DeviceUIFeaturePreferences
@@ -21,76 +26,24 @@ enum OfferedPagesRead: Equatable {
   public private(set) var offeredError: CoreError?
   /// Why no pages show: the read failed and none were read before.
   public var offeredReadFailure: CoreError? { offered == nil ? offeredError : nil }
-  /// The caller's automations.
-  public private(set) var automations: CreationLoad<[Automation]> = .idle
-  /// Automations with a write in flight.
-  public private(set) var busyAutomationIDs: Set<String> = []
-  /// The last failed automation write, until dismissed.
-  public internal(set) var automationError: CoreError?
-  /// The agents an automation can run and the hosts it can pin.
-  public private(set) var automationCatalog: CreationLoad<CreationCatalog> = .idle
-  /// The projects an automation can file its sessions into.
-  public private(set) var automationProjects: CreationLoad<[ProjectSummary]> = .idle
-  /// The models a host offers an agent, by ``modelsKey(agentID:hostID:)``.
-  public internal(set) var automationModels: [String: CreationLoad<[ModelChoice]>] = [:]
-  /// A new sandbox's model previews, by ``sandboxModelsKey(agentID:provider:)``.
-  public internal(set) var automationSandboxModels: [String: CreationLoad<SandboxModelPreview>] =
-    [:]
-  /// Each automation's run history, by automation.
-  public private(set) var automationRuns: [String: CreationLoad<[AutomationRun]>] = [:]
-  /// The automations others shared with the caller, as far as paged.
-  public internal(set) var sharedAutomations: CreationLoad<[Automation]> = .idle
-  /// The next page of ``sharedAutomations``; `nil` on the last.
-  public internal(set) var sharedAutomationsCursor: String?
-  /// A further page of ``sharedAutomations`` is being read.
-  public internal(set) var isLoadingMoreSharedAutomations = false
-  /// The PRs each run created or worked on, by automation and then run.
-  public internal(set) var automationRunPullRequests: [String: [String: RunPullRequests]] = [:]
-  /// The run Run now last started, by automation, for its history to highlight.
-  public var startedRuns: [String: String] = [:]
-  /// The plan each run follows, by automation and then run.
-  public internal(set) var automationRunSteps: [String: [String: AutomationRunSteps]] = [:]
-  /// Who each automation is shared with, by automation.
-  public internal(set) var automationGrants: [String: CreationLoad<[AutomationGrant]>] = [:]
-  /// A share change is in flight.
-  public internal(set) var isSavingAutomationGrant = false
-  /// The last failed share change, until the sheet closes.
-  public internal(set) var automationGrantError: CoreError?
-  /// The MCP services an automation's runs can start with.
-  public internal(set) var automationMcpServices: CreationLoad<[McpServiceRecord]> = .idle
-  /// The hosts that deliver long session messages.
-  public internal(set) var longMessageHosts: CreationLoad<Set<String>> = .idle
-  /// A session a menu asked to make an automation from, for the Automations page to open.
-  public internal(set) var pendingAutomationSource: AutomationSource?
-  /// The caller's spend.
-  public private(set) var usage: CreationLoad<UsageReport> = .idle
   /// File comments by session, for sessions that report some.
   public private(set) var comments: [String: [FileComment]] = [:]
-  /// Sessions whose comments could not be read.
-  public private(set) var commentErrors: [String: CoreError] = [:]
-  /// Comments the user opened or dismissed from the Inbox.
+  /// Comments the user opened or dismissed on this device.
   public private(set) var seenCommentIDs: Set<String> = []
-  /// Inbox replies by session.
-  public private(set) var replies: [String: ReplyState] = [:]
-  /// Unread sessions' latest agent output, by session.
-  public private(set) var latestOutputs: [String: LatestOutput] = [:]
-  /// Sessions whose latest output could not be read.
-  public private(set) var outputErrors: [String: CoreError] = [:]
-  /// Inbox comment and reply reads in flight.
-  public private(set) var inboxReads = 0
-  /// The Inbox is still reading comments or latest replies.
-  public var isReadingInbox: Bool { inboxReads > 0 }
-  /// Agent-posted Inbox items and automation failures that made no session.
+  /// Sidebar badge feeds for agent-posted Inbox items and automation failures.
   public let feeds: InboxFeedsStore
-  /// The automation the Automations page should open, as the Inbox's Open automation asks.
+  /// The automation a deep link or sharing banner asked the Automations page to open.
   public var requestedAutomationID: String?
-  /// The requested automation opens on its share sheet (a session's managed-sharing notice).
+  /// Whether ``requestedAutomationID`` should open its share sheet directly.
   public var requestedAutomationShare = false
+  /// A session title to pre-fill in the New Automation dialog on `/tasks`.
+  public var requestedNewAutomationName: String?
+  /// The board or session a `/canvas` deep link asked the Canvas page to show.
+  public var requestedCanvasLink: CanvasLinkRequest?
   let core: ClientCore
   private let defaults: UserDefaults
   private var seenKey: String?
   private var commentCounts: [String: UInt64] = [:]
-  private var outputStamps: [String: Int64] = [:]
   private(set) var offeredOwner: String?
   private var offeredReads = 0
   private var reportedTimezone: String?
@@ -124,102 +77,27 @@ enum OfferedPagesRead: Equatable {
     if let featureServer { deviceFeatures.load(featureServer) }
     feeds.reset()
   }
-  /// Reads the Inbox feeds this server offers: agent-posted items and automation failures.
+  /// Reads the sidebar Inbox badge feeds this server offers: agent-posted items and automation failures.
   public func refreshInboxFeeds() async {
     guard let offered else { return }
     if offered.advisor { await feeds.advisor.loadSettings() }
-    if offered.inboxItems { await feeds.refreshItems() }
+    if offered.inboxItems { await feeds.refreshUnreadCount() }
     if offered.automationInbox { await feeds.refreshFailures() }
   }
-  /// Reads the automations; a reload keeps the list on screen until it lands.
-  public func loadAutomations() async { await fetch(\.automations, .keep, Core.automations) }
-  /// Creates an automation, or saves the edits of `saved`.
-  @discardableResult public func saveAutomation(
-    _ draft: AutomationDraft, editing saved: Automation?
-  ) async -> Bool {
-    await writeAuto(saved?.id) {
-      if let saved {
-        _ = try await $0.updateAutomation(saved: saved, draft: draft)
-      } else {
-        _ = try await $0.createAutomation(draft: draft)
-      }
-    }
-  }
-  /// Reads `id`'s run history; a reload keeps the runs on screen until it lands.
-  public func loadAutomationRuns(_ id: String) async {
-    await fetch(\.automationRuns, id, .keep, Core.automationRuns)
-  }
-  /// Reads the projects an automation can use, unless they are loaded.
-  public func loadAutomationProjects() async {
-    await fetch(\.automationProjects, .skip, Core.projects)
-  }
-  /// Pauses or resumes `id`.
-  @discardableResult public func setAutomationPaused(_ id: String, _ paused: Bool) async -> Bool {
-    await writeAuto(id) { _ = try await $0.setAutomationPaused(id: id, paused: paused) }
-  }
-  /// Starts a run of `id` now.
-  @discardableResult public func runAutomation(_ id: String) async -> Bool {
-    await writeAuto(id) { startedRuns[id] = try await $0.startAutomationRun(id: id) }
-  }
-  /// Deletes `id`; its sessions stay.
-  @discardableResult public func deleteAutomation(_ id: String) async -> Bool {
-    await writeAuto(id) { try await $0.deleteAutomation(id: id) }
-  }
-  /// Reads the agents and hosts an automation can use, unless they are loaded.
-  public func loadAutomationCatalog() async {
-    await fetch(\.automationCatalog, .skip, Core.creationCatalog)
-  }
-  private func writeAuto(_ id: String?, _ body: (ClientCore) async throws -> Void) async -> Bool {
-    await writeAutoValue(id, body) != nil
-  }
-  private func writeAutoValue<Value>(
-    _ id: String?, _ body: (ClientCore) async throws -> Value
-  ) async -> Value? {
-    if let id { guard busyAutomationIDs.insert(id).inserted else { return nil } }
-    defer { if let id { busyAutomationIDs.remove(id) } }
-    guard let result = await run(error: \.automationError, body) else { return nil }
-    await loadAutomations()
-    return result
-  }
-  /// Reads the spend report.
-  public func loadUsage() async { await fetch(\.usage, .keep, Core.usageReport) }
   /// Reads the comments of every listed session whose comment count changed since its last read.
   public func refreshComments(_ sessions: [SessionSummary]) async {
-    let counts = sessions.filter { !$0.isArchived && $0.commentsCount > 0 }.keyedFirst {
+    let wanted = sessions.filter { !$0.isArchived && $0.commentsCount > 0 }.keyedFirst {
       ($0.id, $0.commentsCount)
     }
-    await refreshEntries(counts, \.comments, \.commentErrors, \.commentCounts) {
-      try await core.sessionComments(sessionId: $0)
+    for id in comments.keys where wanted[id] == nil { comments[id] = nil }
+    commentCounts = commentCounts.filter { wanted[$0.key] != nil }
+    let stale = wanted.sorted { $0.key < $1.key }.filter { commentCounts[$0.key] != $0.value }
+    for (id, count) in stale {
+      commentCounts[id] = count
+      if let rows = try? await core.sessionComments(sessionId: id) { comments[id] = rows }
     }
   }
-  /// Reads the latest output of each of `sessions` whose activity changed since its last read.
-  public func refreshLatestOutputs(_ sessions: [SessionSummary]) async {
-    await refreshEntries(
-      sessions.keyedFirst { ($0.id, $0.updatedAt) }, \.latestOutputs, \.outputErrors, \.outputStamps
-    ) { try await core.latestOutput(sessionId: $0) }
-  }
-  private func refreshEntries<Stamp: Equatable, Value>(
-    _ wanted: [String: Stamp], _ values: RWKey<PagesStore, [String: Value]>,
-    _ errors: RWKey<PagesStore, [String: CoreError]>, _ stamps: RWKey<PagesStore, [String: Stamp]>,
-    fetch: (String) async throws -> Value?
-  ) async {
-    for id in self[keyPath: values].keys where wanted[id] == nil { self[keyPath: values][id] = nil }
-    for id in self[keyPath: errors].keys where wanted[id] == nil { self[keyPath: errors][id] = nil }
-    self[keyPath: stamps] = self[keyPath: stamps].filter { wanted[$0.key] != nil }
-    let stale = wanted.sorted { $0.key < $1.key }.filter {
-      self[keyPath: stamps][$0.key] != $0.value || self[keyPath: errors][$0.key] != nil
-    }
-    guard !stale.isEmpty else { return }
-    inboxReads += 1
-    defer { inboxReads -= 1 }
-    for (id, stamp) in stale {
-      self[keyPath: stamps][id] = stamp
-      do {
-        (self[keyPath: values][id], self[keyPath: errors][id]) = (try await fetch(id), nil)
-      } catch { self[keyPath: errors][id] = coreError(error) }
-    }
-  }
-  /// The comments the Inbox lists: open, by someone else, unseen; newest first.
+  /// The comments counted toward the sidebar Inbox badge: open, by someone else, unseen.
   public func unseenComments(viewerID: String?) -> [FileComment] {
     commentInbox(
       comments: comments.values.flatMap { $0 }, seenIds: Array(seenCommentIDs), viewerId: viewerID)
@@ -228,108 +106,6 @@ enum OfferedPagesRead: Equatable {
   public func bindSeenComments(key: String) {
     guard seenKey != key else { return }
     (seenKey, seenCommentIDs) = (key, Set(defaults.stringArray(forKey: key) ?? []))
-  }
-  /// Marks a comment seen on this device, which takes it out of the Inbox.
-  public func markCommentSeen(_ id: String) {
-    if seenCommentIDs.insert(id).inserted, let seenKey {
-      defaults.set(seenCommentIDs.sorted(), forKey: seenKey)
-    }
-  }
-  /// Sends `text` to `session` from the Inbox. A failure keeps the draft with the caller.
-  @discardableResult public func reply(_ text: String, to session: SessionSummary) async -> Bool {
-    if case .sending = replies[session.id] { return false }
-    replies[session.id] = .sending
-    do {
-      _ = try await core.sendReply(sessionId: session.id, text: text)
-      replies[session.id] = .sent(since: session.updatedAt)
-      return true
-    } catch {
-      replies[session.id] = .failed(coreError(error))
-      return false
-    }
-  }
-  /// Forgets `sessionID`'s reply state.
-  public func clearReply(_ sessionID: String) {
-    if replies[sessionID] != nil { replies[sessionID] = nil }
-  }
-  /// Settles sent replies whose session has moved on: new activity and no turn running.
-  public func settleReplies(_ sessions: [String: SessionSummary]) {
-    for case (let id, .sent(let since)) in replies
-    where sessions[id].map({ $0.updatedAt > since && $0.status != .running }) == true {
-      replies[id] = nil
-    }
-  }
-  private var sharedSlot: PagedSlot<PagesStore, Automation> {
-    .init(
-      items: \.sharedAutomations, cursor: \.sharedAutomationsCursor,
-      loading: \.isLoadingMoreSharedAutomations, error: \.automationError)
-  }
-  /// Asks the Automations page to open a new automation from `source`.
-  public func requestAutomation(from source: AutomationSource) { pendingAutomationSource = source }
-  /// The session the page should make an automation from, once; `nil` when none was asked.
-  public func takePendingAutomationSource() -> AutomationSource? {
-    defer { pendingAutomationSource = nil }
-    return pendingAutomationSource
-  }
-  /// Reads the first page of automations shared with the caller; a reload keeps the list.
-  public func loadSharedAutomations() async {
-    await loadPage(sharedSlot, items: \.automations, cursor: \.nextCursor) {
-      try await $0.sharedAutomations(after: nil)
-    }
-  }
-  /// Reads the next page of shared automations, if any; a failure keeps the rows read.
-  public func loadMoreSharedAutomations() async {
-    await loadMore(sharedSlot, id: \.id, items: \.automations, cursor: \.nextCursor) {
-      try await $0.sharedAutomations(after: $1)
-    }
-  }
-  /// Reads the PRs `id`'s newest runs created or worked on; a failure keeps the PRs known.
-  public func loadAutomationRunPullRequests(_ id: String) async {
-    if let runs = try? await core.automationRunPullRequests(id: id) {
-      automationRunPullRequests[id] = runs.keyedFirst { ($0.runId, $0) }
-    }
-  }
-  /// Reads the plans `id`'s newest runs follow; a failure keeps the plans known.
-  public func loadAutomationRunSteps(_ id: String) async {
-    if let runs = try? await core.automationRunSteps(id: id) {
-      automationRunSteps[id] = runs.keyedFirst { ($0.runId, $0) }
-    }
-  }
-  /// Reads who `id` is shared with.
-  public func loadAutomationGrants(_ id: String) async {
-    await fetch(\.automationGrants, id, .keep, Core.automationGrants)
-  }
-  /// Shares `id` with `userID` at read access, then reads the grants again.
-  public func grantAutomationAccess(_ id: String, to userID: String) async {
-    await changeGrant(id) { try await $0.grantAutomationAccess(id: id, userId: userID) }
-  }
-  /// Stops sharing `id` with `userID`, then reads the grants again.
-  public func revokeAutomationAccess(_ id: String, from userID: String) async {
-    await changeGrant(id) { try await $0.revokeAutomationAccess(id: id, userId: userID) }
-  }
-  /// Clears the last share failure, as the sheet closes.
-  public func dismissAutomationGrantError() { automationGrantError = nil }
-  private func changeGrant(_ id: String, _ write: (ClientCore) async throws -> Void) async {
-    await save(busy: \.isSavingAutomationGrant, error: \.automationGrantError) {
-      try await write($0)
-      await loadAutomationGrants(id)
-    }
-  }
-  /// Reads the MCP services runs can start with, unless they are loaded.
-  public func loadAutomationMcpServices() async {
-    await fetch(\.automationMcpServices, .skip, Core.mcpServices)
-  }
-  /// Reads which hosts deliver long session messages, unless known.
-  public func loadLongMessageHosts() async {
-    if longMessageHosts.value == nil {
-      longMessageHosts = await .fetch { Set(try await core.longMessageHosts()) }
-    }
-  }
-  /// Clears ``automationError`` after the user has seen it.
-  public func dismissAutomationError() { automationError = nil }
-  /// Copies `automation` under a new id, then reloads the list.
-  public func cloneAutomation(_ automation: Automation) async -> Automation? {
-    await writeAutoValue(automation.id) { try await $0.cloneAutomation(automation: automation) }
   }
   /// Records this device's time zone for the caller's agent-created automations.
   public func reportAutomationTimezone(_ timezone: String) async {
@@ -341,27 +117,6 @@ enum OfferedPagesRead: Equatable {
       automationTimezoneLogger.error(
         "Recording the automation time zone failed: \(coreError(error).message, privacy: .public)")
     }
-  }
-  /// The ``automationModels`` key of an agent on a host.
-  public static func modelsKey(agentID: String, hostID: String) -> String {
-    "\(agentID)\n\(hostID)"
-  }
-  /// The ``automationSandboxModels`` key of an agent on a new sandbox of `provider`.
-  public static func sandboxModelsKey(agentID: String, provider: String) -> String {
-    "\(agentID)\n\(provider)"
-  }
-  /// Reads the models `hostID` offers `agentID`, unless they are loaded or loading.
-  public func loadAutomationModels(agentID: String, hostID: String) async {
-    await load(\.automationModels, Self.modelsKey(agentID: agentID, hostID: hostID), .once) {
-      try await $0.creationModels(agentId: agentID, hostId: hostID)
-    }
-  }
-  /// Reads what a new sandbox of `provider` offers `agentID`'s `harness`.
-  public func loadAutomationSandboxModels(agentID: String, harness: String, provider: String) async
-  {
-    await load(
-      \.automationSandboxModels, Self.sandboxModelsKey(agentID: agentID, provider: provider), .once
-    ) { try await $0.sandboxModelPreview(provider: provider, harness: harness, agentId: agentID) }
   }
   /// Reads which pages the server offers.
   @discardableResult public func loadOffered() async -> CoreError? {
@@ -411,31 +166,6 @@ enum OfferedPagesRead: Equatable {
   /// Restores this server's default presentation choices on this device.
   public func clearUIFeatureOverrides() {
     if let featureServer { deviceFeatures.save([:], for: featureServer) }
-  }
-}
-/// The session an automation is created from: each run starts from a copy of it.
-public struct AutomationSource: Hashable, Sendable {
-  /// The session.
-  public var sessionID: String
-  /// Its title, the automation's name to start with.
-  public var title: String
-  /// Its agent, host, folder, model and effort, which the form starts from.
-  public var agentID: String?
-  /// The host it runs on.
-  public var hostID: String?
-  /// Its folder.
-  public var workspace: String?
-  /// Its model.
-  public var model: String?
-  /// Its effort.
-  public var effort: String?
-  /// Creates a source.
-  public init(
-    sessionID: String, title: String, agentID: String? = nil, hostID: String? = nil,
-    workspace: String? = nil, model: String? = nil, effort: String? = nil
-  ) {
-    (self.sessionID, self.title, self.agentID, self.hostID) = (sessionID, title, agentID, hostID)
-    (self.workspace, self.model, self.effort) = (workspace, model, effort)
   }
 }
 private let automationTimezoneLogger = Logger(subsystem: "ai.omnigent", category: "automations")
@@ -505,243 +235,63 @@ nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sen
   case automatic, enabled, disabled
   func resolved(_ server: Bool) -> Bool { self == .automatic ? server : self == .enabled }
 }
-/// The Inbox's server-side feeds beside the sessions.
+/// Sidebar badge feeds for agent-posted Inbox items, automation failures, and Omni Advisor settings.
 @Observable public final class InboxFeedsStore {
-  /// Open agent-posted items loaded so far, newest first.
-  public private(set) var items: [AgentInboxItemRecord] = []
-  /// The first page has been read.
-  public private(set) var itemsLoaded = false
-  /// More items are on the server.
-  public var hasMoreItems: Bool { itemsCursor != nil }
-  /// A page of items is being read.
-  public private(set) var isLoadingItems = false
-  /// Why the last read of items failed.
-  public private(set) var itemsError: CoreError?
   /// Every unread item the caller has, as the server last counted it.
   public private(set) var unreadCount: UInt64 = 0
   /// The server stopped counting at its cap.
   public private(set) var unreadCountCapped = false
-  /// The last change the server refused.
-  public private(set) var itemWriteError: CoreError?
-  /// Automation failures loaded so far, one per automation.
+  /// Automation failures loaded for the sidebar badge, one per automation.
   public private(set) var failures: [AutomationFailureRecord] = []
   /// More automations remain to check.
   public var hasMoreFailures: Bool { failuresCursor != nil }
-  /// A page of failures is being read.
-  public private(set) var isLoadingFailures = false
-  /// Why the last read of failures failed.
-  public private(set) var failuresError: CoreError?
   /// Failed runs marked read on this device.
   public private(set) var readRunIDs: Set<String> = []
   /// Omni Advisor: whether it runs for the caller, its switches and admin controls.
   public let advisor: AdvisorStore
-  static let readRunLimit = 1000
   private let core: ClientCore
   private let defaults: UserDefaults
-  private var itemsCursor: String?
   private var failuresCursor: String?
   private var readRunsKey: String?
-  private var readRunOrder: [String] = []
-  private var itemOperations = InboxItemOperations()
-  private var readCursors: [String?: String?] = [:]
+  private var unreadReads = 0
   private var failureReads = 0
   init(core: ClientCore, defaults: UserDefaults = .standard) {
     (self.core, self.defaults, advisor) = (core, defaults, AdvisorStore(core: core))
-    advisor.refreshItems = { [weak self] in await self?.refreshItems() }
+    advisor.refreshItems = { [weak self] in await self?.refreshUnreadCount() }
   }
-  /// The failures to show: each automation once, without runs marked read.
+  /// The failures counted toward the sidebar badge: each automation once, without runs marked read.
   public var unreadFailures: [AutomationFailureRecord] {
     var seen = Set<String>()
     return failures.filter { !readRunIDs.contains($0.runId) && seen.insert($0.taskId).inserted }
   }
   func reset() {
-    (itemOperations, readCursors, failureReads) = (InboxItemOperations(), [:], failureReads + 1)
-    (items, itemsLoaded, itemsCursor, itemsError, isLoadingItems) = ([], false, nil, nil, false)
-    (unreadCount, unreadCountCapped, itemWriteError) = (0, false, nil)
-    (failures, failuresCursor, failuresError, isLoadingFailures) = ([], nil, nil, false)
+    (unreadReads, failureReads) = (unreadReads + 1, failureReads + 1)
+    (unreadCount, unreadCountCapped) = (0, false)
+    (failures, failuresCursor) = ([], nil)
     advisor.reset()
   }
-  /// Reads the first page of items again, replacing what was loaded.
-  public func refreshItems() async { await readItems(after: nil) }
-  /// Reads the page after the loaded items.
-  public func loadMoreItems() async {
-    if let cursor = itemsCursor, !isLoadingItems { await readItems(after: cursor) }
+  /// Reads the unread count of agent-posted Inbox items.
+  public func refreshUnreadCount() async {
+    unreadReads += 1
+    let read = unreadReads
+    guard let counts = try? await core.agentInboxUnread(), read == unreadReads else { return }
+    (unreadCount, unreadCountCapped) = (counts.unreadCount, counts.unreadCountCapped)
   }
-  /// Load additional suggestion pages for one bulk read.
-  public func loadPagesForBulkRead() async {
-    let scope = itemOperations
-    for _ in 0..<20 {
-      guard scope === itemOperations, let cursor = itemsCursor, !isLoadingItems else { return }
-      await loadMoreItems()
-      guard itemsError == nil, itemsCursor != cursor else { return }
-    }
-  }
-  private func serialized<Value>(
-    _ fallback: Value, _ body: (InboxItemOperations) async -> Value
-  ) async -> Value {
-    let scope = itemOperations
-    await scope.enter()
-    defer { scope.leave() }
-    return scope === itemOperations ? await body(scope) : fallback
-  }
-  private func readItems(after cursor: String?) async {
-    await serialized(()) { scope in
-      guard cursor == nil || cursor == itemsCursor else { return }
-      isLoadingItems = true
-      do {
-        let page = try await core.agentInboxItems(after: cursor)
-        guard scope === itemOperations else { return }
-        let open = page.items.filter(\.isOpen)
-        items = cursor == nil ? open : items.appendingUnseen(open, by: \.id)
-        (itemsCursor, itemsLoaded, itemsError) = (page.nextCursor, true, nil)
-        (unreadCount, unreadCountCapped) = (page.unreadCount, page.unreadCountCapped)
-      } catch {
-        guard scope === itemOperations else { return }
-        itemsError = coreError(error)
-      }
-      isLoadingItems = false
-    }
-  }
-  /// An earlier mark-all stopped before this filter completed a full scan.
-  public func hasReadContinuation(for agentID: String?) -> Bool { readCursors[agentID] != nil }
-  /// Mark up to twenty server batches, retaining an agent's continuation across clicks.
-  public func markSuggestionsRead(accountID: String, agentID: String?) async -> InboxReadOutcome {
-    await serialized(.failed) { scope in
-      var cursor = agentID.flatMap { readCursors[$0] ?? nil }
-      var resumed = cursor != nil
-      for _ in 0..<20 {
-        do {
-          let batch = try await core.markInboxReadBatch(
-            accountId: accountID, agentId: agentID, after: cursor)
-          guard scope === itemOperations else { return .failed }
-          let marked = Set(batch.markedIds)
-          for idx in items.indices where items[idx].isUnread && marked.contains(items[idx].id) {
-            items[idx].isUnread = false
-          }
-          (unreadCount, unreadCountCapped) = (batch.unreadCount, batch.unreadCountCapped)
-          cursor = batch.nextCursor
-          readCursors[agentID] = .some(agentID == nil ? nil : cursor)
-          if cursor == nil {
-            if !resumed {
-              readCursors.removeValue(forKey: agentID)
-              return .done
-            }
-            resumed = false
-          }
-        } catch { return .failed }
-      }
-      return .partial
-    }
-  }
-  /// Marks an unread item read, as expanding it does on the web.
-  @discardableResult public func markRead(_ itemID: String) async -> Bool {
-    await serialized(false) { _ in
-      guard let idx = items.firstIndex(where: { $0.id == itemID }), items[idx].isUnread
-      else { return true }
-      let before = items[idx]
-      items[idx].isUnread = false
-      if unreadCount > 0, !unreadCountCapped { unreadCount -= 1 }
-      return await write(restoring: before) {
-        try await $0.markAgentInboxItem(itemId: itemID, read: true)
-      }
-    }
-  }
-  /// Records the action at `index` as taken, which takes the item out of the Inbox.
-  @discardableResult public func takeAction(_ itemID: String, index: UInt32) async -> Bool {
-    await resolve(itemID) { try await $0.takeAgentInboxAction(itemId: itemID, index: index) }
-  }
-  /// Dismisses an item for `reason`, which takes it out of the Inbox.
-  @discardableResult public func dismiss(_ itemID: String, reason: InboxDismissReason) async -> Bool
-  { await resolve(itemID) { try await $0.dismissAgentInboxItem(itemId: itemID, reason: reason) } }
-  private func resolve(
-    _ itemID: String, _ body: (ClientCore) async throws -> AgentInboxUpdateRecord
-  ) async -> Bool {
-    await serialized(false) { _ in
-      guard let idx = items.firstIndex(where: { $0.id == itemID }) else { return false }
-      let before = items.remove(at: idx)
-      if before.isUnread, unreadCount > 0, !unreadCountCapped { unreadCount -= 1 }
-      return await write(restoring: before, at: idx, body)
-    }
-  }
-  @discardableResult private func write(
-    restoring before: AgentInboxItemRecord, at removedIndex: Int? = nil,
-    _ body: (ClientCore) async throws -> AgentInboxUpdateRecord
-  ) async -> Bool {
-    itemWriteError = nil
-    let scope = itemOperations
-    do {
-      let update = try await body(core)
-      guard scope === itemOperations else { return false }
-      (unreadCount, unreadCountCapped) = (update.unreadCount, update.unreadCountCapped)
-      if let idx = items.firstIndex(where: { $0.id == update.item.id }) {
-        if update.item.isOpen { items[idx] = update.item } else { items.remove(at: idx) }
-      }
-      return true
-    } catch {
-      guard scope === itemOperations else { return false }
-      itemWriteError = coreError(error)
-      if let removedIndex {
-        if !items.contains(where: { $0.id == before.id }) {
-          items.insert(before, at: min(removedIndex, items.count))
-        }
-        if before.isUnread, !unreadCountCapped { unreadCount += 1 }
-      } else if let idx = items.firstIndex(where: { $0.id == before.id }) {
-        if before.isUnread, !items[idx].isUnread, !unreadCountCapped { unreadCount += 1 }
-        items[idx] = before
-      }
-      return false
-    }
-  }
-  /// Clears a refused change's message.
-  public func dismissItemWriteError() { itemWriteError = nil }
-  /// Reads the first page of failures again, replacing what was loaded.
-  public func refreshFailures() async { await readFailures(after: nil) }
-  /// Checks the next page of automations ("Check more automations").
-  public func loadMoreFailures() async {
-    if let cursor = failuresCursor, !isLoadingFailures { await readFailures(after: cursor) }
-  }
-  private func readFailures(after cursor: String?) async {
+  /// Reads the first page of automation failures for the sidebar badge.
+  public func refreshFailures() async {
     failureReads += 1
     let read = failureReads
-    isLoadingFailures = true
-    do {
-      let page = try await core.automationFailures(after: cursor)
-      guard read == failureReads else { return }
-      failures =
-        cursor == nil ? page.failures : failures.appendingUnseen(page.failures, by: \.taskId)
-      (failuresCursor, failuresError) = (page.nextCursor, nil)
-    } catch {
-      guard read == failureReads else { return }
-      failuresError = coreError(error)
+    guard let page = try? await core.automationFailures(after: nil), read == failureReads else {
+      return
     }
-    isLoadingFailures = false
+    (failures, failuresCursor) = (page.failures, page.nextCursor)
   }
-  /// Keeps failed runs marked read under `key`: one server and account on this device.
+  /// Loads failed runs marked read under `key`: one server and account on this device.
   public func bindReadFailures(key: String) {
     guard readRunsKey != key else { return }
-    (readRunsKey, readRunOrder) = (key, defaults.stringArray(forKey: key) ?? [])
-    readRunIDs = Set(readRunOrder)
+    readRunsKey = key
+    readRunIDs = Set(defaults.stringArray(forKey: key) ?? [])
   }
-  /// Marks a failed run read on this device; a later failed run shows again.
-  public func markFailureRead(_ runID: String) {
-    guard readRunIDs.insert(runID).inserted else { return }
-    readRunOrder.append(runID)
-    let overflow = readRunOrder.count - Self.readRunLimit
-    if overflow > 0 {
-      readRunIDs.subtract(readRunOrder.prefix(overflow))
-      readRunOrder.removeFirst(overflow)
-    }
-    if let readRunsKey { defaults.set(readRunOrder, forKey: readRunsKey) }
-  }
-}
-/// Completion of one bounded mark-all request from the Inbox.
-public enum InboxReadOutcome: Equatable { case done, partial, failed }
-final class InboxItemOperations {
-  private var (busy, waiters) = (false, [CheckedContinuation<Void, Never>]())
-  func enter() async {
-    if busy { await withCheckedContinuation { waiters.append($0) } } else { busy = true }
-  }
-  func leave() { if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() } }
 }
 /// Omni Advisor on one server, as the web's `useProactiveAgentSettings` and its admin controls.
 @Observable public final class AdvisorStore: CoreBackedStore {

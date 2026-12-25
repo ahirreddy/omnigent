@@ -37,10 +37,6 @@ public struct ConnectedServerView {
   private var openSubagentsApart: Bool {
     context.settingsDefaults.bool(forKey: InterfacePreferences.openSubagentsInPanelKey)
   }
-  private var usesWebPages: Bool {
-    !session.isDemo && connection.isSignedIn && !connection.isOffline
-      && InterfacePreferences.useWebPages(in: context.settingsDefaults)
-  }
   private var embeddedWebRoutes: EmbeddedWebRoutes {
     let (selection, session, connection, opener, context) = (
       selectionBinding, session, connection, opener, context
@@ -88,20 +84,19 @@ public struct ConnectedServerView {
       }
     )
   }
-  private func webPageOrNative(
+  private func webPage(
+    _ title: String,
     _ path: String,
     routePrefix: String? = nil,
-    forceNavigation: Bool = false,
-    native: @escaping @MainActor () -> any PageContent
-  ) -> any PageContent {
-    guard usesWebPages else { return native() }
-    return EmbeddedWebPage(
+    forceNavigation: Bool = false
+  ) -> EmbeddedWebPage {
+    EmbeddedWebPage(
       host: session.webPages,
+      title: title,
       path: path,
       routePrefix: routePrefix,
       forceNavigation: forceNavigation,
-      routes: embeddedWebRoutes,
-      fallback: native
+      routes: embeddedWebRoutes
     )
   }
   private static func encodedPathSegment(_ raw: String) -> String {
@@ -195,13 +190,6 @@ public struct ConnectedServerView {
       windowTabs.linkOpener(opener, inApp: openLinksInApp, from: source, in: ownerID),
       openSettings: context.openSettingsAt)
   }
-  private func openWorkflow(_ id: String) {
-    connection.workflows?.requestedWorkflowID = id
-    selectionBinding.value = .workflows
-  }
-  private func quickView(_ id: String) -> NativeView {
-    QuickViewConversation(context: context) { chat(id) }
-  }
   private func detail(
     _ destination: NavTarget?, in ownerID: String? = nil, sideChatOf source: String? = nil
   ) -> any PageContent {
@@ -224,88 +212,54 @@ public struct ConnectedServerView {
           }, continueInNewSession: { selection.value = .newSession },
           nestedDrafts: session.nestedComposerDrafts)
       }
-      return NewSessionContainer(connection: connection, open: open, openWorkflow: openWorkflow)
+      return NewSessionContainer(connection: connection, open: open)
     case .inbox:
-      return webPageOrNative("/inbox") {
-        InboxTriageAdapter(
-          connection: connection, open: { selection = .session($0) },
-          startSession: {
-            connection.creation()?.composerDrafts[""] = $0
-            selectionBinding.value = .newSession
-          }, openAutomation: { openAutomation($0) }, openURL: asyncAction(opener.open),
-          openFile: { session.openFile($0, at: $1, in: $2) })
-      }
+      return webPage("Inbox", "/inbox")
     case .canvas:
-      return webPageOrNative("/canvas") {
-        CanvasAdapter(
-          connection: connection, open: showInPlace,
-          newSession: {
-            if let project = $0 {
-              newSession(in: project)
-            } else {
-              selectionBinding.value = .newSession
-            }
-          }, tabs: session.tabs, chat: quickView, projectActions: sidebarActions)
+      let request = connection.pages?.requestedCanvasLink
+      if request != nil { connection.pages?.requestedCanvasLink = nil }
+      var comps = URLComponents()
+      comps.path =
+        request?.sessionID.map { "/canvas/c/\(Self.encodedPathSegment($0))" } ?? "/canvas"
+      if let board = request?.board {
+        comps.queryItems = [URLQueryItem(name: "canvas", value: board)]
       }
+      return webPage(
+        "Canvas", comps.string ?? "/canvas", routePrefix: "/canvas",
+        forceNavigation: request != nil)
     case .automations:
-      let requestedID = usesWebPages ? connection.pages?.requestedAutomationID : nil
-      if requestedID != nil { connection.pages?.requestedAutomationID = nil }
-      let path = requestedID.map { "/tasks/\(Self.encodedPathSegment($0))" } ?? "/tasks"
-      return webPageOrNative(path, routePrefix: "/tasks", forceNavigation: requestedID != nil) {
-        if let requestedID, connection.pages?.requestedAutomationID == nil {
-          connection.pages?.requestedAutomationID = requestedID
-        }
-        return AutomationsAdapter(
-          connection: connection, open: showInPlace, openWorkflow: openWorkflow)
+      let requestedID = connection.pages?.requestedAutomationID
+      let requestedShare = connection.pages?.requestedAutomationShare ?? false
+      let requestedName = connection.pages?.requestedNewAutomationName
+      connection.pages?.requestedAutomationID = nil
+      connection.pages?.requestedAutomationShare = false
+      connection.pages?.requestedNewAutomationName = nil
+      let path: String
+      let force: Bool
+      if let requestedID {
+        let base = "/tasks/\(Self.encodedPathSegment(requestedID))"
+        path = requestedShare ? "\(base)?share=1" : base
+        force = true
+      } else if let requestedName {
+        var comps = URLComponents()
+        comps.path = "/tasks"
+        comps.queryItems = [
+          URLQueryItem(name: "new", value: "1"),
+          URLQueryItem(name: "name", value: requestedName),
+        ]
+        path = comps.string ?? "/tasks?new=1"
+        force = true
+      } else {
+        path = "/tasks"
+        force = false
       }
+      return webPage("Automations", path, routePrefix: "/tasks", forceNavigation: force)
     case .workflows:
-      let requestedID = usesWebPages ? connection.workflows?.requestedWorkflowID : nil
+      let requestedID = connection.workflows?.requestedWorkflowID
       if requestedID != nil { connection.workflows?.requestedWorkflowID = nil }
       let path = requestedID.map { "/workflows/\(Self.encodedPathSegment($0))" } ?? "/workflows"
-      let (selection, connection, tabs) = (selectionBinding, connection, session.tabs)
-      func target(_ workflow: SavedWorkflow) -> WorkflowLaunchTarget {
-        WorkflowLaunchTarget(
-          id: workflow.id, name: workflow.name, description: workflow.description)
-      }
-      return webPageOrNative(path, routePrefix: "/workflows", forceNavigation: requestedID != nil) {
-        if let requestedID, connection.workflows?.requestedWorkflowID == nil {
-          connection.workflows?.requestedWorkflowID = requestedID
-        }
-        return WorkflowsAdapter(
-          connection: connection,
-          routes: WorkflowRoutes(
-            openSession: showInPlace,
-            openTask: { sessionID, stepID in
-              connection.tasks(sessionID)?.taskToShow = stepID
-              selection.value = .session(sessionID)
-            }, openAutomation: openAutomation,
-            run: {
-              connection.creation()?.workflowLaunch = .run(target($0))
-              selection.value = .newSession
-            },
-            createAutomation: {
-              connection.workflows?.pendingAutomation = $0
-              selection.value = .automations
-            },
-            plan: { detail in
-              connection.creation()?.workflowLaunch = .plan(
-                target(detail.workflow), prompt: editWorkflowPlanPrompt(workflow: detail))
-              selection.value = .newSession
-            },
-            chat: { id in
-              let host = Slot()
-              host.content =
-                chat(id)?.makeView(in: context) ?? LoadingCaptionView(title: "Opening the session…")
-              host.attachmentDidChange = { attached in
-                if attached {
-                  tabs.quickViewSessionID = id
-                } else if tabs.quickViewSessionID == id {
-                  tabs.quickViewSessionID = nil
-                }
-              }
-              return host
-            }))
-      }
+      return webPage(
+        "Workflows", path, routePrefix: "/workflows", forceNavigation: requestedID != nil)
     case .grid(let id): return gridPage(id)
     case .extensionPage(let extensionID, let route):
       return ExtensionPageAdapter(
@@ -316,26 +270,20 @@ public struct ConnectedServerView {
           selectionBinding.value = .newSession
         })
     case .usage:
-      return webPageOrNative("/usage") { UsageAdapter(connection: connection, open: showInPlace) }
+      return webPage("Usage", "/usage")
     case .project(let id):
-      let fallback: @MainActor () -> any PageContent = {
-        ProjectBoardContainer(
-          session: session, folderID: id, sidebarActions: sidebarActions,
-          details: sidebarModel.display.details, open: showInPlace, newSession: newSession(in:),
-          chat: quickView)
-      }
       let boardsOn =
         context.settingsDefaults.object(forKey: InterfacePreferences.projectBoardKey) as? Bool
         ?? true
-      if usesWebPages, connection.pages?.offered?.projectKanban == true, boardsOn,
+      if connection.pages?.offered?.projectKanban == true, boardsOn,
         let project = connection.sessionList.projects.first(where: {
           projectFolderId(project: $0) == id
         })
       {
         let path = "/projects/\(Self.encodedPathSegment(project.name))"
-        return webPageOrNative(path, routePrefix: path, native: fallback)
+        return webPage(project.name, path, routePrefix: path)
       }
-      return fallback()
+      return ProjectRedirectPage(session: session, folderID: id, newSession: newSession(in:))
     case nil:
       return UnavailablePage(
         title: "No Session Selected", symbol: "bubble.left.and.text.bubble.right",
@@ -860,31 +808,6 @@ private final class ConnectedDetail: NativeSlot {
       chrome.container.update(in: context, onContextChanged: render)
     } else {
       render(context)
-    }
-  }
-}
-private final class QuickViewConversation: NativeSlot {
-  private let observation = Watch()
-  init(context: ViewContext, chat: @escaping () -> ConversationContainer?) {
-    super.init(frame: .zero)
-    let values = context.setting(\.presentationAnchor, self)
-    attachmentDidChange = { [weak self] attached in
-      guard let self else { return }
-      guard attached else {
-        observation.cancel()
-        return
-      }
-      observation.observe { [weak self] in
-        guard let self else { return }
-        guard let model = chat() else {
-          if !(content is LoadingCaptionView) {
-            content = LoadingCaptionView(title: "Opening the session\u{2026}")
-          }
-          return
-        }
-        if content is LoadingCaptionView { content = nil }
-        mount(model, in: values)
-      }
     }
   }
 }

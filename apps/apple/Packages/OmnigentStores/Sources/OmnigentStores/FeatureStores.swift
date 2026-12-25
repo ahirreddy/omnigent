@@ -160,27 +160,6 @@ public import OmnigentCoreFFI
     return true
   }
 }
-/// The opening sentences of each board card's last reply (the core's `boardReplyPreview`).
-@Observable public final class ProjectBoardPreviews {
-  /// Each session's preview; `nil` when its newest items hold no reply.
-  public private(set) var previews: [String: String] = [:]
-  /// Why a session's last read failed, until it reads again.
-  public private(set) var errors: [String: CoreError] = [:]
-  @ObservationIgnored private var stamps: [String: Int64] = [:]
-  @ObservationIgnored private let core: ClientCore?
-  /// Creates the store.
-  public init(core: ClientCore?) { self.core = core }
-  /// Reads `sessionID`'s preview unless it is working or was read for this `updatedAt` already.
-  public func load(_ sessionID: String, updatedAt: Int64, isWorking: Bool) async {
-    guard !isWorking, stamps[sessionID] != updatedAt, let core else { return }
-    stamps[sessionID] = updatedAt
-    do {
-      let preview = try await core.boardReplyPreview(sessionId: sessionID)
-      if previews[sessionID] != preview { previews[sessionID] = preview }
-      if errors[sessionID] != nil { errors[sessionID] = nil }
-    } catch { (errors[sessionID], stamps[sessionID]) = (coreError(error), nil) }
-  }
-}
 /// What a new sandbox can launch with on one server.
 @Observable public final class SandboxStore: CoreBackedStore {
   /// Profiles by provider.

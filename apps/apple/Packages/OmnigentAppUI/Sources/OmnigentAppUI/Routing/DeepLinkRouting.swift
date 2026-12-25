@@ -349,7 +349,7 @@ extension ServerSession {
       connection.workflows?.requestedWorkflowID = id
       return .workflows
     case .canvas(let board, let sessionID):
-      connection.canvas?.requestedLink = CanvasLinkRequest(board: board, sessionID: sessionID)
+      connection.pages?.requestedCanvasLink = CanvasLinkRequest(board: board, sessionID: sessionID)
       return .canvas
     case .extensionPage(let extensionID, let route):
       return .extensionPage(extensionID: extensionID, route: route)

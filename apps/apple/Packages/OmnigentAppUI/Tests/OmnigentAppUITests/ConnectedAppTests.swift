@@ -63,8 +63,8 @@ import UniformTypeIdentifiers
     _ = try await (screen.expectShows("The disk is on fire"), sess.connection.dismissIssues())
     try await screen.waitHidden("The disk is on fire").check("What should we build?")
     for (page, heading) in [
-      (Dest.inbox, "2 need you"), (.canvas, "Canvas is not enabled on this server"),
-      (.automations, "Couldn’t load automations."), (.usage, "Failed to load usage data"),
+      (Dest.inbox, "Inbox Unavailable"), (.canvas, "Canvas Unavailable"),
+      (.automations, "Automations Unavailable"), (.usage, "Usage Unavailable"),
     ] {
       sel.page = page
       try await screen.expectShows(heading)
@@ -198,15 +198,6 @@ import UniformTypeIdentifiers
 }
 
 @Suite("New session screen", .serialized, .timeLimit(.minutes(1))) struct NewSessionScreenTests {
-  private struct WFCase {
-    let sandbox: Bool
-    let launch: WorkflowLaunch
-    let text: String
-    let title: String?
-    let msg: String
-    let draft: String?
-    let workflowID: String?
-  }
   private static let newRow =
     #"{"id":"conv_new","status":"idle","created_at":1,"agent_id":"ag_claude","host_id":"mac","permission_level":4}"#
   private func isolatedForm() throws -> NewSessionForm {
@@ -344,29 +335,6 @@ import UniformTypeIdentifiers
       extras.importAgentBundle != nil, sandExtras.createAgent == nil,
       sandExtras.importAgentBundle == nil, form.attachmentChips(creation).map(\.title) == ["a.png"],
       creation.phase == .editing)
-    let target = WorkflowLaunchTarget(
-      id: "0123456789abcdef0123456789abcdef", name: "Triage", description: "")
-    let prompt = "Draft the plan."
-    for item in [
-      WFCase(
-        sandbox: false, launch: .plan(target, prompt: prompt), text: prompt,
-        title: "Plan workflow: Triage", msg: "", draft: prompt, workflowID: nil),
-      WFCase(
-        sandbox: true, launch: .plan(target, prompt: prompt), text: prompt, title: nil, msg: prompt,
-        draft: nil, workflowID: nil),
-      WFCase(
-        sandbox: false, launch: .run(target), text: "", title: nil, msg: "run the saved workflow",
-        draft: nil, workflowID: target.id),
-    ] {
-      let wfForm = NewSessionForm()
-      (wfForm.isSandbox, wfForm.workflow) = (item.sandbox, NewSessionWorkflow(launch: item.launch))
-      var sel = wfForm.selection
-      let start = wfForm.workflowStart(text: item.text, selection: &sel)
-      chk(
-        item.title == nil || start.title == item.title, wfForm.workflow?.plannerDraft == item.draft,
-        item.msg.isEmpty ? start.message.isEmpty : start.message.contains(item.msg),
-        sel.workflowId == item.workflowID)
-    }
     let wts = CreationLoad<[HostWorktree]>.loaded([
       .init(path: "/r", branch: "main", isMain: true),
       .init(path: "/r-wt", branch: "wt", isMain: false),

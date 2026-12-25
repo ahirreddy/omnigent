@@ -259,7 +259,6 @@ pub mod sidebar_snapshot;
 mod skills;
 pub mod stream_log;
 mod terminals;
-pub mod usage;
 pub mod user_settings;
 mod workflows;
 pub mod workspace_comparison;

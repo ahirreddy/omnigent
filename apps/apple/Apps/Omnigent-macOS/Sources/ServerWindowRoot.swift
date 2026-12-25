@@ -235,7 +235,7 @@ import OmnigentWorkspaceUI
       session.connection.workflows?.requestedWorkflowID = id
       selection = .workflows
     case .canvas(let brd, let sid):
-      session.connection.canvas?.requestedLink = CanvasLinkRequest(board: brd, sessionID: sid)
+      session.connection.pages?.requestedCanvasLink = CanvasLinkRequest(board: brd, sessionID: sid)
       selection = .canvas
     case .extensionPage(let eid, let rte): selection = .extensionPage(extensionID: eid, route: rte)
     case .settings(let sec):
