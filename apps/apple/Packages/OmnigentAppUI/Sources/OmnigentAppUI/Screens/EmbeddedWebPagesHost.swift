@@ -1,0 +1,1072 @@
+import Foundation
+import Observation
+import OmnigentCoreFFI
+import OmnigentDeepLinks
+import OmnigentPlatform
+import OmnigentServices
+import OmnigentStores
+import OmnigentUIComponents
+import WebKit
+
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
+/// Navigation actions invoked by an embedded web SPA page back into the native shell.
+struct EmbeddedWebRoutes {
+  var openDestination: @MainActor (NavTarget) -> Void
+  var syncDestination: @MainActor (NavTarget) -> Void
+  var syncProjectByName: @MainActor (String) -> Void
+  var openLinkedSession: @MainActor (String) -> Void
+  var openLinkedFile: @MainActor (String, String?, String) -> Void
+  var openLinkedMessage: @MainActor (String, String) -> Void
+  var openSettings: @MainActor (String?) -> Void
+  var openApproval: @MainActor (OmnigentDeepLinks.DeepLinkRoute) -> Void
+  var openExternalURL: @MainActor (URL) -> Void
+  var openNewSession: @MainActor (String?) -> Void
+}
+
+/// Owns a single loopback `LocalWebAppBridge` and a warm pool (size 1 normally, growing only for
+/// split panes) of `WKWebView` instances for one `ServerSession`.
+@Observable final class EmbeddedWebPagesHost {
+  enum Availability: Equatable {
+    case idle
+    case starting
+    case ready(mountPath: String)
+    case unavailable
+  }
+
+  private(set) var availability: Availability = .idle
+
+  @ObservationIgnored private weak var session: ServerSession?
+  @ObservationIgnored private var bridge: LocalWebAppBridge?
+  @ObservationIgnored private var startTask: Task<Void, Never>?
+  @ObservationIgnored private var boundAccount: String?
+  @ObservationIgnored private var boundGeneration: UInt64 = 0
+  @ObservationIgnored private var slots: [WebSPASlot] = []
+  @ObservationIgnored private var observers: [any NSObjectProtocol] = []
+
+  init(session: ServerSession) {
+    self.session = session
+    observers.append(
+      NotificationCenter.default.addObserver(
+        forName: UserDefaults.didChangeNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        MainActor.assumeIsolated { self?.syncAppearanceToAllSlots() }
+      })
+    #if os(macOS)
+      observers.append(
+        NotificationCenter.default.addObserver(
+          forName: NSColor.systemColorsDidChangeNotification,
+          object: nil,
+          queue: .main
+        ) { [weak self] _ in
+          MainActor.assumeIsolated { self?.syncAppearanceToAllSlots() }
+        })
+    #endif
+  }
+
+  isolated deinit {
+    for observer in observers { NotificationCenter.default.removeObserver(observer) }
+    observers.removeAll()
+    reset()
+  }
+
+  /// Ensures the loopback bridge is started for the currently signed-in server.
+  func ensureStarted() {
+    guard let session else { return }
+    let conn = session.connection
+    guard !session.isDemo, conn.isSignedIn, !conn.isOffline, let core = conn.core,
+      let server = conn.connectedServer
+    else {
+      reset()
+      return
+    }
+    if boundAccount != server.accountId || boundGeneration != conn.signedInGeneration {
+      reset()
+      boundAccount = server.accountId
+      boundGeneration = conn.signedInGeneration
+    }
+    guard availability == .idle else { return }
+    availability = .starting
+
+    let transports = conn.webTransports ?? LocalWebAppBridge.Transports()
+    let bundled = LocalWebAppBridge.defaultBundledWebRoot()
+    let rawMount = URL(string: server.baseUrl)?.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+    let serverMount = rawMount.isEmpty ? "" : "/\(rawMount)"
+    let effectiveMount = bundled != nil ? "" : serverMount
+    let newBridge = LocalWebAppBridge(core: core, transports: transports, bundledWebRoot: bundled)
+    bridge = newBridge
+
+    startTask = Task { [weak self, weak newBridge] in
+      guard let self, let newBridge else { return }
+      do {
+        _ = try await newBridge.start()
+        let hasSPA = await newBridge.probeSPA(mountPath: serverMount)
+        guard !Task.isCancelled, self.bridge === newBridge else {
+          newBridge.stop()
+          return
+        }
+        if hasSPA {
+          self.availability = .ready(mountPath: effectiveMount)
+        } else {
+          newBridge.stop()
+          self.bridge = nil
+          self.availability = .unavailable
+        }
+      } catch {
+        guard !Task.isCancelled, self.bridge === newBridge else {
+          newBridge.stop()
+          return
+        }
+        newBridge.stop()
+        self.bridge = nil
+        self.availability = .unavailable
+      }
+    }
+  }
+
+  /// Stops the bridge and tears down all web views (called on sign-out, account switch, or deinit).
+  func reset() {
+    startTask?.cancel()
+    startTask = nil
+    for slot in slots { slot.teardown() }
+    slots.removeAll()
+    bridge?.stop()
+    bridge = nil
+    availability = .idle
+  }
+
+  /// Claims a warm `WebSPASlot` for `owner`, reusing the shared SPA view when idle or creating an
+  /// overflow slot only when multiple web-backed panes are simultaneously visible.
+  fileprivate func acquireSlot(
+    for owner: ObjectIdentifier,
+    path: String,
+    routePrefix: String,
+    forceNavigation: Bool,
+    routes: EmbeddedWebRoutes,
+    context: ViewContext
+  ) -> WebSPASlot? {
+    guard case .ready(let mountPath) = availability, let bridge else { return nil }
+    let fullPath = Self.withMount(mountPath, path: path)
+    let fullPrefix = Self.withMount(mountPath, path: routePrefix)
+    let appearance = Self.currentAppearance(in: context)
+
+    if let existing = slots.first(where: { $0.owner == owner }) {
+      existing.update(
+        path: fullPath, routePrefix: fullPrefix, forceNavigation: forceNavigation, routes: routes,
+        appearance: appearance)
+      return existing
+    }
+    if let warm = slots.first(where: { $0.owner == nil }) {
+      warm.owner = owner
+      warm.update(
+        path: fullPath, routePrefix: fullPrefix, forceNavigation: forceNavigation, routes: routes,
+        appearance: appearance)
+      return warm
+    }
+    let created = WebSPASlot(
+      owner: owner,
+      bridge: bridge,
+      mountPath: mountPath,
+      initialPath: fullPath,
+      routes: routes,
+      appearance: appearance
+    )
+    slots.append(created)
+    return created
+  }
+
+  fileprivate func releaseSlot(for owner: ObjectIdentifier) {
+    for slot in slots where slot.owner == owner {
+      slot.detachOwner()
+    }
+    // Keep at most 1 warm slot when panes detach so switching back is instant without excess RAM.
+    while slots.count > 1, let idleIndex = slots.lastIndex(where: { $0.owner == nil }) {
+      let extra = slots.remove(at: idleIndex)
+      extra.teardown()
+    }
+  }
+
+  func syncAppearance(in context: ViewContext) {
+    let appearance = Self.currentAppearance(in: context)
+    for slot in slots { slot.syncAppearance(appearance) }
+  }
+
+  private func syncAppearanceToAllSlots() {
+    #if os(macOS)
+      let systemDark: Bool? = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    #else
+      let systemDark: Bool? = nil
+    #endif
+    for slot in slots {
+      slot.syncAppearance(
+        Self.currentAppearance(in: ViewContext(), fallbackIsDark: systemDark ?? slot.lastAppearance.isDark)
+      )
+    }
+  }
+
+  private static func withMount(_ mountPath: String, path: String) -> String {
+    guard !mountPath.isEmpty else { return path }
+    if path == mountPath || path.hasPrefix("\(mountPath)/") || path.hasPrefix("\(mountPath)?") {
+      return path
+    }
+    return path == "/" ? mountPath : "\(mountPath)\(path)"
+  }
+
+  static func currentAppearance(in context: ViewContext, fallbackIsDark: Bool? = nil) -> WebAppearanceSnapshot {
+    let defaults = context.settingsDefaults
+    let storedMode = defaults.string(forKey: ThemePreferences.modeKey) ?? "system"
+    let isDark: Bool
+    switch storedMode {
+    case "dark": isDark = true
+    case "light": isDark = false
+    default: isDark = fallbackIsDark ?? (context.colorScheme == .dark)
+    }
+    let usesSystemAccent = defaults.bool(forKey: ThemePreferences.systemAccentKey)
+    return WebAppearanceSnapshot(
+      mode: storedMode,
+      isDark: isDark,
+      isDesktopApp: AppPlatform.isMac,
+      palette: defaults.string(forKey: ThemePreferences.paletteKey),
+      customTheme: defaults.string(forKey: ThemePreferences.customKey),
+      systemAccentHex: usesSystemAccent ? resolvedSystemAccentHex(isDark: isDark) : nil,
+      uiFontSizePx: readFontInt(forKey: "omnigent:ui-font-size", in: defaults),
+      uiFontFamily: readFontFamily(forKey: "omnigent:ui-font-family", in: defaults),
+      codeFontSizePx: readFontInt(forKey: "omnigent:code-font-size", in: defaults),
+      codeFontFamily: readFontFamily(forKey: "omnigent:code-font-family", in: defaults),
+      codeFontWeight: readFontInt(forKey: "omnigent:code-font-weight", in: defaults)
+    )
+  }
+
+  private static func readFontInt(forKey key: String, in defaults: UserDefaults) -> Int? {
+    guard let raw = defaults.object(forKey: key) else { return nil }
+    if let number = raw as? NSNumber { return Int(number.doubleValue.rounded()) }
+    if let text = raw as? String, let parsed = Double(text.trimmingCharacters(in: .whitespaces)) {
+      return Int(parsed.rounded())
+    }
+    return nil
+  }
+
+  private static func readFontFamily(forKey key: String, in defaults: UserDefaults) -> String? {
+    guard let raw = defaults.string(forKey: key)?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !raw.isEmpty
+    else { return nil }
+    if raw.hasPrefix("\""), let data = raw.data(using: .utf8),
+      let decoded = try? JSONDecoder().decode(String.self, from: data)
+    {
+      let trimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+      return trimmed.isEmpty ? nil : trimmed
+    }
+    return raw
+  }
+
+  #if os(macOS)
+    private static func resolvedSystemAccentHex(isDark: Bool) -> String? {
+      let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+      var resolved: NSColor?
+      appearance?.performAsCurrentDrawingAppearance {
+        resolved = NSColor.controlAccentColor.usingColorSpace(.sRGB)
+      }
+      guard let rgb = resolved else { return nil }
+      let r = Int((min(1, max(0, rgb.redComponent)) * 255).rounded())
+      let g = Int((min(1, max(0, rgb.greenComponent)) * 255).rounded())
+      let b = Int((min(1, max(0, rgb.blueComponent)) * 255).rounded())
+      func hex(_ v: Int) -> String {
+        let s = String(v, radix: 16)
+        return s.count == 1 ? "0" + s : s
+      }
+      return "#\(hex(r))\(hex(g))\(hex(b))"
+    }
+  #else
+    private static func resolvedSystemAccentHex(isDark: Bool) -> String? { nil }
+  #endif
+}
+
+/// Page wrapper that displays a route inside the server's shared SPA `WKWebView`, falling back to
+/// `fallback` automatically if the server does not expose a web SPA or the user disabled web pages.
+struct EmbeddedWebPage: PageContent {
+  let host: EmbeddedWebPagesHost
+  let path: String
+  let routePrefix: String
+  let forceNavigation: Bool
+  let routes: EmbeddedWebRoutes
+  let fallback: @MainActor () -> any PageContent
+
+  init(
+    host: EmbeddedWebPagesHost,
+    path: String,
+    routePrefix: String? = nil,
+    forceNavigation: Bool = false,
+    routes: EmbeddedWebRoutes,
+    fallback: @MainActor @escaping () -> any PageContent
+  ) {
+    self.host = host
+    self.path = path
+    self.routePrefix = routePrefix ?? path
+    self.forceNavigation = forceNavigation
+    self.routes = routes
+    self.fallback = fallback
+  }
+
+  func makeView(in context: ViewContext) -> NativeView {
+    let view = EmbeddedWebPageView(frame: .zero)
+    view.apply(self, in: context)
+    return view
+  }
+
+  func update(_ view: NativeView, in context: ViewContext) {
+    (view as? EmbeddedWebPageView)?.apply(self, in: context)
+  }
+}
+
+private final class EmbeddedWebPageView: NativeSlot {
+  private let watch = Watch()
+  private var page: EmbeddedWebPage?
+  private var context = ViewContext()
+  private var attached = false
+  private var showingFallback = false
+  private var fallbackPage: (any PageContent)?
+  private weak var activeSlot: WebSPASlot?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    attachmentDidChange = { [weak self] isAttached in
+      guard let self, attached != isAttached else { return }
+      attached = isAttached
+      if isAttached {
+        startObserving()
+      } else {
+        stopObserving()
+      }
+    }
+  }
+
+  isolated deinit { stopObserving() }
+
+  func apply(_ page: EmbeddedWebPage, in context: ViewContext) {
+    self.page = page
+    self.context = context
+    if attached { refresh() }
+  }
+
+  private func startObserving() {
+    guard let page else { return }
+    page.host.ensureStarted()
+    watch.bind(
+      { [weak self] in self?.page?.host.availability ?? .idle },
+      update: { [weak self] _ in self?.refresh() }
+    )
+  }
+
+  private func stopObserving() {
+    watch.cancel()
+    releaseActiveSlot()
+  }
+
+  private func releaseActiveSlot() {
+    guard let page, activeSlot != nil else { return }
+    if content === activeSlot?.webView { content = nil }
+    page.host.releaseSlot(for: ObjectIdentifier(self))
+    activeSlot = nil
+  }
+
+  private func refresh() {
+    guard attached, let page else { return }
+    page.host.ensureStarted()
+    switch page.host.availability {
+    case .idle, .starting:
+      releaseActiveSlot()
+      showingFallback = false
+      fallbackPage = nil
+      if !(content is LoadingCaptionView) {
+        content = LoadingCaptionView(title: "Loading…")
+      }
+    case .ready:
+      showingFallback = false
+      fallbackPage = nil
+      if let slot = page.host.acquireSlot(
+        for: ObjectIdentifier(self),
+        path: page.path,
+        routePrefix: page.routePrefix,
+        forceNavigation: page.forceNavigation,
+        routes: page.routes,
+        context: context
+      ) {
+        activeSlot = slot
+        if content !== slot.webView {
+          slot.webView.removeFromSuperview()
+          content = slot.webView
+        }
+        slot.syncAppearance(EmbeddedWebPagesHost.currentAppearance(in: context))
+      }
+    case .unavailable:
+      releaseActiveSlot()
+      let native = page.fallback()
+      if showingFallback, let existing = content {
+        native.update(existing, in: context)
+      } else {
+        content = native.makeView(in: context)
+        showingFallback = true
+      }
+      fallbackPage = native
+    }
+  }
+}
+
+struct WebAppearanceSnapshot: Equatable {
+  let mode: String
+  let isDark: Bool
+  let isDesktopApp: Bool
+  let palette: String?
+  let customTheme: String?
+  let systemAccentHex: String?
+  let uiFontSizePx: Int?
+  let uiFontFamily: String?
+  let codeFontSizePx: Int?
+  let codeFontFamily: String?
+  let codeFontWeight: Int?
+
+  func jsonLiteral() -> String {
+    var dict: [String: Any] = [
+      "mode": mode,
+      "isDark": isDark,
+      "isDesktopApp": isDesktopApp,
+    ]
+    dict["palette"] = palette ?? NSNull()
+    dict["customTheme"] = customTheme ?? NSNull()
+    dict["systemAccentHex"] = systemAccentHex ?? NSNull()
+    dict["uiFontSizePx"] = uiFontSizePx ?? NSNull()
+    dict["uiFontFamily"] = uiFontFamily ?? NSNull()
+    dict["codeFontSizePx"] = codeFontSizePx ?? NSNull()
+    dict["codeFontFamily"] = codeFontFamily ?? NSNull()
+    dict["codeFontWeight"] = codeFontWeight ?? NSNull()
+    guard let data = try? JSONSerialization.data(withJSONObject: dict),
+      let json = String(data: data, encoding: .utf8)
+    else { return "{}" }
+    return json
+  }
+}
+
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+  weak var target: (any WKScriptMessageHandler)?
+  init(_ target: any WKScriptMessageHandler) { self.target = target }
+  func userContentController(
+    _ userContentController: WKUserContentController,
+    didReceive message: WKScriptMessage
+  ) {
+    target?.userContentController(userContentController, didReceive: message)
+  }
+}
+
+private final class WebSPASlot: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+  private static let handlerName = "omnigentHost"
+
+  var owner: ObjectIdentifier?
+  let webView: WKWebView
+  private let bridge: LocalWebAppBridge
+  private let mountPath: String
+  private var routes: EmbeddedWebRoutes
+  private var currentPath: String
+  private var hasFinishedInitialLoad = false
+  private(set) var lastAppearance: WebAppearanceSnapshot
+
+  init(
+    owner: ObjectIdentifier,
+    bridge: LocalWebAppBridge,
+    mountPath: String,
+    initialPath: String,
+    routes: EmbeddedWebRoutes,
+    appearance: WebAppearanceSnapshot
+  ) {
+    self.owner = owner
+    self.bridge = bridge
+    self.mountPath = mountPath
+    self.routes = routes
+    self.currentPath = initialPath
+    self.lastAppearance = appearance
+
+    let config = WKWebViewConfiguration()
+    config.websiteDataStore = .nonPersistent()
+    config.defaultWebpagePreferences.allowsContentJavaScript = true
+    let controller = WKUserContentController()
+    controller.addUserScript(
+      WKUserScript(
+        source: Self.bootstrapScript(appearance: appearance),
+        injectionTime: .atDocumentStart,
+        forMainFrameOnly: true
+      )
+    )
+    config.userContentController = controller
+    webView = WKWebView(frame: .zero, configuration: config)
+    super.init()
+
+    controller.add(WeakScriptMessageHandler(self), name: Self.handlerName)
+    webView.navigationDelegate = self
+    webView.uiDelegate = self
+    configurePlatformWebView()
+    applyNativeAppearance(appearance)
+    loadBootstrap(nextPath: initialPath)
+  }
+
+  private func configurePlatformWebView() {
+    #if os(macOS)
+      webView.setValue(false, forKey: "drawsBackground")
+    #else
+      webView.isOpaque = false
+      webView.backgroundColor = .clear
+      webView.scrollView.backgroundColor = .clear
+    #endif
+  }
+
+  private func applyNativeAppearance(_ appearance: WebAppearanceSnapshot) {
+    #if os(macOS)
+      switch appearance.mode {
+      case "dark": webView.appearance = NSAppearance(named: .darkAqua)
+      case "light": webView.appearance = NSAppearance(named: .aqua)
+      default: webView.appearance = nil
+      }
+    #else
+      switch appearance.mode {
+      case "dark": webView.overrideUserInterfaceStyle = .dark
+      case "light": webView.overrideUserInterfaceStyle = .light
+      default: webView.overrideUserInterfaceStyle = .unspecified
+      }
+    #endif
+  }
+
+  func detachOwner() {
+    owner = nil
+    webView.removeFromSuperview()
+  }
+
+  func teardown() {
+    owner = nil
+    webView.stopLoading()
+    webView.navigationDelegate = nil
+    webView.uiDelegate = nil
+    webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.handlerName)
+    webView.removeFromSuperview()
+  }
+
+  func update(
+    path: String,
+    routePrefix: String,
+    forceNavigation: Bool,
+    routes: EmbeddedWebRoutes,
+    appearance: WebAppearanceSnapshot
+  ) {
+    self.routes = routes
+    syncAppearance(appearance)
+    if !forceNavigation && Self.isWithinPrefix(currentPath, prefix: routePrefix) {
+      return
+    }
+    guard path != currentPath else { return }
+    currentPath = path
+    if hasFinishedInitialLoad {
+      navigateInSPA(to: path)
+    } else {
+      loadBootstrap(nextPath: path)
+    }
+  }
+
+  private static func isWithinPrefix(_ current: String, prefix: String) -> Bool {
+    current == prefix || current.hasPrefix("\(prefix)/") || current.hasPrefix("\(prefix)?")
+  }
+
+  func syncAppearance(_ appearance: WebAppearanceSnapshot) {
+    guard appearance != lastAppearance else { return }
+    let previous = lastAppearance
+    lastAppearance = appearance
+    applyNativeAppearance(appearance)
+    guard hasFinishedInitialLoad else { return }
+    let js = "window.__omnigentSyncAppearance && window.__omnigentSyncAppearance(\(appearance.jsonLiteral()));"
+    let needsCustomThemeReload =
+      appearance.palette == "\"custom\""
+      && (previous.customTheme != appearance.customTheme || previous.palette != appearance.palette)
+    webView.evaluateJavaScript(js) { [weak self] _, _ in
+      if needsCustomThemeReload {
+        self?.webView.reload()
+      }
+    }
+  }
+
+  private func loadBootstrap(nextPath: String) {
+    hasFinishedInitialLoad = false
+    guard let url = bridge.bootstrapURL(nextPath: nextPath) else { return }
+    webView.load(URLRequest(url: url))
+  }
+
+  private func navigateInSPA(to path: String) {
+    guard let literal = Self.jsonString(path) else { return }
+    let js = "window.__omnigentNavigate && window.__omnigentNavigate(\(literal));"
+    webView.evaluateJavaScript(js) { [weak self] _, error in
+      if error != nil, let self {
+        self.loadBootstrap(nextPath: path)
+      }
+    }
+  }
+
+  // MARK: - WKScriptMessageHandler
+
+  func userContentController(
+    _ userContentController: WKUserContentController,
+    didReceive message: WKScriptMessage
+  ) {
+    guard message.name == Self.handlerName,
+      let payload = message.body as? [String: Any],
+      let kind = payload["type"] as? String,
+      let rawPath = payload["path"] as? String
+    else { return }
+
+    let stripped = stripMount(from: rawPath)
+    switch kind {
+    case "openNative":
+      routeToNative(stripped)
+    case "syncRoute":
+      currentPath = rawPath
+      if let projectName = projectNameForWebPath(stripped) {
+        routes.syncProjectByName(projectName)
+      } else if let dest = destinationForWebPath(stripped) {
+        routes.syncDestination(dest)
+      }
+    default:
+      break
+    }
+  }
+
+  private func stripMount(from rawPath: String) -> String {
+    guard !mountPath.isEmpty else { return rawPath }
+    if rawPath == mountPath { return "/" }
+    if rawPath.hasPrefix("\(mountPath)/") || rawPath.hasPrefix("\(mountPath)?") {
+      let rest = String(rawPath.dropFirst(mountPath.count))
+      return rest.hasPrefix("/") ? rest : "/\(rest)"
+    }
+    return rawPath
+  }
+
+  private func routeToNative(_ pathAndQuery: String) {
+    guard let url = URL(string: "https://omnigent.local\(pathAndQuery)") else { return }
+    let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+    let path = components?.path ?? "/"
+    let queryItems = components?.queryItems ?? []
+
+    if path == "/" || path == "/new" {
+      let project = queryItems.first { $0.name == "project" }?.value
+      routes.openNewSession(project)
+      return
+    }
+    if let server = URL(string: "https://omnigent.local"),
+      let route = OmnigentDeepLinks.DeepLinkRoute(webURL: url, server: server)
+    {
+      switch route {
+      case .conversation(let sessionID):
+        routes.openLinkedSession(sessionID)
+      case .file(let sessionID, let filePath, let commentID):
+        routes.openLinkedFile(filePath, commentID, sessionID)
+      case .message(let sessionID, let messageID):
+        routes.openLinkedMessage(sessionID, messageID)
+      case .settings(let section):
+        routes.openSettings(section)
+      case .approval:
+        routes.openApproval(route)
+      case .home, .register:
+        routes.openNewSession(nil)
+      case .page, .automation, .workflow, .canvas, .extensionPage:
+        if let dest = destinationForWebPath(pathAndQuery) {
+          routes.openDestination(dest)
+        }
+      }
+      return
+    }
+    if let dest = destinationForWebPath(pathAndQuery) {
+      routes.openDestination(dest)
+    }
+  }
+
+  private func projectNameForWebPath(_ pathAndQuery: String) -> String? {
+    let path = pathAndQuery.split(separator: "?", maxSplits: 1).first.map(String.init) ?? pathAndQuery
+    guard path.hasPrefix("/projects/") else { return nil }
+    let encoded = String(path.dropFirst("/projects/".count)).split(separator: "/", maxSplits: 1).first
+    guard let encoded, !encoded.isEmpty else { return nil }
+    return String(encoded).removingPercentEncoding ?? String(encoded)
+  }
+
+  private func destinationForWebPath(_ pathAndQuery: String) -> NavTarget? {
+    let path = pathAndQuery.split(separator: "?", maxSplits: 1).first.map(String.init) ?? pathAndQuery
+    if path == "/tasks" || path.hasPrefix("/tasks/") { return .automations }
+    if path == "/workflows" || path.hasPrefix("/workflows/") { return .workflows }
+    if path == "/inbox" || path.hasPrefix("/inbox/") { return .inbox }
+    if path == "/canvas" || path.hasPrefix("/canvas/") { return .canvas }
+    if path == "/usage" || path.hasPrefix("/usage/") { return .usage }
+    return nil
+  }
+
+  // MARK: - WKNavigationDelegate
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation?) {
+    hasFinishedInitialLoad = true
+    let js = "window.__omnigentSyncAppearance && window.__omnigentSyncAppearance(\(lastAppearance.jsonLiteral()));"
+    webView.evaluateJavaScript(js, completionHandler: nil)
+  }
+
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    loadBootstrap(nextPath: currentPath)
+  }
+
+  func webView(
+    _ webView: WKWebView,
+    decidePolicyFor navigationAction: WKNavigationAction,
+    decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
+  ) {
+    guard let url = navigationAction.request.url else {
+      decisionHandler(.allow)
+      return
+    }
+    if isBridgeURL(url) {
+      decisionHandler(.allow)
+      return
+    }
+    if navigationAction.targetFrame == nil || navigationAction.targetFrame?.isMainFrame == true {
+      let scheme = url.scheme?.lowercased()
+      if scheme == "http" || scheme == "https" || scheme == "mailto" {
+        routes.openExternalURL(url)
+        decisionHandler(.cancel)
+        return
+      }
+    }
+    decisionHandler(.allow)
+  }
+
+  // MARK: - WKUIDelegate
+
+  func webView(
+    _ webView: WKWebView,
+    createWebViewWith configuration: WKWebViewConfiguration,
+    for navigationAction: WKNavigationAction,
+    windowFeatures: WKWindowFeatures
+  ) -> WKWebView? {
+    if let url = navigationAction.request.url {
+      if isBridgeURL(url) {
+        let target = url.path + (url.query.map { "?\($0)" } ?? "")
+        routeToNative(stripMount(from: target))
+      } else {
+        routes.openExternalURL(url)
+      }
+    }
+    return nil
+  }
+
+  #if os(macOS)
+    private var hostWindow: NSWindow? { unsafe webView.window }
+
+    func webView(
+      _ webView: WKWebView,
+      runOpenPanelWith parameters: WKOpenPanelParameters,
+      initiatedByFrame frame: WKFrameInfo,
+      completionHandler: @escaping @MainActor ([URL]?) -> Void
+    ) {
+      let panel = NSOpenPanel()
+      panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+      panel.canChooseDirectories = parameters.allowsDirectories
+      panel.canChooseFiles = true
+      if let window = hostWindow {
+        panel.beginSheetModal(for: window) { response in
+          completionHandler(response == .OK ? panel.urls : nil)
+        }
+      } else {
+        completionHandler(panel.runModal() == .OK ? panel.urls : nil)
+      }
+    }
+
+    func webView(
+      _ webView: WKWebView,
+      runJavaScriptAlertPanelWithMessage message: String,
+      initiatedByFrame frame: WKFrameInfo,
+      completionHandler: @escaping @MainActor () -> Void
+    ) {
+      let alert = NSAlert()
+      alert.messageText = message
+      alert.addButton(withTitle: "OK")
+      if let window = hostWindow {
+        alert.beginSheetModal(for: window) { _ in completionHandler() }
+      } else {
+        alert.runModal()
+        completionHandler()
+      }
+    }
+
+    func webView(
+      _ webView: WKWebView,
+      runJavaScriptConfirmPanelWithMessage message: String,
+      initiatedByFrame frame: WKFrameInfo,
+      completionHandler: @escaping @MainActor (Bool) -> Void
+    ) {
+      let alert = NSAlert()
+      alert.messageText = message
+      alert.addButton(withTitle: "OK")
+      alert.addButton(withTitle: "Cancel")
+      if let window = hostWindow {
+        alert.beginSheetModal(for: window) { response in
+          completionHandler(response == .alertFirstButtonReturn)
+        }
+      } else {
+        completionHandler(alert.runModal() == .alertFirstButtonReturn)
+      }
+    }
+
+    func webView(
+      _ webView: WKWebView,
+      runJavaScriptTextInputPanelWithPrompt prompt: String,
+      defaultText: String?,
+      initiatedByFrame frame: WKFrameInfo,
+      completionHandler: @escaping @MainActor (String?) -> Void
+    ) {
+      let alert = NSAlert()
+      alert.messageText = prompt
+      let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+      field.stringValue = defaultText ?? ""
+      alert.accessoryView = field
+      alert.addButton(withTitle: "OK")
+      alert.addButton(withTitle: "Cancel")
+      if let window = hostWindow {
+        alert.beginSheetModal(for: window) { response in
+          completionHandler(response == .alertFirstButtonReturn ? field.stringValue : nil)
+        }
+      } else {
+        completionHandler(alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil)
+      }
+    }
+  #else
+    func webView(
+      _ webView: WKWebView,
+      runJavaScriptAlertPanelWithMessage message: String,
+      initiatedByFrame frame: WKFrameInfo,
+      completionHandler: @escaping @MainActor () -> Void
+    ) {
+      guard let presenter = webView.window?.rootViewController else {
+        completionHandler()
+        return
+      }
+      let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler() })
+      presenter.present(alert, animated: true)
+    }
+
+    func webView(
+      _ webView: WKWebView,
+      runJavaScriptConfirmPanelWithMessage message: String,
+      initiatedByFrame frame: WKFrameInfo,
+      completionHandler: @escaping @MainActor (Bool) -> Void
+    ) {
+      guard let presenter = webView.window?.rootViewController else {
+        completionHandler(false)
+        return
+      }
+      let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
+      alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
+      presenter.present(alert, animated: true)
+    }
+  #endif
+
+  private func isBridgeURL(_ url: URL) -> Bool {
+    guard let origin = bridge.originURL else { return false }
+    return url.scheme?.lowercased() == origin.scheme?.lowercased()
+      && url.host?.lowercased() == origin.host?.lowercased()
+      && url.port == origin.port
+  }
+
+  private static func jsonString(_ value: String) -> String? {
+    guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+      let wrapped = String(data: data, encoding: .utf8),
+      wrapped.count >= 2
+    else { return nil }
+    return String(wrapped.dropFirst().dropLast())
+  }
+
+  private static func bootstrapScript(appearance: WebAppearanceSnapshot) -> String {
+    let css = """
+      aside.conversations-sidebar,
+      [data-testid="sidebar-scrim"],
+      .chat-header-sidebar-toggle,
+      .electron-sidebar-header-actions {
+        display: none !important;
+      }
+      header.chat-header:not(:has(h1, input, button:not(.chat-header-sidebar-toggle))) {
+        display: none !important;
+      }
+      [data-main-view]:has(> header.chat-header:not(:has(h1, input, button:not(.chat-header-sidebar-toggle)))) {
+        --omnigent-header-height: 0px !important;
+      }
+      """
+    let cssLiteral = jsonString(css) ?? "\"\""
+    let appearanceLiteral = appearance.jsonLiteral()
+    return """
+      (() => {
+        if (window.__omnigentNativeBridgeInstalled) return;
+        window.__omnigentNativeBridgeInstalled = true;
+
+        function setStorage(key, value) {
+          try {
+            if (value === null || value === undefined) localStorage.removeItem(key);
+            else localStorage.setItem(key, String(value));
+          } catch (_) {}
+        }
+
+        function setJSONStorage(key, value) {
+          if (value === null || value === undefined || value === "") setStorage(key, null);
+          else setStorage(key, JSON.stringify(value));
+        }
+
+        function applyAppearance(cfg) {
+          if (!cfg) return;
+          setStorage("web-theme", cfg.mode);
+          setStorage("omnigent:ui-theme-palette", cfg.palette);
+          setStorage("omnigent:custom-theme", cfg.customTheme);
+          setJSONStorage("omnigent:ui-font-size", cfg.uiFontSizePx);
+          setJSONStorage("omnigent:ui-font-family", cfg.uiFontFamily);
+          setJSONStorage("omnigent:code-font-size", cfg.codeFontSizePx);
+          setJSONStorage("omnigent:code-font-family", cfg.codeFontFamily);
+          setJSONStorage("omnigent:code-font-weight", cfg.codeFontWeight);
+
+          const root = document.documentElement;
+          if (root) {
+            if (cfg.isDesktopApp) root.setAttribute("data-desktop-app", "");
+            else root.removeAttribute("data-desktop-app");
+
+            root.classList.toggle("dark", !!cfg.isDark);
+            root.style.colorScheme = cfg.isDark ? "dark" : "light";
+
+            let palette = null;
+            try { palette = cfg.palette ? JSON.parse(cfg.palette) : null; } catch (_) {}
+            if (palette && palette !== "omni") root.setAttribute("data-theme", palette);
+            else root.removeAttribute("data-theme");
+
+            if (typeof cfg.uiFontSizePx === "number") {
+              root.style.setProperty("--desktop-ui-font-size", cfg.uiFontSizePx + "px");
+            } else {
+              root.style.removeProperty("--desktop-ui-font-size");
+            }
+
+            if (typeof cfg.uiFontFamily === "string" && cfg.uiFontFamily.length > 0) {
+              const safe = cfg.uiFontFamily.replace(/[;{}]/g, "").trim();
+              if (safe) root.style.setProperty("--ui-font-family", '"' + safe.replace(/"/g, '\\"') + '", var(--font-sans)');
+              else root.style.removeProperty("--ui-font-family");
+            } else {
+              root.style.removeProperty("--ui-font-family");
+            }
+
+            const accentVars = ["--primary", "--ring", "--link", "--brand-accent", "--sidebar-primary", "--sidebar-ring"];
+            if (typeof cfg.systemAccentHex === "string" && /^#[0-9a-f]{6}$/i.test(cfg.systemAccentHex)) {
+              for (const name of accentVars) root.style.setProperty(name, cfg.systemAccentHex);
+            } else {
+              for (const name of accentVars) root.style.removeProperty(name);
+            }
+          }
+          try {
+            window.dispatchEvent(new StorageEvent("storage", { key: "web-theme", newValue: cfg.mode }));
+          } catch (_) {}
+        }
+
+        applyAppearance(\(appearanceLiteral));
+        window.__omnigentSyncAppearance = applyAppearance;
+
+        function installChromeCSS() {
+          if (document.querySelector('style[data-omnigent-native-embed]')) return;
+          const style = document.createElement("style");
+          style.dataset.omnigentNativeEmbed = "true";
+          style.textContent = \(cssLiteral);
+          (document.head || document.documentElement).appendChild(style);
+        }
+        if (document.documentElement) installChromeCSS();
+        else document.addEventListener("DOMContentLoaded", installChromeCSS, { once: true });
+
+        function stripBase(pathname) {
+          const base = typeof window.__OMNIGENT_BASE_PATH__ === "string"
+            ? window.__OMNIGENT_BASE_PATH__.replace(/\\/+$/, "") : "";
+          if (!base) return pathname;
+          if (pathname === base) return "/";
+          if (pathname.startsWith(base + "/")) return pathname.slice(base.length);
+          return pathname;
+        }
+
+        function isNativeOwnedPath(logicalPath) {
+          return logicalPath === "/"
+            || logicalPath === "/new"
+            || logicalPath.startsWith("/c/")
+            || logicalPath === "/settings"
+            || logicalPath.startsWith("/settings/")
+            || logicalPath.startsWith("/approve/");
+        }
+
+        function postHost(type, path) {
+          try {
+            window.webkit?.messageHandlers?.\(handlerName)?.postMessage({ type, path });
+          } catch (_) {}
+        }
+
+        let fromHost = false;
+        const origPushState = history.pushState.bind(history);
+        const origReplaceState = history.replaceState.bind(history);
+
+        window.__omnigentNavigate = function(targetPath) {
+          const current = window.location.pathname + window.location.search;
+          if (current === targetPath) return;
+          fromHost = true;
+          try {
+            origPushState({}, "", targetPath);
+            window.dispatchEvent(new PopStateEvent("popstate"));
+          } finally {
+            fromHost = false;
+          }
+        };
+
+        function interceptHistory(original) {
+          return function(state, unused, url) {
+            if (!fromHost && typeof url === "string" && url.length > 0) {
+              try {
+                const resolved = new URL(url, window.location.href);
+                if (resolved.origin === window.location.origin) {
+                  const full = resolved.pathname + resolved.search;
+                  const logical = stripBase(resolved.pathname);
+                  if (isNativeOwnedPath(logical)) {
+                    postHost("openNative", full);
+                    return;
+                  }
+                  const res = original(state, unused, url);
+                  postHost("syncRoute", full);
+                  return res;
+                }
+              } catch (_) {}
+            }
+            return original(state, unused, url);
+          };
+        }
+        history.pushState = interceptHistory(origPushState);
+        history.replaceState = interceptHistory(origReplaceState);
+
+        document.addEventListener("click", (event) => {
+          if (event.defaultPrevented || event.button !== 0) return;
+          const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
+          if (!anchor) return;
+          const href = anchor.getAttribute("href");
+          if (!href || href.startsWith("#")) return;
+          let resolved;
+          try { resolved = new URL(href, window.location.href); } catch (_) { return; }
+          if (resolved.origin !== window.location.origin) return;
+          const logical = stripBase(resolved.pathname);
+          if (isNativeOwnedPath(logical)) {
+            event.preventDefault();
+            event.stopPropagation();
+            postHost("openNative", resolved.pathname + resolved.search);
+          }
+        }, true);
+      })();
+      """
+  }
+}

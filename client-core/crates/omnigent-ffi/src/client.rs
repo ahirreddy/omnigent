@@ -33,7 +33,7 @@ use crate::events::{
 };
 use crate::host::{
     Clock, EntropySource, EventStreamTransport, ForeignEntropy, ForeignHttp, ForeignStore,
-    HttpRequest, HttpResponse, HttpTransport, Scheduler, SecureStore, TransportError,
+    HttpHeader, HttpRequest, HttpResponse, HttpTransport, Scheduler, SecureStore, TransportError,
     WebSocketTransport,
 };
 use crate::list_driver::ListMsg;
@@ -584,6 +584,10 @@ session_methods! {
     fn prepare_paired_workspace_request(account_id: String, generation: u64, kind: PairedRequestKind, request: HttpRequest) -> Result<HttpRequest> => raw |this| {
         this.require_non_demo()?;
         Ok(this.sessions().prepare_paired_workspace_request(&account_id, generation, kind, request)?)
+    };
+    fn prepare_embedded_web_request(kind: PairedRequestKind, method: String, path_and_query: String, headers: Vec<HttpHeader>, body: Option<Vec<u8>>) -> Result<HttpRequest> => raw |this| {
+        this.require_non_demo()?;
+        Ok(this.sessions().prepare_embedded_web_request(kind, &method, &path_and_query, headers, body)?)
     };
     fn shutdown() -> () => raw |this| this.inner.shutdown();
     async fn discover_server(server_url: String) -> ServerDiscovery => raw |this| {

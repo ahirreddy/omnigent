@@ -102,6 +102,8 @@ public import os
   public var draftArchive: ComposerDraftArchive? { didSet { markSavedDrafts() } }
   /// The core, or `nil` when it could not start (see ``issues``).
   public let core: ClientCore?
+  /// Live URLSession transports shared with `core`, used by embedded web pages.
+  public let webTransports: LocalWebAppBridge.Transports?
   @ObservationIgnored var uploadHTTP: (any HttpTransport)?
   let relay = CoreEventRelay()
   var eventWaiters: [(target: Int, resume: CheckedContinuation<Void, Never>)] = []
@@ -114,8 +116,11 @@ public import os
   private var attempt = 0
   private var nextIssueID = 0
   private var signedInUserID: String?
-  private init(core: ClientCore?, uploadTransport: (any HttpTransport)?, startupError: CoreError?) {
-    (self.core, uploadHTTP) = (core, uploadTransport)
+  private init(
+    core: ClientCore?, uploadTransport: (any HttpTransport)?,
+    webTransports: LocalWebAppBridge.Transports? = nil, startupError: CoreError?
+  ) {
+    (self.core, uploadHTTP, self.webTransports) = (core, uploadTransport, webTransports)
     let list = sessionList
     notifications = core.map { NotificationsStore(core: $0, list: list) }
     browserActions = core.map(BrowserActionStore.init)
@@ -157,8 +162,12 @@ public import os
         http: http, streams: services.eventStreams, sockets: services.webSockets,
         clock: services.clock, scheduler: services.scheduler, secureStore: services.secureStore,
         entropy: services.entropy, config: config)
-      self.init(core: core, uploadTransport: http, startupError: nil)
-    } catch { self.init(core: nil, uploadTransport: nil, startupError: coreError(error)) }
+      let transports = LocalWebAppBridge.Transports(
+        http: (http as? URLSessionHttpTransport) ?? services.http,
+        eventStreams: services.eventStreams,
+        webSockets: services.webSockets)
+      self.init(core: core, uploadTransport: http, webTransports: transports, startupError: nil)
+    } catch { self.init(core: nil, uploadTransport: nil, webTransports: nil, startupError: coreError(error)) }
   }
   isolated deinit {
     pump?.cancel()

@@ -37,6 +37,78 @@ public struct ConnectedServerView {
   private var openSubagentsApart: Bool {
     context.settingsDefaults.bool(forKey: InterfacePreferences.openSubagentsInPanelKey)
   }
+  private var usesWebPages: Bool {
+    !session.isDemo && connection.isSignedIn && !connection.isOffline
+      && InterfacePreferences.useWebPages(in: context.settingsDefaults)
+  }
+  private var embeddedWebRoutes: EmbeddedWebRoutes {
+    let (selection, session, connection, opener, context) = (
+      selectionBinding, session, connection, opener, context
+    )
+    return EmbeddedWebRoutes(
+      openDestination: { selection.value = $0 },
+      syncDestination: { target in
+        if selection.value != target { selection.value = target }
+      },
+      syncProjectByName: { projectName in
+        guard let match = connection.sessionList.projects.first(where: { $0.name == projectName })
+        else { return }
+        let target = NavTarget.project(projectFolderId(project: match))
+        if selection.value != target { selection.value = target }
+      },
+      openLinkedSession: asyncAction { sessionID in
+        selection.value = await session.showLinkedSession(sessionID)
+      },
+      openLinkedFile: asyncAction { filePath, commentID, sessionID in
+        if let dest = await session.showLinkedFile(filePath, commentID: commentID, in: sessionID) {
+          selection.value = dest
+        }
+      },
+      openLinkedMessage: asyncAction { sessionID, messageID in
+        session.transcriptFocus.focus(messageID, in: sessionID)
+        selection.value = await session.showLinkedSession(sessionID)
+      },
+      openSettings: { section in
+        let base = AppPlatform.isMac ? connection.connectedServer?.baseUrl : nil
+        context.openSettingsAt?(DeepLinkDestinations.settings(section: section, server: base))
+      },
+      openApproval: { route in
+        session.approvalLink = ApprovalLinkRequest(route)
+      },
+      openExternalURL: asyncAction { url in
+        _ = await opener.open(url)
+      },
+      openNewSession: { projectName in
+        if let projectName,
+          let match = connection.sessionList.projects.first(where: { $0.name == projectName })
+        {
+          connection.creation()?.pendingProject = match
+        }
+        selection.value = .newSession
+      }
+    )
+  }
+  private func webPageOrNative(
+    _ path: String,
+    routePrefix: String? = nil,
+    forceNavigation: Bool = false,
+    native: @escaping @MainActor () -> any PageContent
+  ) -> any PageContent {
+    guard usesWebPages else { return native() }
+    return EmbeddedWebPage(
+      host: session.webPages,
+      path: path,
+      routePrefix: routePrefix,
+      forceNavigation: forceNavigation,
+      routes: embeddedWebRoutes,
+      fallback: native
+    )
+  }
+  private static func encodedPathSegment(_ raw: String) -> String {
+    var allowed = CharacterSet.urlPathAllowed
+    allowed.remove(charactersIn: "/?#%")
+    return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
+  }
   /// Creates the connected workspace for a window and its sidebar selection.
   public init(
     session: ServerSession, selection: NativeValue<SidebarDestination?>,
@@ -154,66 +226,86 @@ public struct ConnectedServerView {
       }
       return NewSessionContainer(connection: connection, open: open, openWorkflow: openWorkflow)
     case .inbox:
-      return InboxTriageAdapter(
-        connection: connection, open: { selection = .session($0) },
-        startSession: {
-          connection.creation()?.composerDrafts[""] = $0
-          selectionBinding.value = .newSession
-        }, openAutomation: { openAutomation($0) }, openURL: asyncAction(opener.open),
-        openFile: { session.openFile($0, at: $1, in: $2) })
-    case .canvas:
-      return CanvasAdapter(
-        connection: connection, open: showInPlace,
-        newSession: {
-          if let project = $0 {
-            newSession(in: project)
-          } else {
+      return webPageOrNative("/inbox") {
+        InboxTriageAdapter(
+          connection: connection, open: { selection = .session($0) },
+          startSession: {
+            connection.creation()?.composerDrafts[""] = $0
             selectionBinding.value = .newSession
-          }
-        }, tabs: session.tabs, chat: quickView, projectActions: sidebarActions)
+          }, openAutomation: { openAutomation($0) }, openURL: asyncAction(opener.open),
+          openFile: { session.openFile($0, at: $1, in: $2) })
+      }
+    case .canvas:
+      return webPageOrNative("/canvas") {
+        CanvasAdapter(
+          connection: connection, open: showInPlace,
+          newSession: {
+            if let project = $0 {
+              newSession(in: project)
+            } else {
+              selectionBinding.value = .newSession
+            }
+          }, tabs: session.tabs, chat: quickView, projectActions: sidebarActions)
+      }
     case .automations:
-      return AutomationsAdapter(
-        connection: connection, open: showInPlace, openWorkflow: openWorkflow)
+      let requestedID = usesWebPages ? connection.pages?.requestedAutomationID : nil
+      if requestedID != nil { connection.pages?.requestedAutomationID = nil }
+      let path = requestedID.map { "/tasks/\(Self.encodedPathSegment($0))" } ?? "/tasks"
+      return webPageOrNative(path, routePrefix: "/tasks", forceNavigation: requestedID != nil) {
+        if let requestedID, connection.pages?.requestedAutomationID == nil {
+          connection.pages?.requestedAutomationID = requestedID
+        }
+        return AutomationsAdapter(
+          connection: connection, open: showInPlace, openWorkflow: openWorkflow)
+      }
     case .workflows:
+      let requestedID = usesWebPages ? connection.workflows?.requestedWorkflowID : nil
+      if requestedID != nil { connection.workflows?.requestedWorkflowID = nil }
+      let path = requestedID.map { "/workflows/\(Self.encodedPathSegment($0))" } ?? "/workflows"
       let (selection, connection, tabs) = (selectionBinding, connection, session.tabs)
       func target(_ workflow: SavedWorkflow) -> WorkflowLaunchTarget {
         WorkflowLaunchTarget(
           id: workflow.id, name: workflow.name, description: workflow.description)
       }
-      return WorkflowsAdapter(
-        connection: connection,
-        routes: WorkflowRoutes(
-          openSession: showInPlace,
-          openTask: { sessionID, stepID in
-            connection.tasks(sessionID)?.taskToShow = stepID
-            selection.value = .session(sessionID)
-          }, openAutomation: openAutomation,
-          run: {
-            connection.creation()?.workflowLaunch = .run(target($0))
-            selection.value = .newSession
-          },
-          createAutomation: {
-            connection.workflows?.pendingAutomation = $0
-            selection.value = .automations
-          },
-          plan: { detail in
-            connection.creation()?.workflowLaunch = .plan(
-              target(detail.workflow), prompt: editWorkflowPlanPrompt(workflow: detail))
-            selection.value = .newSession
-          },
-          chat: { id in
-            let host = Slot()
-            host.content =
-              chat(id)?.makeView(in: context) ?? LoadingCaptionView(title: "Opening the session…")
-            host.attachmentDidChange = { attached in
-              if attached {
-                tabs.quickViewSessionID = id
-              } else if tabs.quickViewSessionID == id {
-                tabs.quickViewSessionID = nil
+      return webPageOrNative(path, routePrefix: "/workflows", forceNavigation: requestedID != nil) {
+        if let requestedID, connection.workflows?.requestedWorkflowID == nil {
+          connection.workflows?.requestedWorkflowID = requestedID
+        }
+        return WorkflowsAdapter(
+          connection: connection,
+          routes: WorkflowRoutes(
+            openSession: showInPlace,
+            openTask: { sessionID, stepID in
+              connection.tasks(sessionID)?.taskToShow = stepID
+              selection.value = .session(sessionID)
+            }, openAutomation: openAutomation,
+            run: {
+              connection.creation()?.workflowLaunch = .run(target($0))
+              selection.value = .newSession
+            },
+            createAutomation: {
+              connection.workflows?.pendingAutomation = $0
+              selection.value = .automations
+            },
+            plan: { detail in
+              connection.creation()?.workflowLaunch = .plan(
+                target(detail.workflow), prompt: editWorkflowPlanPrompt(workflow: detail))
+              selection.value = .newSession
+            },
+            chat: { id in
+              let host = Slot()
+              host.content =
+                chat(id)?.makeView(in: context) ?? LoadingCaptionView(title: "Opening the session…")
+              host.attachmentDidChange = { attached in
+                if attached {
+                  tabs.quickViewSessionID = id
+                } else if tabs.quickViewSessionID == id {
+                  tabs.quickViewSessionID = nil
+                }
               }
-            }
-            return host
-          }))
+              return host
+            }))
+      }
     case .grid(let id): return gridPage(id)
     case .extensionPage(let extensionID, let route):
       return ExtensionPageAdapter(
@@ -223,12 +315,27 @@ public struct ConnectedServerView {
           if let project { connection.creation()?.pendingProject = project }
           selectionBinding.value = .newSession
         })
-    case .usage: return UsageAdapter(connection: connection, open: showInPlace)
+    case .usage:
+      return webPageOrNative("/usage") { UsageAdapter(connection: connection, open: showInPlace) }
     case .project(let id):
-      return ProjectBoardContainer(
-        session: session, folderID: id, sidebarActions: sidebarActions,
-        details: sidebarModel.display.details, open: showInPlace, newSession: newSession(in:),
-        chat: quickView)
+      let fallback: @MainActor () -> any PageContent = {
+        ProjectBoardContainer(
+          session: session, folderID: id, sidebarActions: sidebarActions,
+          details: sidebarModel.display.details, open: showInPlace, newSession: newSession(in:),
+          chat: quickView)
+      }
+      let boardsOn =
+        context.settingsDefaults.object(forKey: InterfacePreferences.projectBoardKey) as? Bool
+        ?? true
+      if usesWebPages, connection.pages?.offered?.projectKanban == true, boardsOn,
+        let project = connection.sessionList.projects.first(where: {
+          projectFolderId(project: $0) == id
+        })
+      {
+        let path = "/projects/\(Self.encodedPathSegment(project.name))"
+        return webPageOrNative(path, routePrefix: path, native: fallback)
+      }
+      return fallback()
     case nil:
       return UnavailablePage(
         title: "No Session Selected", symbol: "bubble.left.and.text.bubble.right",

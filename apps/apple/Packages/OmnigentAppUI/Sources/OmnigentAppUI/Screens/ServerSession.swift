@@ -78,6 +78,14 @@ enum AppPlatform {
   var sandboxChromeProvider: String?
   var sandboxChromeHosts: Set<String> = []
   private let remoteBrowserSignIn = Watch()
+  @ObservationIgnored private var _webPages: EmbeddedWebPagesHost?
+  /// Shared WebKit SPA host for secondary server pages (lazily started on first use).
+  var webPages: EmbeddedWebPagesHost {
+    if let existing = _webPages { return existing }
+    let created = EmbeddedWebPagesHost(session: self)
+    _webPages = created
+    return created
+  }
   /// Runs on the core's offline demo server (``demo()``).
   public private(set) var isDemo = false
   @ObservationIgnored private var pendingFiles: [String: (path: String, offset: UInt64?)] = [:]
@@ -111,6 +119,7 @@ enum AppPlatform {
       { connection.signedInGeneration },
       update: { [weak self] _ in
         guard let self else { return }
+        _webPages?.reset()
         remoteBrowsers?.detachAll()
         if !remoteBrowsersForced { remoteBrowsers?.backend = nil }
         (remoteBrowserUnavailable, remoteBrowserOfferAccount) = (false, nil)

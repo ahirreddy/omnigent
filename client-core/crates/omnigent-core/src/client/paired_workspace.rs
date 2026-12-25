@@ -40,8 +40,82 @@ client_methods! {
         request.url = target.into();
         Ok(request)
     };
+    /// Builds an authenticated upstream request for the local embedded web SPA bridge.
+    pub fn prepare_embedded_web_request(
+        &self,
+        kind: PairedRequestKind,
+        method: &str,
+        path_and_query: &str,
+        mut headers: Vec<HttpHeader>,
+        body: Option<Vec<u8>>,
+    ) -> Result<HttpRequest, SessionError> => {
+        let state = lock(&self.state);
+        let connection = state.connection.as_ref().filter(|c| c.is_connected()).ok_or(SessionError::NotConnected)?;
+        let endpoint = connection.endpoint();
+        let (mut target, logical_path) = embedded_web_target(endpoint, kind, method, path_and_query)?;
+        headers.retain(embedded_web_header);
+        let has_slice_header = headers.iter().any(|h| h.name.eq_ignore_ascii_case(super::SLICE_KEY_HEADER));
+        let has_slice_query = target.query_pairs().any(|(k, _)| k == super::SLICE_KEY_QUERY);
+        if endpoint.routes_by_host() && logical_path.starts_with("/v1/") {
+            let query_pairs: Vec<(String, String)> = target.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+            let query_refs: Vec<(&str, String)> = query_pairs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            let json_body = body.as_deref().and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok());
+            let addressing = state.routing.address(method, &logical_path, &query_refs, json_body.as_ref());
+            if let (Some(host), true) = (addressing.host, addressing.keyed) {
+                if kind == PairedRequestKind::WebSocket && !has_slice_query {
+                    target.query_pairs_mut().append_pair(super::SLICE_KEY_QUERY, &host);
+                } else if kind != PairedRequestKind::WebSocket && !has_slice_header {
+                    headers.push(HttpHeader::new(super::SLICE_KEY_HEADER, host));
+                }
+            }
+        }
+        let mut request = HttpRequest { method: method.to_owned(), url: target.into(), headers, body };
+        super::events::add_connection_headers(Some(connection), &mut request);
+        Ok(request)
+    };
 }
 fns! {
+    fn embedded_web_target(endpoint: &ServerEndpoint, kind: PairedRequestKind, method: &str, path_and_query: &str) -> Result<(Url, String), SessionError> => {
+        if !matches!(method, "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS")
+            || !path_and_query.starts_with('/')
+            || path_and_query.starts_with("//")
+            || path_and_query.contains(['#', '\\'])
+            || path_and_query.chars().any(char::is_control)
+        { return Err(SessionError::Forbidden); }
+        let (raw_path, raw_query) = path_and_query.split_once('?').map_or((path_and_query, None), |(p, q)| (p, Some(q)));
+        if raw_path.split('/').any(|s| s == "." || s == "..") { return Err(SessionError::Forbidden); }
+        let mount = endpoint.mount();
+        let logical_path = if !mount.is_empty() && raw_path == mount {
+            "/".to_owned()
+        } else if !mount.is_empty() && raw_path.starts_with(&format!("{mount}/")) {
+            raw_path[mount.len()..].to_owned()
+        } else {
+            raw_path.to_owned()
+        };
+        let base_root = if kind == PairedRequestKind::WebSocket { endpoint.websocket_url("/", &[])? } else { endpoint.url("/", &[])? };
+        let expected_origin = Url::parse(&base_root).map_err(|_| SessionError::Forbidden)?.origin();
+        let mut full = format!("{}{logical_path}", base_root.trim_end_matches('/'));
+        if let Some(q) = raw_query {
+            full.push('?');
+            full.push_str(q);
+        }
+        let target = Url::parse(&full).map_err(|_| SessionError::Forbidden)?;
+        if target.origin() != expected_origin || (!mount.is_empty() && !target.path().starts_with(mount)) {
+            return Err(SessionError::Forbidden);
+        }
+        Ok((target, logical_path))
+    };
+    fn embedded_web_header(header: &HttpHeader) -> bool =>
+        !header.name.is_empty()
+        && !header.name.chars().any(char::is_control)
+        && !header.value.chars().any(char::is_control)
+        && !is_any!(header.name.to_ascii_lowercase().as_str();
+            "host", "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+            "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
+            "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions",
+            "sec-websocket-protocol", "authorization", "cookie", "origin", "referer",
+            "content-length", "accept-encoding", "x-databricks-org-id"
+        );
     fn paired_slice_key(state: &State, endpoint: &ServerEndpoint, target: &Url) -> Option<String> => {
         if !endpoint.routes_by_host() { return None; }
         let mut parts = target.path().strip_prefix(endpoint.mount())?.strip_prefix("/v1/")?.split('/');
